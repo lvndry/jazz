@@ -1214,16 +1214,17 @@ describe("executeAgentLoop", () => {
     expect(calls.some((entry) => entry.startsWith("history-trimmed:"))).toBe(true);
   });
 
-  it("tells the model to consolidate once context passes the warn threshold", () => {
+  it("warns the model once context passes the warn threshold", () => {
     expect(buildContextPressureMessage(6_000, 10_000)).toBeNull();
-    expect(buildContextPressureMessage(7_500, 10_000)?.content).toContain("CONTEXT WARNING");
-    expect(buildContextPressureMessage(7_500, 10_000)?.content).toContain("75%");
-    expect(buildContextPressureMessage(7_500, 10_000)?.content).toContain("10,000");
+    const warning = buildContextPressureMessage(7_500, 10_000);
+    expect(warning?.level).toBe("warning");
+    expect(warning?.content).toContain("75%");
+    expect(warning?.content).toContain("10,000");
   });
 
-  it("tells the model to stop gathering once context is critical", () => {
+  it("escalates to critical once context passes 90%", () => {
     const message = buildContextPressureMessage(9_500, 10_000);
-    expect(message?.content).toContain("CONTEXT CRITICAL");
+    expect(message?.level).toBe("critical");
     expect(message?.content).toContain("95%");
     expect(message?.role).toBe("user");
   });
@@ -1289,8 +1290,8 @@ describe("executeAgentLoop", () => {
     expect(buildContextPressureMessage(4_500, 10_000, thresholds)).toBeNull();
 
     const warning = buildContextPressureMessage(5_500, 10_000, thresholds);
-    expect(warning?.content).toContain("CONTEXT WARNING");
-    expect(warning?.content).toContain("summarized automatically at 60%");
+    expect(warning?.level).toBe("warning");
+    expect(warning?.content).toContain("60%");
   });
 
   it("sends the context nudge to the model without persisting it in history", async () => {
@@ -1340,10 +1341,94 @@ describe("executeAgentLoop", () => {
     );
 
     const sent = seenMessages[0] ?? [];
-    const nudge = sent.find((message) => message.content?.includes("CONTEXT WARNING"));
+    const nudge = sent.find((message) => message.content?.includes("75%"));
     expect(nudge).toBeDefined();
     expect(nudge?.role).toBe("user");
     expect(result.content).toBe("Hello world");
+  });
+
+  it("sends the context warning on the first request past the threshold only", async () => {
+    const seenMessages: ConversationMessages[] = [];
+    let iteration = 0;
+    const strategy: CompletionStrategy = {
+      shouldShowReasoning: false,
+      getCompletion: (messages) => {
+        seenMessages.push(messages);
+        iteration++;
+        if (iteration === 1) {
+          return Effect.succeed({
+            completion: {
+              id: "c1",
+              model: "gpt-4",
+              content: "",
+              toolCalls: [
+                {
+                  id: "call_1",
+                  type: "function" as const,
+                  function: { name: "test_tool", arguments: "{}" },
+                },
+              ],
+            },
+            interrupted: false,
+          });
+        }
+        return Effect.succeed({
+          completion: { id: "c2", model: "gpt-4", content: "Hello world" },
+          interrupted: false,
+        });
+      },
+      presentResponse: () => Effect.void,
+      onComplete: () => Effect.void,
+      getRenderer: () => null,
+    };
+
+    const messages = [
+      { role: "system" as const, content: "system prompt" },
+      {
+        role: "user" as const,
+        content: "the quick brown fox jumps over the lazy dog. ".repeat(200),
+      },
+    ];
+    const usedTokens = DEFAULT_TOKEN_COUNTER.countMessages(messages, {
+      provider: "openai",
+      modelId: "gpt-4",
+    });
+    const maxContextTokens = Math.ceil(usedTokens / 0.72);
+    const warning = buildContextPressureMessage(usedTokens, maxContextTokens);
+    expect(warning?.level).toBe("warning");
+
+    const options = makeOptions();
+    const agentWithCeiling = {
+      ...options.agent,
+      config: { ...options.agent.config, llm: { ...options.agent.config.llm, maxContextTokens } },
+    } as any;
+
+    const originalExecute = ToolExecutor.executeToolCalls;
+    ToolExecutor.executeToolCalls = mock(() =>
+      Effect.succeed([{ toolCallId: "call_1", name: "test_tool", result: "ok", success: true }]),
+    );
+    try {
+      await Effect.runPromise(
+        executeAgentLoop(
+          { ...options, agent: agentWithCeiling },
+          makeRunContext({ messages: messages as any, agent: agentWithCeiling }),
+          displayConfig,
+          strategy,
+          defaultObserver,
+          runRecursive,
+        ).pipe(Effect.provide(TestLayer)),
+      );
+    } finally {
+      ToolExecutor.executeToolCalls = originalExecute;
+    }
+
+    const carriesWarning = (request: ConversationMessages | undefined) =>
+      (request ?? []).some((message) =>
+        message.content?.includes(`of the ${maxContextTokens.toLocaleString()}-token`),
+      );
+    expect(seenMessages).toHaveLength(2);
+    expect(carriesWarning(seenMessages[0])).toBe(true);
+    expect(carriesWarning(seenMessages[1])).toBe(false);
   });
 
   it("does not present a final response for an internal compaction run", async () => {
@@ -3058,7 +3143,9 @@ describe("executeAgentLoop context window accounting", () => {
   it("leaves the live figure to the pressure warning when a clear stays over the warn line", async () => {
     // ~34k tokens against 38k clears the oldest result and lands near 75%: warned, not compacted.
     const { sent } = await clearRunRequestAndHistory(20_000, 38_000);
-    expect(sent.some((message) => message.content?.includes("CONTEXT WARNING"))).toBe(true);
+    expect(sent.some((message) => /\d+% of the [\d,]+-token/.test(message.content ?? ""))).toBe(
+      true,
+    );
     expect(sent.some(carriesUsageReport)).toBe(false);
   });
 

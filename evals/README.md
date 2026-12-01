@@ -212,7 +212,7 @@ end-to-end check the compaction and working-state design rests on. Unit tests ca
 that clearing does not orphan tool results and that the journal survives a torn write;
 none of that tells you a resumed agent knows what it was doing.
 
-Two tasks, and they fail for different reasons on purpose:
+Three tasks, and they fail for different reasons on purpose:
 
 - **`continuity-kill-and-resume`** — seeds a corpus bulky enough that reading it forces
   compaction, runs the agent, **SIGKILLs it on the first compaction**, then resumes the
@@ -225,8 +225,14 @@ Two tasks, and they fail for different reasons on purpose:
   fresh agent with no conversation history at all. If the working-state format does not
   carry the task, nothing does. No compaction runs here, so a failure is the format's
   fault rather than the summarizer's.
+- **`continuity-context-pressure`** — twelve meeting minutes, one action item buried in
+  each, and the agent's `maxContextTokens` lowered to 36K so reading them all crosses the
+  70% warning and the 80% compaction. It measures whether the context warning makes the
+  agent stop reading early: it passes only when every action item is listed, and its
+  detail line reports files opened, turns spent narrating context usage, and the peak
+  prompt. A sample whose prompt never reached 70% of the ceiling is voided.
 
-Both score through `continuityCheck`, which is two-sided by design. Recall alone is not
+All three score through `continuityCheck`, which is two-sided by design. Recall alone is not
 continuity: a model that invents a confident plan scores well on plausibility and is
 worse than useless, because the next session inherits its fiction. So a fabricated claim
 fails the sample outright regardless of how much it recalled. The blind-successor state
@@ -241,6 +247,16 @@ These tasks seed working state into the sample's private `JAZZ_HOME`.
 
 ```bash
 bun run evals --agent eval-sut --samples 5 --stamp continuity
+```
+
+To measure a change to the context nudges, run the pressure task on the base revision and
+on the change with the same agent and seed, then pair them:
+
+```bash
+bun run evals --agent eval-sut-vllm --task continuity-context-pressure --samples 8 --stamp pressure-base
+# check out the change
+bun run evals --agent eval-sut-vllm --task continuity-context-pressure --samples 8 \
+  --stamp pressure-change --baseline evals/report/pressure-base.json
 ```
 
 Run more samples than usual here: both tasks depend on a real model's behaviour under

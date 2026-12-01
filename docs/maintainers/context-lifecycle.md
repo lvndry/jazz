@@ -589,17 +589,25 @@ per model. Counting messages alone meant an agent believed it was at 79% when it
 
 Two thresholds share one budget, both defined in `context-window-manager.ts`:
 
-|          | Warning                                                                   | Compaction                              |
-| -------- | ------------------------------------------------------------------------- | --------------------------------------- |
-| Fires at | 70% of the budget (`CONTEXT_WARN_THRESHOLD_RATIO`)                        | 80% (`CONTEXT_COMPACT_THRESHOLD_RATIO`) |
-| Costs    | nothing                                                                   | an extra LLM call                       |
-| Effect   | `context 74% full of 60,000 tokens: will auto-compact soon`, once per run | history is summarized                   |
+|          | Warning                                                                    | Compaction                              |
+| -------- | -------------------------------------------------------------------------- | --------------------------------------- |
+| Fires at | 70% of the budget (`CONTEXT_WARN_THRESHOLD_RATIO`)                         | 80% (`CONTEXT_COMPACT_THRESHOLD_RATIO`) |
+| Costs    | nothing                                                                    | an extra LLM call                       |
+| Effect   | `context 74% full of 60,000 tokens: will auto-compact soon`, once per fill | history is summarized                   |
 
-Both the user _and the agent_ are told. Past 70% the request carries an ephemeral
-`[CONTEXT WARNING: …]` line telling the model to record what it needs and consolidate
-rather than gather more; past 90% a `[CONTEXT CRITICAL: …]` line telling it to write its
-output now. This mirrors the iteration-budget nudge in `buildBudgetPressureMessage`, and the
-two are merged into one appended message when both fire.
+Both the user _and the agent_ are told, once per fill: both flags reset after a compaction,
+so the next climb past 70% warns again. The first request past 70% carries an ephemeral
+`[CONTEXT NOTICE: …]` line that states the usage, says compaction is automatic and the task
+continues after it, and asks only that a fact buried in a long tool result be restated in
+one line. It does not tell the model to stop gathering. Sent on every request, or worded
+as an alarm, it made models narrate their token count each turn and cut their
+investigation short well before compaction was due.
+
+Past 90% a `[CONTEXT CRITICAL: …]` line tells the model to write its output now, and it
+repeats on every request. Compaction fires at 80%, so reaching 90% means it failed or could
+not bring the history down, and the run has to end. Context nudges are merged with the
+iteration-budget nudge from `buildBudgetPressureMessage` into one appended message when both
+fire.
 
 **After a successful compaction the wrap-up nudges are replaced.** The history has just
 been rewritten and space was freed so the original task can continue: telling the model
