@@ -197,6 +197,7 @@ describe("ONE_SHOT_EXIT", () => {
   it("uses the shell's 128 + signal convention for interruptions", () => {
     expect(ONE_SHOT_EXIT.interrupted).toBe(130);
     expect(ONE_SHOT_EXIT.terminated).toBe(143);
+    expect(ONE_SHOT_EXIT.hungUp).toBe(129);
   });
 });
 

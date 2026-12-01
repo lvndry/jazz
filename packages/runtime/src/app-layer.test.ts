@@ -1,6 +1,15 @@
+import { EventEmitter } from "node:events";
 import { InteractiveTerminalRequiredError } from "@jazz/core/types/errors";
 import { describe, expect, test } from "bun:test";
-import { exitCodeForFailure, getPresentationConfig, ShutdownSignalTracker } from "./app-layer";
+import {
+  exitCodeForFailure,
+  FORCED_EXIT_LOG_FLUSH_MS,
+  forceExitAfterDeadline,
+  getPresentationConfig,
+  HANGUP_SHUTDOWN_DEADLINE_MS,
+  installShutdownTriggers,
+  ShutdownSignalTracker,
+} from "./app-layer";
 
 describe("getPresentationConfig", () => {
   const terminalEnvironment = { TERM: "xterm-256color" };
@@ -184,13 +193,18 @@ describe("exitCodeForFailure", () => {
 describe("ShutdownSignalTracker", () => {
   function tracker() {
     const events: string[] = [];
+    const scheduledExits: (() => void)[] = [];
     const signals = new ShutdownSignalTracker({
       writeNotice: (message) => events.push(`stderr:${message.trim()}`),
       requestShutdown: () => events.push("request-shutdown"),
       reportStopped: (signal) => events.push(`report:${signal}`),
       exit: (code) => events.push(`exit:${code}`),
+      scheduleForcedExit: (delayMs, forceExit) => {
+        events.push(`schedule-exit:${delayMs}`);
+        scheduledExits.push(forceExit);
+      },
     });
-    return { signals, events };
+    return { signals, events, scheduledExits };
   }
 
   test("the first signal writes to stderr and asks for a graceful stop", () => {
@@ -224,6 +238,54 @@ describe("ShutdownSignalTracker", () => {
     expect(events).toContain("exit:130");
   });
 
+  test("a hangup stops gracefully without writing to the terminal and forces the exit at the deadline", () => {
+    const { signals, events, scheduledExits } = tracker();
+
+    signals.handle("SIGHUP");
+
+    expect(events).toEqual([`schedule-exit:${HANGUP_SHUTDOWN_DEADLINE_MS}`, "request-shutdown"]);
+
+    scheduledExits[0]?.();
+
+    expect(events.slice(2)).toEqual(["report:SIGHUP", "exit:129"]);
+  });
+
+  test("repeated hangups from one closed terminal never force the exit at once", () => {
+    const { signals, events, scheduledExits } = tracker();
+
+    signals.handle("SIGHUP");
+    signals.handle("SIGHUP");
+    signals.handle("SIGHUP");
+
+    expect(events).toEqual([`schedule-exit:${HANGUP_SHUTDOWN_DEADLINE_MS}`, "request-shutdown"]);
+    expect(scheduledExits).toHaveLength(1);
+  });
+
+  test("a hangup during a Ctrl+C stop keeps the stop and arms the deadline silently", () => {
+    const { signals, events, scheduledExits } = tracker();
+
+    signals.handle("SIGINT");
+    signals.handle("SIGHUP");
+    scheduledExits[0]?.();
+
+    expect(events).toEqual([
+      "stderr:Received Ctrl+C. Shutting down...",
+      "request-shutdown",
+      `schedule-exit:${HANGUP_SHUTDOWN_DEADLINE_MS}`,
+      "report:SIGINT",
+      "exit:130",
+    ]);
+  });
+
+  test("a SIGTERM after a hangup exits at once with the hangup's code", () => {
+    const { signals, events } = tracker();
+
+    signals.handle("SIGHUP");
+    signals.handle("SIGTERM");
+
+    expect(events.slice(2)).toEqual(["report:SIGHUP", "exit:129"]);
+  });
+
   test("reports nothing when no signal arrived", () => {
     const { signals, events } = tracker();
 
@@ -231,5 +293,108 @@ describe("ShutdownSignalTracker", () => {
 
     expect(events).toEqual([]);
     expect(signals.stopped()).toBe(false);
+  });
+});
+
+describe("installShutdownTriggers", () => {
+  function sources(isTTY: boolean) {
+    const signals = new EventEmitter();
+    const terminalInput = Object.assign(new EventEmitter(), { isTTY });
+    return { signals, terminalInput };
+  }
+
+  test("a session on a terminal treats the end of terminal input as a hangup", () => {
+    const received: string[] = [];
+    const source = sources(true);
+    installShutdownTriggers(source, { session: true }, (signal) => received.push(signal));
+
+    source.terminalInput.emit("end");
+
+    expect(received).toEqual(["SIGHUP"]);
+  });
+
+  test("input ending does not stop a command that is not a session or not on a terminal", () => {
+    const received: string[] = [];
+    const notSession = sources(true);
+    const notTerminal = sources(false);
+    installShutdownTriggers(notSession, { session: false }, (signal) => received.push(signal));
+    installShutdownTriggers(notTerminal, { session: true }, (signal) => received.push(signal));
+
+    notSession.terminalInput.emit("end");
+    notTerminal.terminalInput.emit("end");
+
+    expect(received).toEqual([]);
+  });
+
+  test("every shutdown signal reaches the handler", () => {
+    const received: string[] = [];
+    const source = sources(false);
+    installShutdownTriggers(source, { session: false }, (signal) => received.push(signal));
+
+    source.signals.emit("SIGINT", "SIGINT");
+    source.signals.emit("SIGTERM", "SIGTERM");
+    source.signals.emit("SIGHUP", "SIGHUP");
+
+    expect(received).toEqual(["SIGINT", "SIGTERM", "SIGHUP"]);
+  });
+
+  test("release removes every listener it added", () => {
+    const source = sources(true);
+    const release = installShutdownTriggers(source, { session: true }, () => {});
+
+    release();
+
+    expect(source.terminalInput.listenerCount("end")).toBe(0);
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+      expect(source.signals.listenerCount(signal)).toBe(0);
+    }
+  });
+});
+
+describe("forceExitAfterDeadline", () => {
+  test("logs the overrun and waits for the log flush before exiting", async () => {
+    const events: string[] = [];
+    let finishFlush: () => void = () => {};
+    const exited = new Promise<void>((resolve) => {
+      forceExitAfterDeadline(
+        1,
+        () => {
+          events.push("exit");
+          resolve();
+        },
+        {
+          warn: (message) => events.push(`warn:${message}`),
+          flush: () =>
+            new Promise<void>((flushed) => {
+              events.push("flush-started");
+              finishFlush = () => {
+                events.push("flushed");
+                flushed();
+              };
+            }),
+        },
+      );
+    });
+
+    await Bun.sleep(20);
+    expect(events).toEqual([
+      "warn:Graceful shutdown after the terminal hung up overran its deadline",
+      "flush-started",
+    ]);
+    finishFlush();
+    await exited;
+    expect(events.slice(2)).toEqual(["flushed", "exit"]);
+  });
+
+  test("exits after the flush grace when the log flush stalls", async () => {
+    const startedAt = Date.now();
+    await new Promise<void>((resolve) => {
+      forceExitAfterDeadline(1, resolve, {
+        warn: () => {},
+        flush: () => new Promise<void>(() => {}),
+      });
+    });
+
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(FORCED_EXIT_LOG_FLUSH_MS);
   });
 });

@@ -125,10 +125,10 @@ for the enforcement model and how they differ from `--timeout`.
 
 **Exit codes:** `0` on success; `1` on failure, including a run that finishes without a usable
 answer (an empty zero-token completion, a non-`stop` finish with no text, or a content-filtered
-answer); `2` when `--park` parks the run on an approval; `130` or `143` when SIGINT or SIGTERM
-stops it. In plain mode stdout is empty on failure and the message goes to stderr; in `--json`
-mode stdout always carries exactly one object, with a `code` on failures (`failed`,
-`empty_response`, `no_answer`, `content_filtered`, `interrupted`). A cut-off answer
+answer); `2` when `--park` parks the run on an approval; `130`, `143` or `129` when SIGINT,
+SIGTERM or SIGHUP stops it. In plain mode stdout is empty on failure and the message goes to
+stderr; in `--json` mode stdout always carries exactly one object, with a `code` on failures
+(`failed`, `empty_response`, `no_answer`, `content_filtered`, `interrupted`). A cut-off answer
 (`truncated`), an iteration limit (`iterationLimited`) and dropped tools (`toolsDisabled`) are
 flagged in the envelope and warned about on stderr. See
 [Headless → JSON](./surfaces/headless.md#json---json).

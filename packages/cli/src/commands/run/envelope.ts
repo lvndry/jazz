@@ -274,7 +274,7 @@ export interface OneShotSpend {
  * - `failed`: the run errored (provider, tool, configuration, timeout).
  * - `empty_response`, `no_answer`, `content_filtered`: the run finished but
  *   produced no usable answer (see `judgeAnswer`).
- * - `interrupted`: SIGINT or SIGTERM stopped the run.
+ * - `interrupted`: SIGINT, SIGTERM or SIGHUP stopped the run.
  */
 export type OneShotErrorCode = "failed" | "interrupted" | AnswerFailureCode;
 
@@ -332,4 +332,6 @@ export const ONE_SHOT_EXIT = {
   interrupted: SIGNAL_EXIT_CODE.SIGINT,
   /** SIGTERM stopped the run. */
   terminated: SIGNAL_EXIT_CODE.SIGTERM,
+  /** SIGHUP stopped the run: its terminal went away. */
+  hungUp: SIGNAL_EXIT_CODE.SIGHUP,
 } as const;
