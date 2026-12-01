@@ -17,6 +17,7 @@ import {
   conversationRevision,
   EMPTY_CONVERSATION_REVISION,
   saveConversation,
+  saveConversationApprovalMode,
   saveConversationOrFork,
   saveGeneratedConversationTitle,
   saveRunTranscript,
@@ -754,6 +755,111 @@ describe("saveGeneratedConversationTitle", () => {
       ),
     );
     expect(exit._tag).toBe("Failure");
+  });
+});
+
+describe("conversation approval mode", () => {
+  function approvalModeRecords(): number {
+    return fs
+      .readFileSync(conversationLogPath("agent-1", "conv-1", tmpDir), "utf8")
+      .split("\n")
+      .filter((line) => line.includes('"type":"approval-mode"')).length;
+  }
+
+  test("a conversation that never recorded a mode loads without one", async () => {
+    await runEffect(saveConversation(makeConversation(), tmpDir));
+    const loaded = await runEffect(loadConversation("agent-1", "conv-1", tmpDir));
+    expect(loaded?.approvalMode).toBeUndefined();
+  });
+
+  test("the first save records the mode, and later saves only when it changes", async () => {
+    const first = await runEffect(
+      saveConversation(makeConversation({ approvalMode: "yolo" }), tmpDir),
+    );
+    const second = await runEffect(
+      saveConversation(
+        makeConversation({
+          approvalMode: "yolo",
+          messages: [
+            { role: "user", content: "Hello world" },
+            { role: "assistant", content: "Hi" },
+          ] as ChatMessage[],
+          basedOn: first,
+        }),
+        tmpDir,
+      ),
+    );
+    expect(approvalModeRecords()).toBe(1);
+
+    await runEffect(
+      saveConversation(
+        makeConversation({
+          approvalMode: "safe",
+          messages: [
+            { role: "user", content: "Hello world" },
+            { role: "assistant", content: "Hi" },
+          ] as ChatMessage[],
+          basedOn: second,
+        }),
+        tmpDir,
+      ),
+    );
+    expect(approvalModeRecords()).toBe(2);
+    const loaded = await runEffect(loadConversation("agent-1", "conv-1", tmpDir));
+    expect(loaded?.approvalMode).toBe("safe");
+  });
+
+  test("a switch between saves is recorded at once and survives the next save", async () => {
+    const revision = await runEffect(saveConversation(makeConversation(), tmpDir));
+
+    expect(
+      await runEffect(
+        saveConversationApprovalMode(
+          { agentId: "agent-1", conversationId: "conv-1", mode: "yolo" },
+          tmpDir,
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      await runEffect(
+        saveConversationApprovalMode(
+          { agentId: "agent-1", conversationId: "conv-1", mode: "yolo" },
+          tmpDir,
+        ),
+      ),
+    ).toBe(false);
+    expect((await runEffect(loadConversation("agent-1", "conv-1", tmpDir)))?.approvalMode).toBe(
+      "yolo",
+    );
+
+    await runEffect(
+      saveConversation(
+        makeConversation({
+          messages: [
+            { role: "user", content: "Hello world" },
+            { role: "assistant", content: "Hi" },
+          ] as ChatMessage[],
+          basedOn: revision,
+        }),
+        tmpDir,
+      ),
+    );
+    expect((await runEffect(loadConversation("agent-1", "conv-1", tmpDir)))?.approvalMode).toBe(
+      "yolo",
+    );
+    expect(approvalModeRecords()).toBe(1);
+  });
+
+  test("a conversation not saved yet records nothing", async () => {
+    expect(
+      await runEffect(
+        saveConversationApprovalMode(
+          { agentId: "agent-1", conversationId: "missing", mode: "yolo" },
+          tmpDir,
+        ),
+      ),
+    ).toBe(false);
+    expect(fs.existsSync(conversationLogPath("agent-1", "missing", tmpDir))).toBe(false);
   });
 });
 

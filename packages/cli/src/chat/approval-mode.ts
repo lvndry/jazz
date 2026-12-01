@@ -3,13 +3,13 @@
  *
  * Safe mode is the `low-risk` tier: someone is at the keyboard, so the command classifier
  * runs, read-only and low-risk tools and commands proceed, and anything high-risk asks.
- * Yolo is `true`, which approves everything. Chat starts in safe mode, and `/mode safe`,
- * Shift+Tab and the fullscreen toggle all return to it. A run with no policy at all (an
- * unattended one nobody granted a tier) is stricter than either: nothing clears.
+ * Yolo is `true`, which approves everything. A conversation starts in the mode it was last in,
+ * else in `chat.defaultApprovalMode`, else in safe mode; `/mode`, Shift+Tab and the fullscreen
+ * toggle switch it. A run with no policy at all (an unattended one nobody granted a tier) is
+ * stricter than either: nothing clears.
  */
+import type { ChatApprovalMode, ChatConfig } from "@jazz/core/types/config";
 import type { AutoApprovePolicy } from "@jazz/core/types/tools";
-
-export type ChatApprovalMode = "safe" | "yolo";
 
 export const SAFE_MODE_POLICY = "low-risk" as const satisfies AutoApprovePolicy;
 export const YOLO_MODE_POLICY = true as const satisfies AutoApprovePolicy;
@@ -24,4 +24,12 @@ export function policyForChatMode(mode: ChatApprovalMode): AutoApprovePolicy {
 
 export function chatModeForPolicy(policy: AutoApprovePolicy | undefined): ChatApprovalMode {
   return policy === true || policy === "high-risk" ? "yolo" : "safe";
+}
+
+/** The mode a conversation opens in: the one it recorded, else the configured default, else safe. */
+export function startingChatMode(
+  recorded: ChatApprovalMode | undefined,
+  chatConfig: ChatConfig | undefined,
+): ChatApprovalMode {
+  return recorded ?? chatConfig?.defaultApprovalMode ?? "safe";
 }

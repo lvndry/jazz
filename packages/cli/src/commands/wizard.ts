@@ -18,6 +18,7 @@ import { AgentServiceTag } from "@jazz/core/interfaces/agent-service";
 import { ChatServiceTag } from "@jazz/core/interfaces/chat-service";
 import { JazzStateServiceTag } from "@jazz/core/interfaces/jazz-state";
 import { TerminalServiceTag, type TerminalService } from "@jazz/core/interfaces/terminal";
+import type { ChatApprovalMode } from "@jazz/core/types/config";
 import type { Agent, AppConfig } from "@jazz/core/types/index";
 import type { ChatMessage } from "@jazz/core/types/message";
 import { toError } from "@jazz/core/utils/errors";
@@ -577,6 +578,7 @@ function startChatWithAgent(
     initialMessage?: string;
     initialHistory?: ChatMessage[];
     initialUiTranscript?: readonly import("@jazz/adapters/history/conversation-history-service").ConversationUiEntry[];
+    initialApprovalMode?: ChatApprovalMode;
   },
 ) {
   return Effect.gen(function* () {
@@ -777,6 +779,9 @@ function openConversation(agent: Agent, conversationId: string) {
       initialHistory: conversation.messages,
       ...(conversation.uiTranscript !== undefined
         ? { initialUiTranscript: conversation.uiTranscript }
+        : {}),
+      ...(conversation.approvalMode !== undefined
+        ? { initialApprovalMode: conversation.approvalMode }
         : {}),
     });
     return true;

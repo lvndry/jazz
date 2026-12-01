@@ -29,6 +29,7 @@ import type { WriteConfinementMode } from "@/core/sandbox/write-policy";
 import type { AttachmentKind } from "@/core/types/attachment";
 import type {
   AnthropicProviderConfig,
+  ChatApprovalMode,
   ChatConfig,
   ShellConfig,
   ChatGPTProviderConfig,
@@ -574,6 +575,7 @@ const schedulerShape = {
 
 const chatShape = {
   defaultCostLimitUSD: dollars.exactOptional(),
+  defaultApprovalMode: exhaustiveEnum<ChatApprovalMode>()(["safe", "yolo"]).exactOptional(),
 } satisfies SchemaShape<ChatConfig>;
 
 const shellShape = {

@@ -1861,11 +1861,11 @@ describe("handleSpecialCommand /mode", () => {
     );
 
   test("/mode safe returns to the low-risk tier, not to no policy", async () => {
-    expect((await run(["safe"])).newAutoApprovePolicy).toBe("low-risk");
+    expect((await run(["safe"])).newApprovalMode).toBe("safe");
   });
 
   test("/mode yolo approves everything", async () => {
-    expect((await run(["yolo"])).newAutoApprovePolicy).toBe(true);
+    expect((await run(["yolo"])).newApprovalMode).toBe("yolo");
   });
 });
 

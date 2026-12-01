@@ -266,6 +266,8 @@ export const SETTING_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "`inherit` leaves your terminal's background showing; `painted` fills every cell with the theme's background. Defaults to `inherit`.",
   "chat.defaultCostLimitUSD":
     "Starting value of a new chat session's `/limit usd` cap, in dollars. `/limit` can still raise, lower or clear it for that session. Unset is unlimited.",
+  "chat.defaultApprovalMode":
+    "The approval mode a new chat starts in: `safe` asks before high-risk tool calls, `yolo` runs every tool call without asking. A resumed conversation starts in the mode it was last in instead. Shift+Tab and `/mode` still switch it. Unset is `safe`. A project config can set `safe` but not `yolo`. See [Approvals](../security/approvals.md).",
   "shell.confinement":
     "`on` fences model-run shell commands and the `write_file`, `edit_file`, `create_pdf`, `rm`, `mv`, `cp` and `mkdir` tools to writing under the working directory (and its repository), temp directories and well-known tool caches (reads and network stay open); `off` runs them unconfined. Unset is `off` in interactive chat and `on` for bots, peers, goals, loops and unattended `jazz run`. A project config can turn it on but not off. See [Write confinement](../security/write-confinement.md).",
   "companions.<name>.provider":

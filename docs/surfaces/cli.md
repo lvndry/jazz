@@ -62,13 +62,15 @@ analysis or generation. Web search and integrations need their own
 
 ## Approve actions and steer the work
 
-Chat starts in **safe** mode: read-only and low-risk actions proceed, while high-risk
-actions ask for approval. Review the proposed tool and arguments before accepting.
+A new chat starts in **safe** mode: read-only and low-risk actions proceed, while high-risk
+actions ask for approval. To start new chats in yolo instead, pick it in
+**Settings → Tool approval mode**. Review the proposed tool and arguments before accepting.
 Reject a step when it is wrong; the agent receives the refusal and can revise its plan.
 
 Choose **Accept and switch to yolo mode** on an approval to run the pending action and
-skip ordinary approval prompts for the rest of the session, including for shell commands.
-`/mode yolo` also enables it. Use `/mode safe` or Shift+Tab to switch back. See
+skip ordinary approval prompts in this conversation, including for shell commands.
+`/mode yolo` also enables it. Use `/mode safe` or Shift+Tab to switch back. Each conversation
+remembers its mode: resuming one starts it in the mode it was last in. See
 [Approvals](../security/approvals.md) for the policy and command-classification details.
 
 While a run is active, type and submit a correction, such as:

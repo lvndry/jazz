@@ -14,6 +14,7 @@ import {
   type SaveConversationOptions,
   type ConversationUiEntry,
 } from "@jazz/adapters/history/conversation-history-service";
+import type { ChatApprovalMode } from "@jazz/core/types/config";
 import type { ChatMessage } from "@jazz/core/types/message";
 import { Effect, FileSystem } from "effect";
 
@@ -25,6 +26,8 @@ export interface PersistConversationInput {
   readonly agentId: string;
   readonly startedAt: string;
   readonly uiTranscript?: readonly ConversationUiEntry[];
+  /** The approval mode the session is in, recorded so resuming starts in it. */
+  readonly approvalMode?: ChatApprovalMode;
   /** The saved revision the session built this history on. */
   readonly basedOn: ConversationRevision;
 }
@@ -66,6 +69,7 @@ export function persistConversationIfNeeded(
     startedAt: input.startedAt,
     messages: [...input.conversationHistory],
     ...(input.uiTranscript !== undefined ? { uiTranscript: input.uiTranscript } : {}),
+    ...(input.approvalMode !== undefined ? { approvalMode: input.approvalMode } : {}),
     basedOn: input.basedOn,
   };
 

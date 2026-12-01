@@ -19,6 +19,7 @@ import {
   withoutDisabledShellConfinement,
   withoutGlobalOnlySections,
   withoutWeakenedOpenRouterZdr,
+  withoutYoloChatDefault,
 } from "./config";
 import {
   formatResolvedConfig,
@@ -192,6 +193,37 @@ describe("overridden and ignored values", () => {
   it("keeps a project shell.confinement on", async () => {
     const report = await resolve({ project: { shell: { confinement: "on" } } });
     expect(settingAt(report, "shell.confinement").source.kind).toBe("project");
+    expect(report.ignored).toEqual([]);
+  });
+
+  it("shows a project chat.defaultApprovalMode yolo as ignored and keeps the global value", async () => {
+    const report = await resolve({
+      global: { chat: { defaultApprovalMode: "safe" } },
+      project: { chat: { defaultApprovalMode: "yolo" } },
+    });
+    expect(settingAt(report, "chat.defaultApprovalMode")).toMatchObject({
+      value: "safe",
+      source: { kind: "global" },
+    });
+    expect(report.ignored).toEqual([
+      {
+        path: "chat.defaultApprovalMode",
+        value: "yolo",
+        source: { kind: "project", path: projectPath() },
+        reason: "a project config can make chat start in safe mode but not in yolo",
+      },
+    ]);
+  });
+
+  it("keeps a project chat.defaultApprovalMode safe over a global yolo", async () => {
+    const report = await resolve({
+      global: { chat: { defaultApprovalMode: "yolo" } },
+      project: { chat: { defaultApprovalMode: "safe" } },
+    });
+    expect(settingAt(report, "chat.defaultApprovalMode")).toMatchObject({
+      value: "safe",
+      source: { kind: "project" },
+    });
     expect(report.ignored).toEqual([]);
   });
 
@@ -386,6 +418,7 @@ describe("tracing leaves the merge unchanged", () => {
       global: { shell: { confinement: "on" }, llm: { ollama: { base_url: "http://g:1" } } },
       project: {
         shell: { confinement: "off" },
+        chat: { defaultApprovalMode: "yolo", defaultCostLimitUSD: 2 },
         llm: { ollama: { keep_alive: "1m" }, openrouter: { zdr: false } },
         network: { allowPrivateHosts: ["10.0.0.0/8"] },
       },
@@ -418,13 +451,17 @@ describe("tracing leaves the merge unchanged", () => {
     const local =
       files.local === undefined
         ? {}
-        : withoutDisabledShellConfinement(
+        : withoutYoloChatDefault(
             files.local.path,
-            withoutWeakenedOpenRouterZdr(
+            withoutDisabledShellConfinement(
               files.local.path,
-              withoutGlobalOnlySections(
+              withoutWeakenedOpenRouterZdr(
                 files.local.path,
-                parseConfigFile(files.local.document).config,
+                withoutGlobalOnlySections(
+                  files.local.path,
+                  parseConfigFile(files.local.document).config,
+                  silent,
+                ),
                 silent,
               ),
               silent,

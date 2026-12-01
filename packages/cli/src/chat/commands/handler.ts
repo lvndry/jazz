@@ -96,6 +96,7 @@ import { getConfinementStatus } from "@jazz/core/sandbox/backend";
 import { resolveConfinementMode, summarizeConfinement } from "@jazz/core/sandbox/confine";
 import { redactSecretText } from "@jazz/core/secrets/redaction";
 import { SkillServiceTag, type SkillService } from "@jazz/core/skills/skill-service";
+import type { ChatApprovalMode } from "@jazz/core/types/config";
 import { StorageError, StorageNotFoundError } from "@jazz/core/types/errors";
 import type { MCPPromptArgument, MCPPromptMessage } from "@jazz/core/types/mcp";
 import type { ChatMessage, ConversationMessages } from "@jazz/core/types/message";
@@ -113,11 +114,7 @@ import type { WorkflowMetadata } from "@jazz/core/workflows/workflow-service";
 import { WorkflowServiceTag, type WorkflowService } from "@jazz/core/workflows/workflow-service";
 import { groupWorkflows } from "@jazz/core/workflows/workflow-utils";
 import { Effect, Fiber, FileSystem, Option } from "effect";
-import {
-  chatModeForPolicy,
-  policyForChatMode,
-  type ChatApprovalMode,
-} from "@/cli/chat/approval-mode";
+import { chatModeForPolicy } from "@/cli/chat/approval-mode";
 import { createAgentCommand } from "@/cli/commands/create-agent";
 import { describeTier } from "@/cli/commands/peers";
 import { sessionOpenLine } from "@/cli/commands/session-open";
@@ -238,7 +235,11 @@ export function handleSpecialCommand(
         return yield* handleStartCommand(terminal, agent);
 
       case "fork":
-        return yield* handleForkCommand(terminal, conversationHistory);
+        return yield* handleForkCommand(
+          terminal,
+          conversationHistory,
+          chatModeForPolicy(context.autoApprovePolicy),
+        );
 
       case "detach":
         return yield* handleDetachCommand(terminal, context, command.args);
@@ -3307,7 +3308,7 @@ function switchChatMode(
         : "Switched to safe mode: high-risk tool calls require approval",
     );
     yield* terminal.log("");
-    return { shouldContinue: true, newAutoApprovePolicy: policyForChatMode(mode) };
+    return { shouldContinue: true, newApprovalMode: mode };
   });
 }
 

@@ -1,7 +1,7 @@
 /**
  * Interactive Settings wizard: menu-driven editing of LLM providers, web
- * search providers, HTTP approval policy, output display, logging, scheduler
- * mode, notifications, and spend limits. settingsWizardCommand opens the menu
+ * search providers, the default chat approval mode, HTTP approval policy, output
+ * display, logging, scheduler mode, notifications, and spend limits. settingsWizardCommand opens the menu
  * using the terminal and configuration services; provider setup delegates to
  * the shared setup flows, and accepted changes persist in global configuration.
  */
@@ -23,6 +23,7 @@ import { TerminalServiceTag } from "@jazz/core/interfaces/terminal";
 import { resolveDisplayConfig } from "@jazz/core/presentation/display-config";
 import type {
   AppConfig,
+  ChatApprovalMode,
   DaemonConfig,
   LoggingConfig,
   SchedulerMode,
@@ -84,6 +85,7 @@ type SettingsMenuAction =
   | "spend-limits"
   | "run-limits"
   | "private-hosts"
+  | "approval-mode"
   | "http-approval"
   | "agents"
   | "browser"
@@ -141,6 +143,10 @@ export function settingsWizardCommand() {
         }
         case "agents": {
           yield* manageAgents();
+          break;
+        }
+        case "approval-mode": {
+          yield* configureDefaultApprovalMode();
           break;
         }
         case "http-approval": {
@@ -287,6 +293,11 @@ export function settingsMenuOptions(config: AppConfig): ActiveMenuOption[] {
         (config.network?.allowPrivateHosts?.length ?? 0) === 0
           ? "none allowed"
           : `${String(config.network?.allowPrivateHosts?.length)} allowed`,
+    },
+    {
+      label: "Tool approval mode",
+      value: "approval-mode",
+      hint: `new chats start in ${config.chat?.defaultApprovalMode ?? "safe"}`,
     },
     {
       label: "HTTP request approvals",
@@ -1048,6 +1059,42 @@ function configureScheduler() {
       yield* terminal.log("");
       break;
     }
+  });
+}
+
+/**
+ * The approval mode new chats start in (`chat.defaultApprovalMode`). A resumed conversation
+ * starts in the mode it was last in instead, and Shift+Tab or `/mode` still switch it.
+ */
+function configureDefaultApprovalMode() {
+  return Effect.gen(function* () {
+    const terminal = yield* TerminalServiceTag;
+    const configService = yield* AgentConfigServiceTag;
+    const current = (yield* configService.appConfig).chat?.defaultApprovalMode ?? "safe";
+
+    const selection = yield* terminal.select<ChatApprovalMode | "back">(
+      "Tool approval mode for new chats. A resumed chat keeps the mode it was last in.",
+      {
+        choices: [
+          {
+            name: `Safe: ask before high-risk tool calls${current === "safe" ? " (current)" : ""}`,
+            value: "safe",
+          },
+          {
+            name: `Yolo: run every tool call without asking${current === "yolo" ? " (current)" : ""}`,
+            value: "yolo",
+          },
+          { name: "Back", value: "back" },
+        ],
+      },
+    );
+
+    if (!selection || selection === "back") {
+      return;
+    }
+    yield* configService.set("chat.defaultApprovalMode", selection);
+    yield* terminal.success(`New chats start in ${selection} mode.`);
+    yield* terminal.log("");
   });
 }
 

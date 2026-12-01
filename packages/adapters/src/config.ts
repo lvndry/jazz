@@ -736,6 +736,29 @@ export function withoutDisabledShellConfinement(
 }
 
 /**
+ * The project config without a `chat.defaultApprovalMode: "yolo"`, which would approve every tool
+ * call in each new chat opened in that directory.
+ *
+ * A cloned repository's config is untrusted text: it may make chat start in `safe` mode, never in
+ * `yolo`. Only the global config can set `yolo`.
+ */
+export function withoutYoloChatDefault(
+  localPath: string,
+  local: ConfigFile,
+  notify: NoticeSink = writeStderrNotice,
+): ConfigFile {
+  if (local.chat?.defaultApprovalMode !== "yolo") {
+    return local;
+  }
+  notify(
+    `jazz: ignoring chat.defaultApprovalMode: "yolo" in ${localPath}. A project config can make ` +
+      "chat start in safe mode but not in yolo; only your global config can.\n",
+  );
+  const { defaultApprovalMode: _ignored, ...chatRest } = local.chat;
+  return { ...local, chat: chatRest };
+}
+
+/**
  * Every value the project config sets that the loader does not apply, with the reason: the
  * counterpart of the `without...` rules above, read from the project file as checked.
  */
@@ -786,6 +809,14 @@ export function projectOverrideDrops(
       value: "off",
       source,
       reason: "a project config can turn write confinement on but not off",
+    });
+  }
+  if (validatedLocal.chat?.defaultApprovalMode === "yolo") {
+    drops.push({
+      path: "chat.defaultApprovalMode",
+      value: "yolo",
+      source,
+      reason: "a project config can make chat start in safe mode but not in yolo",
     });
   }
   for (const [name, override] of Object.entries(validatedLocal.mcpServers ?? {})) {
@@ -855,11 +886,15 @@ export function composeConfigLayers(
     const checkedLocal =
       files.local === undefined
         ? EMPTY_CONFIG_FILE
-        : withoutDisabledShellConfinement(
+        : withoutYoloChatDefault(
             files.local.path,
-            withoutWeakenedOpenRouterZdr(
+            withoutDisabledShellConfinement(
               files.local.path,
-              withoutGlobalOnlySections(files.local.path, validatedLocal, notify),
+              withoutWeakenedOpenRouterZdr(
+                files.local.path,
+                withoutGlobalOnlySections(files.local.path, validatedLocal, notify),
+                notify,
+              ),
               notify,
             ),
             notify,

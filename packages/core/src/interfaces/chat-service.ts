@@ -4,6 +4,7 @@
  */
 import { Context, Effect, type FileSystem } from "effect";
 import type { SkillService } from "@/core/skills/skill-service";
+import type { ChatApprovalMode } from "@/core/types/config";
 import type { Agent } from "@/core/types/index";
 import type { ChatMessage } from "@/core/types/message";
 import type { WorkflowService } from "@/core/workflows/workflow-service";
@@ -53,6 +54,8 @@ export interface ChatService {
       /** Reopen this persisted conversation instead of creating a new identity. */
       conversationId?: string;
       initialHistory?: ChatMessage[];
+      /** The approval mode the resumed conversation was last in; absent, `chat.defaultApprovalMode` applies. */
+      initialApprovalMode?: ChatApprovalMode;
       /** Sent as the session's first turn, as if typed at the first prompt. */
       initialMessage?: string;
       maxIterations?: number;

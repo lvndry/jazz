@@ -22,8 +22,10 @@ describe("settingsMenuOptions", () => {
         daemon: { goals: { dailyCostUSD: 20 } },
         ui: { theme: "jazz:light" },
         logging: { level: "warn", format: "plain" },
+        chat: { defaultApprovalMode: "yolo" },
       }),
     );
+    expect(hintOf(options, "approval-mode")).toBe("new chats start in yolo");
     expect(hintOf(options, "llm-providers")).toBe("1 ready");
     expect(hintOf(options, "notifications")).toBe("on");
     expect(hintOf(options, "spend-limits")).toBe("$20 / day");
@@ -62,6 +64,7 @@ describe("settingsMenuOptions", () => {
       expect(hintOf(options, "web-search")).toBe("no key saved");
       expect(hintOf(options, "notifications")).toBe("not set up");
       expect(hintOf(options, "spend-limits")).toBe("no limit");
+      expect(hintOf(options, "approval-mode")).toBe("new chats start in safe");
     } finally {
       Object.assign(process.env, previous);
     }
