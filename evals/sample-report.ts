@@ -48,6 +48,8 @@ export interface SampleReport {
   totals: {
     samples: number;
     errors: number;
+    /** Samples that never reached the state their task measures; left out of every rate. */
+    voided: number;
     totalTokens: number;
     durationMs: number;
     costUSD: number;
@@ -55,6 +57,11 @@ export interface SampleReport {
     costKnown: boolean;
   };
   samples: SampleRecord[];
+}
+
+/** Whether a sample counts toward rates; a voided one never reached what its task measures. */
+function isScored(record: SampleRecord): boolean {
+  return record.voided === undefined;
 }
 
 export function tierBlock(records: readonly SampleRecord[]): TierBlock {
@@ -83,7 +90,7 @@ export function buildSampleReport(records: readonly SampleRecord[]): SampleRepor
       first.taskId.localeCompare(second.taskId) || first.sampleIndex - second.sampleIndex,
   );
   const tiers = new Map<string, SampleRecord[]>();
-  for (const record of ordered) {
+  for (const record of ordered.filter(isScored)) {
     const tier = tiers.get(record.difficulty) ?? [];
     tier.push(record);
     tiers.set(record.difficulty, tier);
@@ -102,6 +109,7 @@ export function buildSampleReport(records: readonly SampleRecord[]): SampleRepor
     totals: {
       samples: ordered.length,
       errors: ordered.filter((record) => record.error !== undefined).length,
+      voided: ordered.filter((record) => !isScored(record)).length,
       totalTokens: ordered.reduce((sum, record) => sum + record.totalTokens, 0),
       durationMs: ordered.reduce((sum, record) => sum + record.durationMs, 0),
       costUSD: ordered.reduce((sum, record) => sum + record.costUSD, 0),
@@ -120,7 +128,10 @@ export interface PairedComparison {
     final: boolean;
   }[];
   counts: { bothPass: number; baselineOnly: number; finalOnly: number; bothFail: number };
-  /** Samples present in only one report; a non-empty list means the runs are not fully paired. */
+  /**
+   * Samples scored in only one report, because the other lacks or voided them; a non-empty
+   * list means the runs are not fully paired.
+   */
   unpaired: { taskId: string; sampleIndex: number; presentIn: "baseline" | "final" }[];
   byDifficulty: Record<string, { baseline: number; final: number; delta: number; pairs: number }>;
 }
@@ -135,9 +146,11 @@ function pairKey(record: Pick<SampleRecord, "taskId" | "sampleIndex">): string {
  * comes from the final run, so re-tiering a task on evidence applies to both sides of the pair.
  */
 export function pairSamples(
-  baseline: readonly SampleRecord[],
-  final: readonly SampleRecord[],
+  allBaseline: readonly SampleRecord[],
+  allFinal: readonly SampleRecord[],
 ): PairedComparison {
+  const baseline = allBaseline.filter(isScored);
+  const final = allFinal.filter(isScored);
   const finalByKey = new Map(final.map((record) => [pairKey(record), record]));
   const baselineKeys = new Set(baseline.map(pairKey));
   const pairs: PairedComparison["pairs"] = [];

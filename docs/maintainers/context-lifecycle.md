@@ -596,16 +596,19 @@ Two thresholds share one budget, both defined in `context-window-manager.ts`:
 | Effect   | `context 74% full of 60,000 tokens: will auto-compact soon`, once per fill | history is summarized                   |
 
 Both the user _and the agent_ are told, once per fill: both flags reset after a compaction,
-so the next climb past 70% warns again. The first request past 70% carries an ephemeral
+so the next climb past 70% warns again. The model's notice counts as delivered only once a
+request carrying it succeeds, so a request the provider rejects as too long does not use it
+up. The first request past 70% carries an ephemeral
 `[CONTEXT NOTICE: …]` line that states the usage, says compaction is automatic and the task
 continues after it, and asks only that a fact buried in a long tool result be restated in
 one line. It does not tell the model to stop gathering. Sent on every request, or worded
 as an alarm, it made models narrate their token count each turn and cut their
 investigation short well before compaction was due.
 
-Past 90% a `[CONTEXT CRITICAL: …]` line tells the model to write its output now, and it
-repeats on every request. Compaction fires at 80%, so reaching 90% means it failed or could
-not bring the history down, and the run has to end. Context nudges are merged with the
+Past 90%, or past the compaction threshold when that is configured higher, a
+`[CONTEXT CRITICAL: …]` line tells the model to write its output now, and it repeats on
+every request. Compaction runs before the request is built, so usage still that high means
+compaction failed or could not bring the history down, and the run has to end. Context nudges are merged with the
 iteration-budget nudge from `buildBudgetPressureMessage` into one appended message when both
 fire.
 

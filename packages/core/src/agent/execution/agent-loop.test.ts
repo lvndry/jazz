@@ -1170,6 +1170,95 @@ describe("executeAgentLoop", () => {
     expect(calls).toBe(2);
   });
 
+  it("keeps the context warning for later when the request carrying it is rejected", async () => {
+    const carriesWarning = (messages: ConversationMessages) =>
+      messages.some((message) => /\d+% of the [\d,]+-token/.test(message.content ?? ""));
+    const messages = longHistory();
+    const usedTokens = DEFAULT_TOKEN_COUNTER.countMessages(messages, {
+      provider: "openai",
+      modelId: "gpt-4",
+    });
+    const maxContextTokens = Math.ceil(usedTokens / 0.75);
+    const seenRequests: ConversationMessages[] = [];
+    const strategy: CompletionStrategy = {
+      shouldShowReasoning: false,
+      getCompletion: (requestMessages) => {
+        seenRequests.push(requestMessages);
+        if (seenRequests.length === 1) {
+          return Effect.fail(
+            new LLMRequestError({
+              provider: "openai",
+              message: "prompt is too long",
+              statusCode: 400,
+              contextOverflow: true,
+            }),
+          );
+        }
+        if (seenRequests.length === 2) {
+          return Effect.succeed({
+            completion: {
+              id: "c2",
+              model: "gpt-4",
+              content: "",
+              toolCalls: [
+                {
+                  id: "call_1",
+                  type: "function" as const,
+                  function: { name: "test_tool", arguments: "{}" },
+                },
+              ],
+            },
+            interrupted: false,
+          });
+        }
+        return Effect.succeed({
+          completion: { id: "c3", model: "gpt-4", content: "done" },
+          interrupted: false,
+        });
+      },
+      presentResponse: () => Effect.void,
+      onComplete: () => Effect.void,
+      getRenderer: () => null,
+    };
+    const failingSummarizer: RecursiveRunner = () => Effect.fail(new Error("summarizer offline"));
+    const options = makeOptions();
+    const agentWithCeiling = {
+      ...options.agent,
+      config: { ...options.agent.config, llm: { ...options.agent.config.llm, maxContextTokens } },
+    } as any;
+
+    const originalExecute = ToolExecutor.executeToolCalls;
+    ToolExecutor.executeToolCalls = mock(() =>
+      Effect.succeed([
+        {
+          toolCallId: "call_1",
+          name: "test_tool",
+          result: "the quick brown fox jumps over the lazy dog. ".repeat(300),
+          success: true,
+        },
+      ]),
+    );
+    try {
+      await Effect.runPromise(
+        executeAgentLoop(
+          { ...options, agent: agentWithCeiling },
+          makeRunContext({ messages: messages as any, agent: agentWithCeiling }),
+          displayConfig,
+          strategy,
+          defaultObserver,
+          failingSummarizer,
+        ).pipe(Effect.provide(TestLayer)),
+      );
+    } finally {
+      ToolExecutor.executeToolCalls = originalExecute;
+    }
+
+    expect(seenRequests).toHaveLength(3);
+    expect(carriesWarning(seenRequests[0] ?? [])).toBe(true);
+    expect(carriesWarning(seenRequests[1] ?? [])).toBe(false);
+    expect(carriesWarning(seenRequests[2] ?? [])).toBe(true);
+  });
+
   it("trims instead of failing the run when the summarizer fails", async () => {
     const strategy: CompletionStrategy = {
       shouldShowReasoning: false,
@@ -1282,6 +1371,12 @@ describe("executeAgentLoop", () => {
 
   it("returns no context nudge when there is no budget to measure against", () => {
     expect(buildContextPressureMessage(500, 0)).toBeNull();
+  });
+
+  it("holds the critical level until the configured compaction threshold", () => {
+    const thresholds = { warnThresholdRatio: 0.8, compactThresholdRatio: 0.92 };
+    expect(buildContextPressureMessage(9_100, 10_000, thresholds)?.level).toBe("warning");
+    expect(buildContextPressureMessage(9_300, 10_000, thresholds)?.level).toBe("critical");
   });
 
   it("honors configured warn and compaction ratios", () => {

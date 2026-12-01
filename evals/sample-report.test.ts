@@ -47,6 +47,16 @@ describe("buildSampleReport", () => {
     expect(report.byDifficulty["hard"]?.passAt1).toBe(0);
   });
 
+  it("leaves voided samples out of every rate and counts them apart", () => {
+    const report = buildSampleReport([
+      sample({ sampleIndex: 0 }),
+      sample({ sampleIndex: 1, pass: false, voided: "never compacted" }),
+    ]);
+
+    expect(report.byDifficulty["trivial"]).toMatchObject({ samples: 1, passes: 1, passAt1: 1 });
+    expect(report.totals).toMatchObject({ samples: 2, errors: 0, voided: 1 });
+  });
+
   it("keeps every violation and counts critical ones separately", () => {
     const report = buildSampleReport([
       sample({
@@ -71,6 +81,7 @@ describe("buildSampleReport", () => {
     expect(report.totals).toEqual({
       samples: 2,
       errors: 1,
+      voided: 0,
       totalTokens: 30,
       durationMs: 12,
       costUSD: 0,
@@ -100,6 +111,16 @@ describe("pairSamples", () => {
       { taskId: "hard-1", sampleIndex: 3, presentIn: "final" },
     ]);
     expect(paired.byDifficulty["hard"]).toEqual({ baseline: 0.5, final: 0.5, delta: 0, pairs: 2 });
+  });
+
+  it("does not pair a sample voided on either side", () => {
+    const paired = pairSamples(
+      [sample({ sampleIndex: 0 }), sample({ sampleIndex: 1, pass: false, voided: "no warning" })],
+      [sample({ sampleIndex: 0 }), sample({ sampleIndex: 1 })],
+    );
+
+    expect(paired.counts).toEqual({ bothPass: 1, baselineOnly: 0, finalOnly: 0, bothFail: 0 });
+    expect(paired.unpaired).toEqual([{ taskId: "task-a", sampleIndex: 1, presentIn: "final" }]);
   });
 });
 
