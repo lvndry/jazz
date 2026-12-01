@@ -17,6 +17,7 @@ import { createAISDKServiceLayer } from "@jazz/adapters/llm/ai-sdk-service";
 import {
   createLoggerLayer,
   flushLogs,
+  logDebug,
   logInfo,
   logWarning,
   setLogFormat,
@@ -251,6 +252,91 @@ export class ShutdownSignalTracker {
   stopped(): boolean {
     return this.reported;
   }
+}
+
+/**
+ * How long the forced exit after a hangup waits for its warning to reach the log file. Bounded
+ * so a stalled disk cannot hold the exit the deadline exists to guarantee.
+ */
+export const FORCED_EXIT_LOG_FLUSH_MS = 500;
+
+/**
+ * After `delayMs`, log that the graceful stop overran, give the log
+ * {@link FORCED_EXIT_LOG_FLUSH_MS} to land, then run `forceExit`. The deadline timer is unref'd so
+ * it never keeps an otherwise finished process alive.
+ */
+export function forceExitAfterDeadline(
+  delayMs: number,
+  forceExit: () => void,
+  logging: { readonly warn: typeof logWarning; readonly flush: () => Promise<void> } = {
+    warn: logWarning,
+    flush: flushLogs,
+  },
+): void {
+  setTimeout(() => {
+    logging.warn("Graceful shutdown after the terminal hung up overran its deadline", {
+      deadlineMs: delayMs,
+    });
+    const flushGrace = new Promise<void>((resolve) =>
+      setTimeout(resolve, FORCED_EXIT_LOG_FLUSH_MS),
+    );
+    void Promise.race([logging.flush().catch(() => undefined), flushGrace]).finally(forceExit);
+  }, delayMs).unref();
+}
+
+/** Where shutdown signals arrive: `process` in production. */
+export interface ShutdownSignalSource {
+  on(event: ShutdownSignal, listener: (signal: ShutdownSignal) => void): unknown;
+  off(event: ShutdownSignal, listener: (signal: ShutdownSignal) => void): unknown;
+}
+
+/** The terminal's input stream: `process.stdin` in production. */
+export interface TerminalInputSource {
+  readonly isTTY?: boolean;
+  once(event: "end", listener: () => void): unknown;
+  off(event: "end", listener: () => void): unknown;
+}
+
+/**
+ * Route shutdown signals to `onShutdown`, and, for a session on a terminal, the end of terminal
+ * input as a SIGHUP. macOS revokes the terminal of a shell that died without this process ever
+ * receiving SIGHUP, and the input simply ends. Raw-mode input never ends otherwise: Ctrl+D
+ * arrives as a key. Returns the function that removes every listener it added.
+ */
+export function installShutdownTriggers(
+  sources: { readonly signals: ShutdownSignalSource; readonly terminalInput: TerminalInputSource },
+  options: { readonly session: boolean },
+  onShutdown: (signal: ShutdownSignal) => void,
+): () => void {
+  const onSignal = (signal: ShutdownSignal): void => {
+    if (signal === "SIGHUP") {
+      logInfo("Terminal hung up; shutting down");
+    }
+    onShutdown(signal);
+  };
+  const onTerminalInputEnded = (): void => {
+    logInfo("Terminal input ended; shutting down as for a hangup");
+    onShutdown("SIGHUP");
+  };
+  const watchTerminalInput = options.session && sources.terminalInput.isTTY === true;
+
+  for (const signal of SHUTDOWN_SIGNALS) {
+    sources.signals.on(signal, onSignal);
+  }
+  if (watchTerminalInput) {
+    sources.terminalInput.once("end", onTerminalInputEnded);
+  }
+  logDebug("Shutdown triggers installed", {
+    signals: SHUTDOWN_SIGNALS.join(","),
+    watchTerminalInput,
+  });
+
+  return () => {
+    for (const signal of SHUTDOWN_SIGNALS) {
+      sources.signals.off(signal, onSignal);
+    }
+    sources.terminalInput.off("end", onTerminalInputEnded);
+  };
 }
 
 /** Exit code for a command that needs a terminal it was not given. */
@@ -583,12 +669,7 @@ export function runCliEffect<R, E extends JazzError | Error>(
       process.exit(code);
     },
     scheduleForcedExit: (delayMs, forceExit) => {
-      setTimeout(() => {
-        logWarning("Graceful shutdown after the terminal hung up overran its deadline", {
-          deadlineMs: delayMs,
-        });
-        forceExit();
-      }, delayMs).unref();
+      forceExitAfterDeadline(delayMs, forceExit);
     },
   });
 
@@ -627,39 +708,16 @@ export function runCliEffect<R, E extends JazzError | Error>(
     const fiber = yield* Effect.forkChild(startupCheck.pipe(Effect.andThen(effect)));
     // Interrupt must run in this runtime, so the Node signal handler only requests it.
     type ShutdownRequest = { _tag: "request" };
-    const handler = (signal: ShutdownSignal): void => {
-      if (signal === "SIGHUP") {
-        logInfo("Terminal hung up; shutting down", { firstSignal: shutdownSignals.received() });
-      }
-      shutdownSignals.handle(signal);
-    };
-    // A revoked terminal can end input without a SIGHUP reaching this process, for instance when
-    // it is not in the terminal's foreground process group. Raw-mode input never ends otherwise:
-    // Ctrl+D arrives as a key.
-    const watchTerminalInput = options.session === true && process.stdin.isTTY === true;
-    const onTerminalInputEnded = (): void => {
-      logInfo("Terminal input ended; shutting down as for a hangup", {
-        firstSignal: shutdownSignals.received(),
-      });
-      shutdownSignals.handle("SIGHUP");
-    };
 
     yield* Effect.acquireRelease(
-      Effect.sync(() => {
-        for (const signal of SHUTDOWN_SIGNALS) {
-          process.on(signal, handler);
-        }
-        if (watchTerminalInput) {
-          process.stdin.once("end", onTerminalInputEnded);
-        }
-      }),
-      () =>
-        Effect.sync(() => {
-          for (const signal of SHUTDOWN_SIGNALS) {
-            process.off(signal, handler);
-          }
-          process.stdin.off("end", onTerminalInputEnded);
-        }),
+      Effect.sync(() =>
+        installShutdownTriggers(
+          { signals: process, terminalInput: process.stdin },
+          { session: options.session === true },
+          (signal) => shutdownSignals.handle(signal),
+        ),
+      ),
+      (release) => Effect.sync(release),
     );
 
     const shutdownRequest = Effect.callback<ShutdownRequest>((resume) => {
