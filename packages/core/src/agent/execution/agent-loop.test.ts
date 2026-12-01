@@ -1171,7 +1171,7 @@ describe("executeAgentLoop", () => {
   });
 
   it("keeps the context warning for later when the request carrying it is rejected", async () => {
-    const carriesWarning = (messages: ConversationMessages) =>
+    const carriesWarning = (messages: readonly ChatMessage[]) =>
       messages.some((message) => /\d+% of the [\d,]+-token/.test(message.content ?? ""));
     const messages = longHistory();
     const usedTokens = DEFAULT_TOKEN_COUNTER.countMessages(messages, {
