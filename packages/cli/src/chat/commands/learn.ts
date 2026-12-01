@@ -130,7 +130,8 @@ export function handleLearnCommand(context: CommandContext) {
               .join("\n"),
       parentAgent: context.agent,
       conversationId: context.conversationId,
-      runRecursive: (runOptions) => AgentRunner.runRecursive(runOptions),
+      runRecursive: (runOptions) =>
+        AgentRunner.runRecursive({ ...runOptions, ephemeralRegionId: regionId }),
     }).pipe(
       Effect.tap(() =>
         Effect.sync(() => {

@@ -32,6 +32,7 @@ import {
 import type { AgentResponse, AgentRunContext, AgentRunnerOptions } from "../types";
 import { executeAgentLoop, type CompletionStrategy } from "./agent-loop";
 import { makeDefaultObserver } from "./agent-loop-observer";
+import { isBackgroundRun } from "./background-run";
 import { buildCompletionOptions } from "./completion-request";
 import { validateCompletion } from "./completion-validation";
 import { withModelStepTimeout } from "./model-step-timeout";
@@ -66,6 +67,7 @@ export function executeWithoutStreaming(
     const reasoning = agent.config.llm.reasoning;
     const reasoningLabel = describeReasoningSelection(reasoning);
     const shouldShowReasoning = displayConfig.showReasoning && reasoningIsEnabled(reasoning);
+    const backgroundRun = isBackgroundRun(options);
     const captureRun =
       options.ephemeralRegionId !== undefined &&
       presentationService.capturesEphemeralRunDetails?.() === true;
@@ -113,7 +115,10 @@ export function executeWithoutStreaming(
           const showAgentStatus = (
             message: string,
             level: "info" | "success" | "warning" | "error" | "progress",
-          ) => presentationService.presentStatus(message, level, agent.name);
+          ) =>
+            backgroundRun
+              ? logger.debug("Background run status", { agentName: agent.name, level, message })
+              : presentationService.presentStatus(message, level, agent.name);
           // A sub-agent's slow step belongs in its own panel; in the main transcript it
           // repeats once per step while the parent is already waiting on it.
           const subagentRegionId = options.ephemeralRegionId;
@@ -128,7 +133,7 @@ export function executeWithoutStreaming(
             agent.name,
             showAgentStatus,
             retryAttemptRef,
-            presentationService.presentRetry,
+            backgroundRun ? undefined : presentationService.presentRetry,
           );
 
           let onRetry: Effect.Effect<void> | undefined;
@@ -270,11 +275,19 @@ export function executeWithoutStreaming(
       },
     };
 
+    if (backgroundRun) {
+      yield* logger.debug("Background run: tool activity and model notices go to the log", {
+        agentId: agent.id,
+        agentName: agent.name,
+        conversationId: actualConversationId,
+      });
+    }
+
     const observer = makeDefaultObserver(presentationService);
     return yield* executeAgentLoop(
       options,
       runContext,
-      displayConfig,
+      backgroundRun ? { ...displayConfig, showToolExecution: false } : displayConfig,
       strategy,
       observer,
       runRecursive,
