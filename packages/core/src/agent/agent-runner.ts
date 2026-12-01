@@ -88,6 +88,7 @@ import { closeUnansweredToolCalls } from "./context/unanswered-tool-calls";
 import { autoDetachPolicyFor } from "./detach/auto-detach";
 import { assertConversationWritable } from "./detach/ownership";
 import { executeWithStreaming, executeWithoutStreaming } from "./execution";
+import { isBackgroundRun } from "./execution/background-run";
 import { createEgressTaint, recordEgressTaint } from "./execution/egress-taint";
 import { collectMcpServerInstructions } from "./mcp-server-instructions";
 import { createMemoryOpportunityRecorder } from "./memory-opportunity-recorder";
@@ -1398,9 +1399,7 @@ export class AgentRunner {
           appConfig,
           options.stream !== undefined ? { stream: options.stream } : {},
         );
-        const shouldStream =
-          streamDetection.shouldStream &&
-          !(options.internal === true && options.ephemeralRegionId === undefined);
+        const shouldStream = streamDetection.shouldStream && !isBackgroundRun(options);
 
         // Get display config with defaults
         const displayConfig: DisplayConfig = resolveDisplayConfig(appConfig);

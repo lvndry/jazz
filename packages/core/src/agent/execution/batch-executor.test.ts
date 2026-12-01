@@ -364,6 +364,49 @@ describe("executeWithoutStreaming tool event emission", () => {
   });
 });
 
+describe("executeWithoutStreaming background runs", () => {
+  class RecordingPresentationService extends OneShotPresentationService {
+    readonly written: string[] = [];
+
+    override formatToolsDetected(
+      agentName: string,
+      toolNames: readonly string[],
+    ): Effect.Effect<string, never> {
+      return Effect.succeed(`${agentName} is using tools: ${toolNames.join(", ")}`);
+    }
+
+    override writeOutput(message: string): Effect.Effect<void, never> {
+      return Effect.sync(() => {
+        this.written.push(message);
+      });
+    }
+  }
+
+  const toolsShown = { ...DEFAULT_DISPLAY_CONFIG, showToolExecution: true };
+
+  function runAndRecord(options: AgentRunnerOptions): Promise<string[]> {
+    const presentationService = new RecordingPresentationService(toolsShown, new Set());
+    return Effect.runPromise(
+      executeWithoutStreaming(options, makeRunContext(), toolsShown, false, runRecursive).pipe(
+        Effect.provide(buildLayer(presentationService)),
+        Effect.map(() => presentationService.written),
+      ),
+    );
+  }
+
+  it("keeps a panel-less internal run's tool calls out of the transcript", async () => {
+    const written = await runAndRecord({ ...makeOptions(), internal: true });
+
+    expect(written).toEqual([]);
+  });
+
+  it("still shows a top-level run's tool calls", async () => {
+    const written = await runAndRecord(makeOptions());
+
+    expect(written).toContain("test-agent is using tools: ls");
+  });
+});
+
 describe("executeWithoutStreaming step timeout", () => {
   /** Long enough that one attempt fits inside the step limit, but two do not. */
   const ATTEMPT_DURATION = Duration.seconds(500);
