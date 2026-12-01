@@ -115,10 +115,13 @@ the server reports them. When Jazz cannot tell, override it with
 | `2`   | The run is parked on an approval (`--park`); resume it with `jazz runs approve` |
 | `130` | SIGINT (Ctrl+C) stopped the run                                                 |
 | `143` | SIGTERM stopped the run                                                         |
+| `129` | SIGHUP stopped the run: its terminal went away                                  |
 
-On SIGINT or SIGTERM, `--json` stdout still carries exactly one envelope:
+On SIGINT, SIGTERM or SIGHUP, `--json` stdout still carries exactly one envelope:
 `{"ok":false,"error":"interrupted","code":"interrupted","signal":"SIGTERM",...}`. The shutdown
-notice goes to stderr. A second signal exits at once with the same code and envelope.
+notice goes to stderr. A second signal exits at once with the same code and envelope. SIGHUP
+writes no notice and never counts as that second signal; if the stop has not finished 10
+seconds after the hangup, Jazz forces the exit.
 
 Successful envelopes also include `costKnown`. When pricing metadata is unavailable,
 `costUSD` remains `0` for compatibility and `costKnown` is `false`; consumers must not

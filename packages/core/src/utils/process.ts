@@ -6,13 +6,19 @@ import type { ChildProcess } from "node:child_process";
 import { hostname } from "node:os";
 import { performance } from "node:perf_hooks";
 
-/** The signals Jazz treats as a request to shut down. */
-export type ShutdownSignal = "SIGINT" | "SIGTERM";
+/**
+ * The signals Jazz treats as a request to shut down. SIGHUP is the terminal going away: a closed
+ * tab or window, or a dropped SSH connection.
+ */
+export const SHUTDOWN_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+export type ShutdownSignal = (typeof SHUTDOWN_SIGNALS)[number];
 
 /** Exit code for a process stopped by a signal: 128 plus the signal number, as shells report it. */
 export const SIGNAL_EXIT_CODE: Readonly<Record<ShutdownSignal, number>> = {
   SIGINT: 130,
   SIGTERM: 143,
+  SIGHUP: 129,
 };
 
 /** A process that holds something: a lock, a cycle, a working run. */

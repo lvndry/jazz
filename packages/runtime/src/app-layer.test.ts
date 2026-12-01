@@ -1,6 +1,11 @@
 import { InteractiveTerminalRequiredError } from "@jazz/core/types/errors";
 import { describe, expect, test } from "bun:test";
-import { exitCodeForFailure, getPresentationConfig, ShutdownSignalTracker } from "./app-layer";
+import {
+  exitCodeForFailure,
+  getPresentationConfig,
+  HANGUP_SHUTDOWN_DEADLINE_MS,
+  ShutdownSignalTracker,
+} from "./app-layer";
 
 describe("getPresentationConfig", () => {
   const terminalEnvironment = { TERM: "xterm-256color" };
@@ -184,13 +189,18 @@ describe("exitCodeForFailure", () => {
 describe("ShutdownSignalTracker", () => {
   function tracker() {
     const events: string[] = [];
+    const scheduledExits: (() => void)[] = [];
     const signals = new ShutdownSignalTracker({
       writeNotice: (message) => events.push(`stderr:${message.trim()}`),
       requestShutdown: () => events.push("request-shutdown"),
       reportStopped: (signal) => events.push(`report:${signal}`),
       exit: (code) => events.push(`exit:${code}`),
+      scheduleForcedExit: (delayMs, forceExit) => {
+        events.push(`schedule-exit:${delayMs}`);
+        scheduledExits.push(forceExit);
+      },
     });
-    return { signals, events };
+    return { signals, events, scheduledExits };
   }
 
   test("the first signal writes to stderr and asks for a graceful stop", () => {
@@ -222,6 +232,54 @@ describe("ShutdownSignalTracker", () => {
     signals.handle("SIGINT");
 
     expect(events).toContain("exit:130");
+  });
+
+  test("a hangup stops gracefully without writing to the terminal and forces the exit at the deadline", () => {
+    const { signals, events, scheduledExits } = tracker();
+
+    signals.handle("SIGHUP");
+
+    expect(events).toEqual([`schedule-exit:${HANGUP_SHUTDOWN_DEADLINE_MS}`, "request-shutdown"]);
+
+    scheduledExits[0]?.();
+
+    expect(events.slice(2)).toEqual(["report:SIGHUP", "exit:129"]);
+  });
+
+  test("repeated hangups from one closed terminal never force the exit at once", () => {
+    const { signals, events, scheduledExits } = tracker();
+
+    signals.handle("SIGHUP");
+    signals.handle("SIGHUP");
+    signals.handle("SIGHUP");
+
+    expect(events).toEqual([`schedule-exit:${HANGUP_SHUTDOWN_DEADLINE_MS}`, "request-shutdown"]);
+    expect(scheduledExits).toHaveLength(1);
+  });
+
+  test("a hangup during a Ctrl+C stop keeps the stop and arms the deadline silently", () => {
+    const { signals, events, scheduledExits } = tracker();
+
+    signals.handle("SIGINT");
+    signals.handle("SIGHUP");
+    scheduledExits[0]?.();
+
+    expect(events).toEqual([
+      "stderr:Received Ctrl+C. Shutting down...",
+      "request-shutdown",
+      `schedule-exit:${HANGUP_SHUTDOWN_DEADLINE_MS}`,
+      "report:SIGINT",
+      "exit:130",
+    ]);
+  });
+
+  test("a SIGTERM after a hangup exits at once with the hangup's code", () => {
+    const { signals, events } = tracker();
+
+    signals.handle("SIGHUP");
+    signals.handle("SIGTERM");
+
+    expect(events.slice(2)).toEqual(["report:SIGHUP", "exit:129"]);
   });
 
   test("reports nothing when no signal arrived", () => {

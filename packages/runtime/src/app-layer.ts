@@ -17,6 +17,8 @@ import { createAISDKServiceLayer } from "@jazz/adapters/llm/ai-sdk-service";
 import {
   createLoggerLayer,
   flushLogs,
+  logInfo,
+  logWarning,
   setLogFormat,
   setLogLevel,
   setLogRetention,
@@ -72,8 +74,12 @@ import { SkillsLive } from "@jazz/core/skills/skill-service";
 import { InteractiveTerminalRequiredError, type JazzError } from "@jazz/core/types/errors";
 import { getCurrentCommandName } from "@jazz/core/utils/current-command";
 import { getJazzHomeDirectory } from "@jazz/core/utils/paths";
-import { SIGNAL_EXIT_CODE, type ShutdownSignal } from "@jazz/core/utils/process";
-import { killTrackedProcesses } from "@jazz/core/utils/process";
+import {
+  killTrackedProcesses,
+  SHUTDOWN_SIGNALS,
+  SIGNAL_EXIT_CODE,
+  type ShutdownSignal,
+} from "@jazz/core/utils/process";
 import { isOfflineMode } from "@jazz/core/utils/runtime";
 import { resolveStorageDirectory } from "@jazz/core/utils/storage";
 import { emitTelemetry } from "@jazz/core/utils/telemetry-emit";
@@ -146,43 +152,85 @@ export function getPresentationConfig(
   };
 }
 
+/**
+ * How long a hangup waits for the graceful stop before forcing the exit. Covers interrupting the
+ * turn and saving its checkpoint, the telemetry flush (`TELEMETRY_SHUTDOWN_GRACE_MS`) and MCP
+ * disconnects, with room to spare.
+ */
+export const HANGUP_SHUTDOWN_DEADLINE_MS = 10_000;
+
 /** What a {@link ShutdownSignalTracker} does in the world, injected so tests can observe it. */
 export interface ShutdownSignalEffects {
   readonly writeNotice: (message: string) => void;
   readonly requestShutdown: () => void;
   readonly reportStopped: (signal: ShutdownSignal) => void;
   readonly exit: (code: number) => void;
+  /** Run `forceExit` after `delayMs` unless the process has exited by then. */
+  readonly scheduleForcedExit: (delayMs: number, forceExit: () => void) => void;
 }
 
 /**
- * How a CLI command reacts to SIGINT and SIGTERM.
+ * How a CLI command reacts to SIGINT, SIGTERM and SIGHUP.
  *
  * The first signal writes a notice to stderr and asks the command to stop
  * gracefully. A second one reports the stop and exits at once. Notices go to
  * stderr because stdout belongs to the command's output, which for
  * `jazz run --json` is exactly one envelope. The stop is reported at most once,
  * whichever path gets there first, and the exit code is 128 plus the first
- * signal's number (130 for SIGINT, 143 for SIGTERM).
+ * signal's number (130 for SIGINT, 143 for SIGTERM, 129 for SIGHUP).
+ *
+ * SIGHUP means the terminal is gone. From then on nothing is written to it, and nobody is left to
+ * send a second signal, so a hangup never forces the exit itself: it starts the graceful stop if
+ * none is under way and forces the exit after {@link HANGUP_SHUTDOWN_DEADLINE_MS}. One closed
+ * terminal can deliver several hangups (the shell forwards one, the kernel sends one, input
+ * ends), and counting them as a second signal would skip the save. Without the deadline,
+ * anything still holding the event loop (an MCP server, a socket, a timer) keeps the chat
+ * running with no terminal, holding its conversation.
  */
 export class ShutdownSignalTracker {
   private firstSignal: ShutdownSignal | undefined;
-  private signalCount = 0;
+  private terminalGone = false;
   private reported = false;
 
   constructor(private readonly effects: ShutdownSignalEffects) {}
 
   handle(signal: ShutdownSignal): void {
-    this.signalCount += 1;
-    if (this.signalCount === 1) {
-      this.firstSignal = signal;
+    const firstSignal = this.firstSignal ?? signal;
+    const isFirst = this.firstSignal === undefined;
+    this.firstSignal = firstSignal;
+
+    if (signal === "SIGHUP") {
+      if (!this.terminalGone) {
+        this.terminalGone = true;
+        this.effects.scheduleForcedExit(HANGUP_SHUTDOWN_DEADLINE_MS, () =>
+          this.forceExit(firstSignal),
+        );
+      }
+      if (isFirst) {
+        this.effects.requestShutdown();
+      }
+      return;
+    }
+
+    if (isFirst) {
       const label = signal === "SIGINT" ? "Ctrl+C" : signal;
-      this.effects.writeNotice(`\nReceived ${label}. Shutting down...\n`);
+      this.writeNotice(`\nReceived ${label}. Shutting down...\n`);
       this.effects.requestShutdown();
       return;
     }
-    this.effects.writeNotice("\nForce exiting immediately. Some cleanup may be skipped.\n");
+    this.forceExit(firstSignal);
+  }
+
+  private writeNotice(message: string): void {
+    if (!this.terminalGone) {
+      this.effects.writeNotice(message);
+    }
+  }
+
+  private forceExit(firstSignal: ShutdownSignal): void {
+    this.writeNotice("\nForce exiting immediately. Some cleanup may be skipped.\n");
     this.reportStopped();
-    this.effects.exit(SIGNAL_EXIT_CODE[this.firstSignal ?? signal]);
+    this.effects.exit(SIGNAL_EXIT_CODE[firstSignal]);
   }
 
   /** Report that a signal stopped the command, once, if a signal arrived. */
@@ -534,6 +582,14 @@ export function runCliEffect<R, E extends JazzError | Error>(
       killTrackedProcesses();
       process.exit(code);
     },
+    scheduleForcedExit: (delayMs, forceExit) => {
+      setTimeout(() => {
+        logWarning("Graceful shutdown after the terminal hung up overran its deadline", {
+          deadlineMs: delayMs,
+        });
+        forceExit();
+      }, delayMs).unref();
+    },
   });
 
   const program = Effect.gen(function* () {
@@ -571,17 +627,38 @@ export function runCliEffect<R, E extends JazzError | Error>(
     const fiber = yield* Effect.forkChild(startupCheck.pipe(Effect.andThen(effect)));
     // Interrupt must run in this runtime, so the Node signal handler only requests it.
     type ShutdownRequest = { _tag: "request" };
-    const handler = (signal: ShutdownSignal): void => shutdownSignals.handle(signal);
+    const handler = (signal: ShutdownSignal): void => {
+      if (signal === "SIGHUP") {
+        logInfo("Terminal hung up; shutting down", { firstSignal: shutdownSignals.received() });
+      }
+      shutdownSignals.handle(signal);
+    };
+    // A revoked terminal can end input without a SIGHUP reaching this process, for instance when
+    // it is not in the terminal's foreground process group. Raw-mode input never ends otherwise:
+    // Ctrl+D arrives as a key.
+    const watchTerminalInput = options.session === true && process.stdin.isTTY === true;
+    const onTerminalInputEnded = (): void => {
+      logInfo("Terminal input ended; shutting down as for a hangup", {
+        firstSignal: shutdownSignals.received(),
+      });
+      shutdownSignals.handle("SIGHUP");
+    };
 
     yield* Effect.acquireRelease(
       Effect.sync(() => {
-        process.on("SIGINT", handler);
-        process.on("SIGTERM", handler);
+        for (const signal of SHUTDOWN_SIGNALS) {
+          process.on(signal, handler);
+        }
+        if (watchTerminalInput) {
+          process.stdin.once("end", onTerminalInputEnded);
+        }
       }),
       () =>
         Effect.sync(() => {
-          process.off("SIGINT", handler);
-          process.off("SIGTERM", handler);
+          for (const signal of SHUTDOWN_SIGNALS) {
+            process.off(signal, handler);
+          }
+          process.stdin.off("end", onTerminalInputEnded);
         }),
     );
 
