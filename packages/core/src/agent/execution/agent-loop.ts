@@ -266,7 +266,10 @@ export function buildCostBudgetPressureMessage(
   );
 }
 
-/** Share of the context budget past which the agent is told to stop gathering and write. */
+/**
+ * Share of the context budget past which the agent is told to stop gathering and write, unless
+ * compaction is configured higher: below the compaction threshold, compaction has not run yet.
+ */
 const CONTEXT_CRITICAL_RATIO = 0.9;
 
 /** How urgent a context nudge is: `warning` before compaction, `critical` when it did not help. */
@@ -278,8 +281,9 @@ export type ContextPressureLevel = "warning" | "critical";
  * The warning is informational: compaction is a routine step, and the run continues
  * after it. A model told to conserve narrows its investigation and narrates its token
  * count instead of working, so the warning asks for one cheap action at most. Only the
- * critical level, which is reached when compaction could not bring the history down,
- * asks the model to stop gathering.
+ * critical level asks the model to stop gathering. It starts at 90% or at the compaction
+ * threshold, whichever is higher, so it is reached only when compaction could not bring the
+ * history down.
  */
 export function buildContextPressureMessage(
   currentTokens: number,
@@ -295,7 +299,7 @@ export function buildContextPressureMessage(
   const percent = Math.round(ratio * 100);
   const budget = budgetTokens.toLocaleString();
 
-  if (ratio >= CONTEXT_CRITICAL_RATIO) {
+  if (ratio >= Math.max(CONTEXT_CRITICAL_RATIO, compactRatio)) {
     return {
       role: "user",
       content: `[CONTEXT CRITICAL: ${percent}% of the ${budget}-token context budget used. Write your final output NOW from what you have already gathered. Do not open new files, run new searches, or spawn subagents — their results may not survive compaction.]`,
@@ -2154,9 +2158,12 @@ function runIteration(
         );
     // The warning goes out once per fill: repeated on every request, it reads as an alarm
     // and the model spends its turns on the token count instead of the task. The critical
-    // level repeats, because it means compaction failed and the run has to end.
+    // level repeats, because it means compaction failed and the run has to end. The warning
+    // counts as sent only once a request carrying it succeeds (see below), so a request the
+    // provider rejects as too long does not use it up.
     const warningAlreadySent =
       contextPressure?.level === "warning" && state.contextWarningSentToModel;
+    const warningCarried = contextPressure?.level === "warning" && !warningAlreadySent;
     if (contextPressure !== null) {
       yield* logger.debug("Context pressure nudge", {
         agentId: agent.id,
@@ -2166,9 +2173,6 @@ function runIteration(
         currentTokens: postCompactionUsage.currentTokens,
         budgetTokens: postCompactionUsage.budgetTokens,
       });
-    }
-    if (contextPressure?.level === "warning") {
-      state.contextWarningSentToModel = true;
     }
     // A pressure nudge already states the live percentage, so the post-clear report
     // only fills in when no pressure nudge goes out on this request.
@@ -2299,6 +2303,9 @@ function runIteration(
       return { kind: "continue" } as const;
     }
     state.overflowRecoveryUsed = false;
+    if (warningCarried) {
+      state.contextWarningSentToModel = true;
+    }
     const result = attempt.success;
     if (memoryOpportunities !== undefined && pendingReceipts !== undefined) {
       const tickets = yield* Fiber.join(pendingReceipts);

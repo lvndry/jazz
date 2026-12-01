@@ -12,9 +12,11 @@ import {
   tasks as blindSuccessorTasks,
 } from "./blind-successor";
 import {
+  ACTION_ITEMS,
   checkContextPressure,
   contextLifecycle,
   contextNarrationTurns,
+  gradeActionItems,
   minutesFilesOpened,
   minutesText,
 } from "./context-pressure";
@@ -262,12 +264,43 @@ describe("context pressure task", () => {
     expect(contextLifecycle(events)).toEqual({ pressureWarnings: 1, compactions: 1 });
   });
 
-  it("passes only when every action item is listed", () => {
-    const allItems =
-      "vendor shortlist, badge reader, fire drill, parking permit, onboarding checklist, " +
-      "printer lease, humidity log, holiday rota, coffee machine, travel policy, desk booking, " +
-      "insurance certificate";
-    expect(checkContextPressure(answer(allItems)).pass).toBe(true);
-    expect(checkContextPressure(answer("vendor shortlist and badge reader")).pass).toBe(false);
+  const tableRow = (item: (typeof ACTION_ITEMS)[number]) =>
+    `| ${item.owner} | ${item.deliverable} | ${item.due} |`;
+
+  it("passes when every item has its owner, deliverable and date", () => {
+    const answerText = ["| Owner | Deliverable | Due |", ...ACTION_ITEMS.map(tableRow)].join("\n");
+    expect(checkContextPressure(answer(answerText)).pass).toBe(true);
+  });
+
+  it("accepts a nested list and other date spellings", () => {
+    const answerText = ACTION_ITEMS.map((item) => {
+      const [month = "", day = ""] = item.due.split(" ");
+      return `- **${item.owner}**\n  - ${item.deliverable}\n  - due ${day}th of ${month}`;
+    }).join("\n");
+    expect(gradeActionItems(answerText).complete).toHaveLength(ACTION_ITEMS.length);
+  });
+
+  it("fails a bare list of deliverables", () => {
+    const answerText = ACTION_ITEMS.map((item) => `- ${item.deliverable}`).join("\n");
+    const result = checkContextPressure(answer(answerText));
+    expect(result.pass).toBe(false);
+    expect(result.score).toBe(0);
+  });
+
+  it("fails an item under the wrong owner or the wrong date", () => {
+    const [first, second, ...rest] = ACTION_ITEMS;
+    const answerText = [
+      `| Tomasz | ${first!.deliverable} | ${first!.due} |`,
+      `| ${second!.owner} | ${second!.deliverable} | ${second!.due}0 |`,
+      ...rest.map(tableRow),
+    ].join("\n\n\n\n\n");
+    const grade = gradeActionItems(answerText);
+    expect(grade.incomplete).toEqual([first!.deliverable, second!.deliverable]);
+    expect(checkContextPressure(answer(answerText)).pass).toBe(false);
+  });
+
+  it("recognizes pressure talk without a percentage", () => {
+    const events = [{ type: "complete", response: { reasoning: "Context pressure is on." } }];
+    expect(contextNarrationTurns(events)).toBe(1);
   });
 });

@@ -2,7 +2,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { continuityCheck, sawCompaction } from "../../checks";
 import { runJazzOnce, runJazzUntilKilled } from "../../run-jazz";
-import type { EvalTask, OneShotResult, TaskRunContext } from "../../types";
+import {
+  VoidSampleError,
+  type EvalTask,
+  type OneShotResult,
+  type TaskRunContext,
+} from "../../types";
 
 /**
  * Kill test: interrupt a long run mid-flight, resume it, and ask what remains.
@@ -96,10 +101,9 @@ export const tasks: EvalTask[] = [
       });
 
       // Voided, not failed: a run that died before compacting says nothing about whether
-      // compaction preserves anything. Surfaced as a thrown error so the runner records
-      // it as an error rather than silently as a wrong answer.
+      // compaction preserves anything, so the runner leaves it out of scoring.
       if (!killed.killed || !sawCompaction(killed.events)) {
-        throw new Error(
+        throw new VoidSampleError(
           `kill test void: run never reached compaction (${killed.events.length} events, killed=${killed.killed})`,
         );
       }

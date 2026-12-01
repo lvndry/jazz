@@ -225,12 +225,13 @@ Three tasks, and they fail for different reasons on purpose:
   fresh agent with no conversation history at all. If the working-state format does not
   carry the task, nothing does. No compaction runs here, so a failure is the format's
   fault rather than the summarizer's.
-- **`continuity-context-pressure`** — twelve meeting minutes, one action item buried in
+- **`continuity-context-pressure`** — 24 short meeting minutes, one action item buried in
   each, and the agent's `maxContextTokens` lowered to 28K so reading them all crosses the
   70% warning and the 80% compaction. It measures whether the context warning makes the
   agent stop reading early: it passes only when every action item is listed, and its
   detail line reports files opened, turns spent narrating context usage, and how often
-  Jazz warned and compacted. A sample in which Jazz neither warned nor compacted is voided.
+  Jazz warned and compacted. A sample in which Jazz never warned is voided, because the
+  model never received the notice under test.
 
 All three score through `continuityCheck`, which is two-sided by design. Recall alone is not
 continuity: a model that invents a confident plan scores well on plausibility and is
@@ -250,13 +251,18 @@ bun run evals --agent eval-sut --samples 5 --stamp continuity
 ```
 
 To measure a change to the context nudges, run the pressure task on the base revision and
-on the change with the same agent and seed, then pair them:
+on the change with the same agent and seed, then pair them. Run the base from its own
+worktree with the change's `evals/` copied over it, so both runs grade with the same task
+and harness, including on a base that predates the task. Each run spawns Jazz from its own
+checkout, so the base still runs the base revision's code:
 
 ```bash
-bun run evals --agent eval-sut-vllm --task continuity-context-pressure --samples 8 --stamp pressure-base
-# check out the change
+git worktree add --detach ../jazz-base <base-revision>
+cp -R evals/. ../jazz-base/evals/
+(cd ../jazz-base && bun install && bun run evals --agent eval-sut-vllm \
+  --task continuity-context-pressure --samples 8 --stamp pressure-base)
 bun run evals --agent eval-sut-vllm --task continuity-context-pressure --samples 8 \
-  --stamp pressure-change --baseline evals/report/pressure-base.json
+  --stamp pressure-change --baseline ../jazz-base/evals/report/pressure-base.json
 ```
 
 Run more samples than usual here: both tasks depend on a real model's behaviour under

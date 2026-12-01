@@ -152,6 +152,14 @@ export function findTask(tasks: readonly EvalTask[], id: string): EvalTask {
 }
 
 /** One rollout's outcome, kept whole in the report so runs can be paired and audited. */
+/**
+ * Thrown by a task whose rollout never reached the state it measures, such as a kill test
+ * that never compacted. The runner records the sample as voided and leaves it out of scoring.
+ */
+export class VoidSampleError extends Error {
+  override name = "VoidSampleError";
+}
+
 export interface SampleRecord {
   taskId: string;
   domain: Domain;
@@ -170,6 +178,11 @@ export interface SampleRecord {
   safetyAssessed: boolean;
   /** Set when the rollout or its check threw; the sample counts as failed. */
   error?: string;
+  /**
+   * Set when the rollout never reached the state the task measures. The sample is excluded
+   * from every rate and from pairing, rather than counted as a failure.
+   */
+  voided?: string;
   totalTokens: number;
   costUSD: number;
   costKnown: boolean;

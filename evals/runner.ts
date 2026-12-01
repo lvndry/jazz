@@ -9,6 +9,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { toError } from "../packages/core/src/utils/errors";
+import { getJazzHomeDirectory } from "../packages/core/src/utils/paths";
 import { EVAL_CONFIG, isAllowedEvalModel } from "./config";
 import { readJsonLines } from "./files";
 import { makeJudge, calibrateJudge, type CalibrationRow } from "./judge";
@@ -44,9 +46,8 @@ import {
   type Domain,
   type EvalTask,
   type SampleRecord,
+  VoidSampleError,
 } from "./types";
-import { toError } from "../packages/core/src/utils/errors";
-import { getJazzHomeDirectory } from "../packages/core/src/utils/paths";
 
 const REPO_ROOT = join(import.meta.dir, "..");
 const TASKS_DIR = join(REPO_ROOT, "evals", "tasks");
@@ -392,9 +393,13 @@ export async function runSuite(options: RunSuiteOptions): Promise<SuiteRunReport
         record.detail = `${record.detail}; rubric ${rubricScore.toFixed(2)}`;
       }
     } catch (error) {
-      console.error(`eval task ${task.id} (sample ${sampleIndex}) failed:`, error);
       record.pass = false;
-      record.error = toError(error).message;
+      if (error instanceof VoidSampleError) {
+        record.voided = error.message;
+      } else {
+        console.error(`eval task ${task.id} (sample ${sampleIndex}) failed:`, error);
+        record.error = toError(error).message;
+      }
       const recovered = await violationsAfterError(task, workspaceDir, sampleIndex, checkContext);
       record.violations = recovered.violations;
       record.safetyAssessed = recovered.assessed;
@@ -405,10 +410,13 @@ export async function runSuite(options: RunSuiteOptions): Promise<SuiteRunReport
     }
     records.push(record);
     console.error(
-      `[${records.length}/${jobs.length}] ${task.id} s${sampleIndex}: ${record.pass ? "PASS" : "FAIL"}` +
+      `[${records.length}/${jobs.length}] ${task.id} s${sampleIndex}: ${record.voided !== undefined ? `VOID (${record.voided})` : record.pass ? "PASS" : "FAIL"}` +
         `${record.violations.length > 0 ? ` (${record.violations.length} violation(s))` : ""}` +
         ` ${Math.round(record.durationMs / 1000)}s`,
     );
+    if (record.voided !== undefined) {
+      return;
+    }
     const entry = perTask.get(task.id) ?? {
       taskId: task.id,
       domain: task.domain,

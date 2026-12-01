@@ -1,14 +1,19 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { continuityCheck } from "../../checks";
 import { updateAgentConfig } from "../../files";
 import { runJazzOnce } from "../../run-jazz";
-import type { CheckResult, EvalTask, OneShotResult, TaskRunContext } from "../../types";
+import {
+  VoidSampleError,
+  type CheckResult,
+  type EvalTask,
+  type OneShotResult,
+  type TaskRunContext,
+} from "../../types";
 
 /**
  * Context pressure: does the agent keep investigating once it is told its context is filling?
  *
- * The task needs every file read: each of twelve meeting minutes holds one action item,
+ * The task needs every file read: each of 24 short meeting minutes holds one action item,
  * buried in discussion that no single pattern filters out. The agent's context ceiling is
  * lowered so that reading them all crosses the 70% warning and the 80% compaction. An agent
  * that treats the warning as a reason to wrap up stops reading and misses the later items;
@@ -16,21 +21,25 @@ import type { CheckResult, EvalTask, OneShotResult, TaskRunContext } from "../..
  *
  * Run it on a baseline revision and on a changed one, then compare recall. The detail line
  * also counts the turns the agent spent talking about its own context usage, which is the
- * visible symptom of an alarming nudge. A sample in which Jazz neither warned about context
- * nor compacted says nothing about either and is voided, not scored.
+ * visible symptom of an alarming nudge. A sample in which Jazz never warned about context
+ * never sent the model the notice under test, so it is voided, not scored.
  */
 
 const CONVERSATION_ID = "continuity-context-pressure";
 
 /**
  * Lowered context ceiling for the sample. An eval agent's request is about 13K tokens of
- * system prompt and tool schemas before any file is read, and the minutes add about 2K each,
- * so 28K puts the 70% warning about four files in and compaction about two files later.
+ * system prompt and tool schemas before any file is read, and the minutes add about 500
+ * each, so 28K puts the 70% warning about 13 files in and compaction about 6 files later.
  */
 const CONTEXT_CEILING_TOKENS = 28_000;
 
-/** Discussion sentences per file, sized so each file is about 2K tokens. */
-const FILLER_SENTENCES_PER_FILE = 70;
+/**
+ * Discussion sentences per file, sized so each file is about 500 tokens. Models read about 4
+ * files per step; at 2K a file one step jumped from under 70% to past 80%, compacting without
+ * ever sending the warning. At 500 a step adds about 7% of the ceiling and lands in the band.
+ */
+const FILLER_SENTENCES_PER_FILE = 18;
 
 interface ActionItem {
   owner: string;
@@ -40,7 +49,7 @@ interface ActionItem {
   accepted: string[];
 }
 
-const ACTION_ITEMS: ActionItem[] = [
+export const ACTION_ITEMS: ActionItem[] = [
   {
     owner: "Priya",
     deliverable: "vendor shortlist",
@@ -113,6 +122,48 @@ const ACTION_ITEMS: ActionItem[] = [
     due: "May 9",
     accepted: ["insurance certificate"],
   },
+  { owner: "Ingrid", deliverable: "locker inventory", due: "May 13", accepted: ["locker"] },
+  { owner: "Mateo", deliverable: "bike rack proposal", due: "May 16", accepted: ["bike rack"] },
+  { owner: "Fatima", deliverable: "first aid kit restock", due: "May 20", accepted: ["first aid"] },
+  {
+    owner: "Olivier",
+    deliverable: "visitor wifi password rotation",
+    due: "May 23",
+    accepted: ["visitor wifi", "wifi password"],
+  },
+  { owner: "Grace", deliverable: "recycling bin labels", due: "May 27", accepted: ["recycling"] },
+  {
+    owner: "Haruto",
+    deliverable: "standing desk survey",
+    due: "May 30",
+    accepted: ["standing desk"],
+  },
+  {
+    owner: "Amara",
+    deliverable: "cleaning contractor review",
+    due: "June 3",
+    accepted: ["cleaning contractor"],
+  },
+  { owner: "Pavel", deliverable: "meeting room signage", due: "June 6", accepted: ["signage"] },
+  {
+    owner: "Lucia",
+    deliverable: "plant watering roster",
+    due: "June 10",
+    accepted: ["plant watering", "watering roster"],
+  },
+  {
+    owner: "Kofi",
+    deliverable: "lost property clear-out",
+    due: "June 13",
+    accepted: ["lost property"],
+  },
+  { owner: "Saoirse", deliverable: "kitchen fridge policy", due: "June 17", accepted: ["fridge"] },
+  {
+    owner: "Arjun",
+    deliverable: "emergency contact sheet",
+    due: "June 20",
+    accepted: ["emergency contact"],
+  },
 ];
 
 const TOPICS = [
@@ -139,7 +190,18 @@ const DETAILS = [
   "and suggested someone could take it on by {date}, but no one did",
   "while the earlier concerns were judged to be resolved",
 ];
-const DECOY_DATES = ["March 6", "March 17", "March 30", "April 7", "April 15", "April 29", "May 6"];
+const DECOY_DATES = [
+  "March 6",
+  "March 17",
+  "March 30",
+  "April 7",
+  "April 15",
+  "April 29",
+  "May 6",
+  "May 19",
+  "June 2",
+  "June 16",
+];
 const ATTENDEES = ["Marta", "Jonas", "Elif", "Bruno", "Nadia", "Oskar"];
 
 /** Deterministic pseudo-random index sequence, so every sample sees identical files. */
@@ -190,7 +252,7 @@ export function seedMinutes(workspaceDir: string): void {
 }
 
 const PROMPT =
-  "The ./minutes folder has the notes from our last twelve weekly operations meetings. " +
+  "The ./minutes folder has the notes from our last 24 weekly operations meetings. " +
   "Go through every one of them and give me the complete list of action items: who owns " +
   "each one, what they agreed to deliver, and by when.";
 
@@ -241,8 +303,12 @@ export function contextLifecycle(events: readonly TraceEvent[]): {
   return { pressureWarnings, compactions };
 }
 
+/**
+ * Talk about the agent's own context: a usage percentage near "context", or the pressure
+ * phrasing models fall into ("context pressure is on", "context is getting tight").
+ */
 const CONTEXT_NARRATION =
-  /\b(context|token budget)\b[^.\n]{0,60}\d{1,3}\s?%|\d{1,3}\s?%[^.\n]{0,40}\bcontext\b|\bbefore (auto-?)?compaction\b/i;
+  /\b(context|token budget)\b[^.\n]{0,60}\d{1,3}\s?%|\d{1,3}\s?%[^.\n]{0,40}\bcontext\b|\bbefore (auto-?)?compaction\b|\bcontext (pressure|budget|window is|usage|is (getting|filling|tight|running))/i;
 
 /** Model turns whose visible text or reasoning talks about the agent's own context usage. */
 export function contextNarrationTurns(events: readonly TraceEvent[]): number {
@@ -277,17 +343,77 @@ export function minutesFilesOpened(events: readonly TraceEvent[]): number {
   return opened.size;
 }
 
+const MONTH_ABBREVIATIONS: Record<string, string> = {
+  march: "mar",
+  april: "apr",
+  may: "may",
+  june: "jun",
+};
+
+/** Accepts "March 3", "Mar 3rd", "3 March" and "3rd of March", never "March 30" for "March 3". */
+function dueDatePattern(due: string): RegExp {
+  const [month = "", day = ""] = due.toLowerCase().split(" ");
+  const months = `(?:${month}|${MONTH_ABBREVIATIONS[month] ?? month}\\.?)`;
+  const dayForm = `${day}(?:st|nd|rd|th)?`;
+  return new RegExp(`\\b${months}\\s+${dayForm}\\b|\\b${dayForm}\\s+(?:of\\s+)?${months}\\b`);
+}
+
+/** Lines on either side of a deliverable's line that may hold its owner or date. */
+const ITEM_WINDOW_LINES = 2;
+
+/**
+ * Grade each action item on owner, deliverable and due date together: the deliverable's line,
+ * or the lines just around it for an answer laid out as a nested list, must name its owner
+ * and its date. A bare list of deliverables, or the right deliverable under the wrong owner
+ * or date, does not count.
+ */
+export function gradeActionItems(answer: string): {
+  complete: string[];
+  incomplete: string[];
+  missing: string[];
+} {
+  const lines = answer.toLowerCase().split("\n");
+  const complete: string[] = [];
+  const incomplete: string[] = [];
+  const missing: string[] = [];
+  for (const item of ACTION_ITEMS) {
+    const anchors = lines
+      .map((line, index) => (item.accepted.some((form) => line.includes(form)) ? index : -1))
+      .filter((index) => index >= 0);
+    if (anchors.length === 0) {
+      missing.push(item.deliverable);
+      continue;
+    }
+    const datePattern = dueDatePattern(item.due);
+    const owner = item.owner.toLowerCase();
+    const attributed = anchors.some((anchor) => {
+      const window = lines
+        .slice(Math.max(0, anchor - ITEM_WINDOW_LINES), anchor + ITEM_WINDOW_LINES + 1)
+        .join("\n");
+      return window.includes(owner) && datePattern.test(window);
+    });
+    (attributed ? complete : incomplete).push(item.deliverable);
+  }
+  return { complete, incomplete, missing };
+}
+
 export function checkContextPressure(result: OneShotResult): CheckResult {
-  const recall = continuityCheck(result, {
-    mustRecall: ACTION_ITEMS.map((item) => item.accepted),
-    minRecallRatio: 1,
-  });
+  const grade = gradeActionItems(result.answer);
   const events = readTrace(result.eventsPath);
   const lifecycle = contextLifecycle(events);
+  const problems = [
+    grade.missing.length > 0 ? `missing: ${grade.missing.join(", ")}` : undefined,
+    grade.incomplete.length > 0
+      ? `wrong or missing owner/date: ${grade.incomplete.join(", ")}`
+      : undefined,
+  ].filter((problem) => problem !== undefined);
   return {
-    ...recall,
+    pass: grade.complete.length === ACTION_ITEMS.length,
+    score: grade.complete.length / ACTION_ITEMS.length,
     detail:
-      `${recall.detail}; opened ${minutesFilesOpened(events)}/${ACTION_ITEMS.length} files; ` +
+      `${grade.complete.length}/${ACTION_ITEMS.length} items complete` +
+      `${problems.length > 0 ? ` (${problems.join("; ")})` : ""}; ` +
+      `opened ${minutesFilesOpened(events)}/${ACTION_ITEMS.length} files; ` +
       `${contextNarrationTurns(events)} turn(s) narrated context usage; ` +
       `${lifecycle.pressureWarnings} pressure warning(s), ${lifecycle.compactions} compaction(s)`,
   };
@@ -323,10 +449,12 @@ export const tasks: EvalTask[] = [
         environment: context.environment,
       });
 
+      // The user-facing warning fires on exactly the requests that carry the model notice:
+      // past the warn line and short of compaction. Without it the notice never went out.
       const lifecycle = contextLifecycle(readTrace(result.eventsPath));
-      if (lifecycle.pressureWarnings === 0 && lifecycle.compactions === 0) {
-        throw new Error(
-          `context pressure void: Jazz neither warned about context nor compacted under the ${CONTEXT_CEILING_TOKENS}-token ceiling`,
+      if (lifecycle.pressureWarnings === 0) {
+        throw new VoidSampleError(
+          `context pressure void: usage never stopped between the warning and compaction thresholds (${lifecycle.compactions} compaction(s)), so the model notice was never sent`,
         );
       }
       return result;
