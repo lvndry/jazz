@@ -49,6 +49,7 @@ import {
 import { LoggerServiceTag } from "@jazz/core/interfaces/logger";
 import { isTerminalOutputKind } from "@jazz/core/interfaces/terminal";
 import { typedText } from "@jazz/core/memory/source-trust";
+import type { ChatApprovalMode } from "@jazz/core/types/config";
 import type { ChatMessage } from "@jazz/core/types/message";
 import type { PresentationEntry } from "@jazz/core/types/presentation-content";
 import { presentationEntrySchema } from "@jazz/core/types/presentation-content-schema";
@@ -283,6 +284,13 @@ export interface ConversationLogMeta {
   readonly generated?: true;
 }
 
+/** The approval mode the conversation runs in from here on, until the next such record. */
+export interface ConversationLogApprovalMode {
+  readonly type: "approval-mode";
+  readonly at: string;
+  readonly mode: ChatApprovalMode;
+}
+
 /** Version 3 and older: compaction replaced the transcript, and what follows starts over. */
 export interface ConversationLogRewrite {
   readonly type: "rewrite";
@@ -331,6 +339,7 @@ export type ConversationLogEvent =
   | ConversationLogContext
   | ConversationLogLeaf
   | ConversationLogMeta
+  | ConversationLogApprovalMode
   | ConversationLogRewrite
   | ConversationLogUiTranscript
   | ConversationLogUiUpdate
@@ -357,6 +366,8 @@ export interface Conversation {
   readonly messages: ChatMessage[];
   /** Semantic UI scrollback snapshot, kept separate from messages and never sent to the model. */
   readonly uiTranscript?: readonly ConversationUiEntry[];
+  /** The approval mode it was last in; undefined when it never recorded one. */
+  readonly approvalMode?: ChatApprovalMode;
 }
 
 /**
@@ -541,6 +552,13 @@ export function parseConversationLogLine(
         ...(parsed["titleSource"] === "user" ? { titleSource: "user" as const } : {}),
         ...(parsed["generated"] === true ? { generated: true as const } : {}),
       };
+    }
+    case "approval-mode": {
+      const mode = parsed["mode"];
+      if (mode !== "safe" && mode !== "yolo") {
+        return null;
+      }
+      return { type: "approval-mode", at, mode };
     }
     case "rewrite":
       return { type: "rewrite", at };
@@ -798,6 +816,7 @@ export function reduceConversationLog(
   // messages, while a saved empty snapshot (after `/clear`) must stay empty.
   let uiTranscript: ConversationUiEntry[] | undefined;
   let uiIds = new Set<string>();
+  let approvalMode: ChatApprovalMode | undefined;
 
   for (const event of events) {
     switch (event.type) {
@@ -806,6 +825,9 @@ export function reduceConversationLog(
         break;
       case "message":
         lastMessageAt = event.at;
+        break;
+      case "approval-mode":
+        approvalMode = event.mode;
         break;
       case "meta":
       case "rewrite":
@@ -873,6 +895,7 @@ export function reduceConversationLog(
     lastMessageAt,
     messages,
     ...(uiTranscript === undefined ? {} : { uiTranscript }),
+    ...(approvalMode === undefined ? {} : { approvalMode }),
   };
 }
 
@@ -1179,6 +1202,8 @@ interface AppendState {
   readonly userTitle: string | undefined;
   /** Whether Jazz's namer already wrote a title for this conversation. */
   readonly generatedTitle: boolean;
+  /** The approval mode last recorded, which a save records again only when it changes. */
+  readonly approvalMode: ChatApprovalMode | undefined;
   readonly uiEntryIds: readonly string[];
   readonly uiEntryFingerprints: readonly string[];
 }
@@ -1462,6 +1487,7 @@ function appendStateFromContent(content: string): AppendState | null {
     ),
     userTitle: conversation.titleSource === "user" ? conversation.title : undefined,
     generatedTitle: events.some((event) => event.type === "meta" && event.generated === true),
+    approvalMode: conversation.approvalMode,
     uiEntryIds: uiTranscript.map((entry) => entry.id),
     uiEntryFingerprints: uiTranscript.map(uiEntryFingerprint),
   };
@@ -1643,6 +1669,38 @@ export function recordGeneratedTitle(
   });
 }
 
+/**
+ * Records the approval mode a saved conversation is now in, so resuming it starts in that mode.
+ * Leaves the log alone when it already records that mode. Succeeds with false, writing nothing,
+ * when the conversation is not saved yet: its first save records the mode.
+ */
+export function recordApprovalMode(
+  input: {
+    readonly agentId: string;
+    readonly conversationId: string;
+    readonly mode: ChatApprovalMode;
+  },
+  historyDirectory?: string,
+): Effect.Effect<boolean, Error, FileSystem.FileSystem> {
+  return Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const logPath = conversationLogPath(input.agentId, input.conversationId, historyDirectory);
+    const loaded = yield* loadAppendState(fs, logPath);
+    if (loaded.state === null || loaded.state.approvalMode === input.mode) {
+      return false;
+    }
+    const chunks = [
+      ...(loaded.needsLeadingNewline ? ["\n"] : []),
+      serializeEvent({ type: "approval-mode", at: new Date().toISOString(), mode: input.mode }),
+    ];
+    yield* fs
+      .writeFileString(logPath, chunks.join(""), { flag: "a", mode: stateFileMode() })
+      .pipe(Effect.mapError(toError));
+    appendStateCache.delete(logPath);
+    return true;
+  });
+}
+
 export interface ConversationTranscriptInput {
   readonly agentId: string;
   readonly conversationId: string;
@@ -1651,6 +1709,8 @@ export interface ConversationTranscriptInput {
   readonly startedAt: string;
   readonly messages: readonly ChatMessage[];
   readonly uiTranscript?: readonly ConversationUiEntry[];
+  /** The approval mode the conversation is in; recorded when it differs from the last one. */
+  readonly approvalMode?: ChatApprovalMode;
   /** The saved revision these messages were built on; see {@link ConversationRevision}. */
   readonly basedOn: ConversationRevision;
 }
@@ -1743,6 +1803,7 @@ export function recordConversationTranscript(
         tree: { leafId: null, path: [], afterContext: 0, contextId: null, parents: new Map() },
         userTitle,
         generatedTitle: false,
+        approvalMode: undefined,
         uiEntryIds: [],
         uiEntryFingerprints: [],
       };
@@ -1786,6 +1847,11 @@ export function recordConversationTranscript(
       chunks.push(serializeEvent({ type: "meta", at: now, title: userTitle, titleSource: "user" }));
     }
 
+    const approvalMode = input.approvalMode ?? state.approvalMode;
+    if (approvalMode !== state.approvalMode && approvalMode !== undefined) {
+      chunks.push(serializeEvent({ type: "approval-mode", at: now, mode: approvalMode }));
+    }
+
     let nextUiEntryIds = state.uiEntryIds;
     let nextUiEntryFingerprints = state.uiEntryFingerprints;
     const uiTranscript = input.uiTranscript;
@@ -1818,6 +1884,7 @@ export function recordConversationTranscript(
           tree: plan.state,
           userTitle: userTitle ?? state.userTitle,
           generatedTitle: state.generatedTitle,
+          approvalMode,
           uiEntryIds: nextUiEntryIds,
           uiEntryFingerprints: nextUiEntryFingerprints,
         },

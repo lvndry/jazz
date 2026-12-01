@@ -4,9 +4,10 @@ description: "How Jazz decides whether a tool call runs, asks, or is refused: ri
 
 # Approvals
 
-In interactive chat, Jazz starts in **safe mode**: routine reads and low-risk actions
-run automatically; higher-risk changes ask for approval. Use `/mode safe` to return
-to it after enabling yolo.
+In interactive chat, a new conversation starts in **safe mode** unless you set
+`chat.defaultApprovalMode`: routine reads and low-risk actions run automatically; higher-risk
+changes ask for approval. Use `/mode safe` to return to it after enabling yolo. A resumed
+conversation starts in the mode it was last in.
 
 For scripts and scheduled jobs, choose a policy that permits only the actions the job needs.
 
@@ -49,27 +50,35 @@ call, or declines it when nobody can answer.
 
 Interactive chat is different because you are at the keyboard. Its **safe mode** is the
 `low-risk` tier: the classifier runs on each shell command, read-only and low-risk tools and
-commands proceed, and anything high-risk asks. Chat starts in safe mode, and `/mode safe`,
-Shift+Tab and the fullscreen toggle all return to it. **Yolo** mode is `high-risk`.
+commands proceed, and anything high-risk asks. **Yolo** mode is `high-risk`. `/mode`, Shift+Tab
+and the fullscreen toggle switch between them.
+
+Each conversation remembers its mode. Resuming one (`/resume`, the home menu's Resume, or
+`jazz agent chat <agent> --continue`) starts it in the mode it was last in, and says so when that
+is yolo. `/fork` keeps the current mode. A new conversation, or one saved before conversations
+recorded their mode, starts in `chat.defaultApprovalMode` (`safe` unless you change it in
+**Settings → Tool approval mode**). A project's `.jazz/config.json` can set it to `safe`, never to
+`yolo`.
 
 ## Running fully unattended (yolo)
 
 `high-risk` (also written `true`) approves every tool call without asking, shell included.
 Nothing turns it on for you. Use the switch for your surface.
 
-| Surface                | How to opt in                                                                             |
-| ---------------------- | ----------------------------------------------------------------------------------------- |
-| A workflow             | `autoApprove: high-risk` (or `true`) in its `WORKFLOW.md` frontmatter                     |
-| `jazz run`             | `jazz run --agent <id> --approval-policy high-risk "…"`                                   |
-| `jazz workflow run`    | the workflow's `autoApprove`; `--auto-approve` runs it headless at that tier              |
-| Interactive terminal   | Choose **Accept and switch to yolo mode** on an approval, or press Shift+Tab              |
-| A chat bot, one chat   | send `/mode yolo` in that conversation (`/mode safe` turns it back off)                   |
-| A chat bot, every chat | start the bridge with `JAZZ_APPROVAL_POLICY=high-risk` (default `low-risk`)               |
-| A goal or loop         | grant `high-risk` when accepting it (`jazz goal accept <id> --approval-policy high-risk`) |
+| Surface                 | How to opt in                                                                             |
+| ----------------------- | ----------------------------------------------------------------------------------------- |
+| A workflow              | `autoApprove: high-risk` (or `true`) in its `WORKFLOW.md` frontmatter                     |
+| `jazz run`              | `jazz run --agent <id> --approval-policy high-risk "…"`                                   |
+| `jazz workflow run`     | the workflow's `autoApprove`; `--auto-approve` runs it headless at that tier              |
+| Interactive terminal    | Choose **Accept and switch to yolo mode** on an approval, or press Shift+Tab              |
+| Every new terminal chat | `chat.defaultApprovalMode: "yolo"` in your global config (Settings → Tool approval mode)  |
+| A chat bot, one chat    | send `/mode yolo` in that conversation (`/mode safe` turns it back off)                   |
+| A chat bot, every chat  | start the bridge with `JAZZ_APPROVAL_POLICY=high-risk` (default `low-risk`)               |
+| A goal or loop          | grant `high-risk` when accepting it (`jazz goal accept <id> --approval-policy high-risk`) |
 
 **Accept and switch to yolo mode** approves the pending action and raises the policy for
-the rest of the terminal session. `/mode safe` restores ordinary approval prompts. The
-shell denylist and tool-specific approval requirements still apply in yolo mode.
+this conversation, including when you resume it later. `/mode safe` restores ordinary approval
+prompts. The shell denylist and tool-specific approval requirements still apply in yolo mode.
 
 `--auto-approve` on `jazz workflow run` does not raise the tier by itself: a workflow with no
 `autoApprove` still runs at `false`. Before opting in, trim the agent's tools, set a spend cap

@@ -178,10 +178,21 @@ export interface ShellConfig {
   readonly confinement?: WriteConfinementMode;
 }
 
-/** Defaults applied to every new chat session; `/limit` can still change them for that session. */
+/**
+ * How interactive chat approves tool calls. `safe` runs read-only and low-risk calls and asks
+ * before anything high-risk; `yolo` approves everything.
+ */
+export type ChatApprovalMode = "safe" | "yolo";
+
+/** Defaults applied to every new chat session; `/limit` and `/mode` can still change them for that session. */
 export interface ChatConfig {
   /** Starting value of this conversation's `/limit` USD cap. Unset means uncapped by default. */
   readonly defaultCostLimitUSD?: number;
+  /**
+   * The approval mode a new conversation starts in, and a resumed one that never recorded its
+   * own. Unset means `safe`. Only the global config can set `yolo`.
+   */
+  readonly defaultApprovalMode?: ChatApprovalMode;
 }
 
 /** Whether the interface's ground is the terminal's own background or the theme's. */

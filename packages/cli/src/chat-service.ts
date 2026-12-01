@@ -21,6 +21,7 @@ import {
   type ConversationRevision,
   type ConversationUiEntry,
   sameRevision,
+  saveConversationApprovalMode,
   savedConversationRevision,
 } from "@jazz/adapters/history/conversation-history-service";
 import {
@@ -72,7 +73,7 @@ import {
   describeCapCheck,
 } from "@jazz/core/spend/caps";
 import { localDayKey, localMonthKey } from "@jazz/core/spend/ledger";
-import type { DaemonConfig } from "@jazz/core/types/config";
+import type { ChatApprovalMode, DaemonConfig } from "@jazz/core/types/config";
 import {
   GenerationInterruptedError,
   LLMAuthenticationError,
@@ -93,7 +94,7 @@ import { storageSafeSegment } from "@jazz/core/utils/storage-id";
 import type { WorkflowService } from "@jazz/core/workflows/workflow-service";
 import chalk from "chalk";
 import { Effect, Fiber, FileSystem, Layer, Option } from "effect";
-import { chatModeForPolicy, policyForChatMode, SAFE_MODE_POLICY } from "@/cli/chat/approval-mode";
+import { chatModeForPolicy, policyForChatMode, startingChatMode } from "@/cli/chat/approval-mode";
 import { reasoningEffortLabel } from "@/cli/helpers/reasoning";
 import {
   attachPaneStateReporting,
@@ -179,6 +180,12 @@ import { chatTabTitle } from "./chat/tab-title";
  */
 export const MAX_CHAT_HISTORY_MESSAGES = 2000;
 
+/** Shown when a conversation opens in yolo mode it was last in, or a switch changes the mode. */
+const YOLO_CONVERSATION_NOTICE =
+  "This conversation is in yolo mode: tool calls run without asking. Shift+Tab switches to safe mode.";
+const SAFE_CONVERSATION_NOTICE =
+  "This conversation is in safe mode: high-risk tool calls ask first.";
+
 /** How often the footer re-reads this conversation's unfinished waits and jobs from disk. */
 const BACKGROUND_WORK_POLL_INTERVAL_MS = 3000;
 
@@ -246,6 +253,8 @@ export class ChatServiceImpl implements ChatService {
       conversationId?: string;
       initialHistory?: ChatMessage[];
       initialUiTranscript?: readonly ConversationUiEntry[];
+      /** The approval mode the resumed conversation was last in. */
+      initialApprovalMode?: ChatApprovalMode;
       initialMessage?: string;
       maxIterations?: number;
       maxSubagentIterations?: number;
@@ -629,7 +638,14 @@ export class ChatServiceImpl implements ChatService {
         appConfig.chat?.defaultCostLimitUSD !== undefined
           ? { maxCostUSD: appConfig.chat.defaultCostLimitUSD }
           : {};
-      let autoApprovePolicy: AutoApprovePolicy = SAFE_MODE_POLICY;
+      const initialApprovalMode = startingChatMode(options?.initialApprovalMode, appConfig.chat);
+      let autoApprovePolicy: AutoApprovePolicy = policyForChatMode(initialApprovalMode);
+      yield* logger.debug("Chat approval mode at session start", {
+        conversationId,
+        mode: initialApprovalMode,
+        recordedMode: options?.initialApprovalMode ?? null,
+        configuredDefault: appConfig.chat?.defaultApprovalMode ?? null,
+      });
       let autoApprovedCommands: string[] = [];
       const autoApprovedTools: string[] = [];
       const sessionStartedAt = new Date();
@@ -661,6 +677,7 @@ export class ChatServiceImpl implements ChatService {
             ...(saveOptions.uiTranscript !== undefined
               ? { uiTranscript: saveOptions.uiTranscript }
               : {}),
+            approvalMode: chatModeForPolicy(autoApprovePolicy),
             basedOn: savedRevision,
           },
           undefined,
@@ -834,15 +851,54 @@ export class ChatServiceImpl implements ChatService {
         Effect.catch(() => Effect.succeed(null)),
       );
 
+      /**
+       * Put this conversation in `mode` and record it in the conversation's log, so resuming it
+       * starts in the same mode. A conversation not saved yet records it with its first save.
+       */
+      const switchApprovalMode = (mode: ChatApprovalMode): void => {
+        autoApprovePolicy = policyForChatMode(mode);
+        store.setModeIsYolo(mode === "yolo");
+        if (ephemeral) {
+          return;
+        }
+        const recordedFor = conversationId;
+        Effect.runFork(
+          saveConversationApprovalMode({
+            agentId: agent.id,
+            conversationId: recordedFor,
+            mode,
+          }).pipe(
+            Effect.tap((written) =>
+              logger.debug(
+                written
+                  ? "Recorded the conversation's approval mode"
+                  : "Approval mode left for the first save: conversation not saved yet or unchanged",
+                { conversationId: recordedFor, mode },
+              ),
+            ),
+            Effect.catch((error) =>
+              logger.warn("Could not record the conversation's approval mode", {
+                conversationId: recordedFor,
+                mode,
+                error: error.message,
+              }),
+            ),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+          ),
+        );
+      };
+
       store.setModeIsYolo(chatModeForPolicy(autoApprovePolicy) === "yolo");
+      if (options?.initialApprovalMode === "yolo") {
+        yield* terminal.info(YOLO_CONVERSATION_NOTICE);
+      }
       // The keyboard toggle and approval menu both change this session's live policy.
       store.registerModeSwitchHandler((mode) => {
         if (chatModeForPolicy(autoApprovePolicy) !== mode) {
-          autoApprovePolicy = policyForChatMode(mode);
-          store.setModeIsYolo(mode === "yolo");
+          switchApprovalMode(mode);
           const message =
             mode === "yolo"
-              ? "🚀 Switched to yolo mode for this session"
+              ? "🚀 Switched to yolo mode for this conversation"
               : "🛡️ Switched to safe mode: high-risk tool calls require approval";
           store.showModeToast(message);
         }
@@ -1216,6 +1272,8 @@ export class ChatServiceImpl implements ChatService {
               yield* saveSession(conversationHistory);
             }
 
+            /** Printed once the switched-to conversation is on screen, so its repaint keeps it. */
+            let approvalModeNotice: string | undefined;
             if (commandResult.newConversationId !== undefined) {
               // A goal belongs to its conversation; leaving it pauses the goal there.
               if (attendedGoalId !== undefined && commandResult.attendGoal === undefined) {
@@ -1227,6 +1285,26 @@ export class ChatServiceImpl implements ChatService {
                 yield* reflectInBackground(agent.id, conversationId, configPath);
               }
               conversationId = commandResult.newConversationId;
+              const previousApprovalMode = chatModeForPolicy(autoApprovePolicy);
+              const switchedApprovalMode = startingChatMode(
+                commandResult.conversationApprovalMode,
+                latestConfig.chat,
+              );
+              autoApprovePolicy = policyForChatMode(switchedApprovalMode);
+              store.setModeIsYolo(switchedApprovalMode === "yolo");
+              yield* logger.debug("Chat approval mode after switching conversations", {
+                conversationId,
+                mode: switchedApprovalMode,
+                previousMode: previousApprovalMode,
+                recordedMode: commandResult.conversationApprovalMode ?? null,
+                configuredDefault: latestConfig.chat?.defaultApprovalMode ?? null,
+              });
+              if (switchedApprovalMode !== previousApprovalMode) {
+                approvalModeNotice =
+                  switchedApprovalMode === "yolo"
+                    ? YOLO_CONVERSATION_NOTICE
+                    : SAFE_CONVERSATION_NOTICE;
+              }
               // Plugins turned on or off with `/plugins` for "this conversation" stay with it.
               const pluginRuntime = yield* Effect.serviceOption(PluginRuntimeServiceTag);
               if (Option.isSome(pluginRuntime)) {
@@ -1373,10 +1451,11 @@ export class ChatServiceImpl implements ChatService {
                 loggedMessageCount = 0;
               }
             }
-            if (commandResult.newAutoApprovePolicy !== undefined) {
-              autoApprovePolicy = commandResult.newAutoApprovePolicy;
-              // Sync mode state with store for Shift+Tab toggle
-              store.setModeIsYolo(chatModeForPolicy(autoApprovePolicy) === "yolo");
+            if (approvalModeNotice !== undefined) {
+              yield* terminal.info(approvalModeNotice);
+            }
+            if (commandResult.newApprovalMode !== undefined) {
+              switchApprovalMode(commandResult.newApprovalMode);
             }
             if (commandResult.newSessionLimits !== undefined) {
               sessionLimits = commandResult.newSessionLimits;

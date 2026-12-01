@@ -8,6 +8,7 @@ import type {
 } from "@jazz/adapters/history/conversation-history-service";
 import type { MemoryState } from "@jazz/core/memory/session-changes";
 import type { Agent } from "@jazz/core/types";
+import type { ChatApprovalMode } from "@jazz/core/types/config";
 import type { ChatMessage } from "@jazz/core/types/message";
 import type { AutoApprovePolicy } from "@jazz/core/types/tools";
 
@@ -111,8 +112,13 @@ export interface CommandResult {
   skipTranscriptRepaint?: boolean;
   /** New agent if agent was switched */
   newAgent?: Agent;
-  /** New auto-approve policy for tool calls (set by /mode command) */
-  newAutoApprovePolicy?: AutoApprovePolicy;
+  /** The approval mode `/mode` switched this conversation to. */
+  newApprovalMode?: ChatApprovalMode;
+  /**
+   * With `newConversationId`: the approval mode the conversation switched to was last in. Absent,
+   * it opens in the configured default.
+   */
+  conversationApprovalMode?: ChatApprovalMode;
   /** Command prefix to add to auto-approved commands list */
   addAutoApprovedCommand?: string;
   /** Command prefix to remove from auto-approved commands list */

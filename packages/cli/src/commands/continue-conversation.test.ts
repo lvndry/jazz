@@ -66,4 +66,26 @@ describe("continuedSessionOptions", () => {
       expect(Result.isSuccess(result) && result.success.initialHistory?.length).toBe(2);
     }
   });
+
+  it("resumes in the approval mode the conversation was last in", async () => {
+    await Effect.runPromise(
+      saveConversation(
+        {
+          conversationId: "c-yolo",
+          title: "Cleanup",
+          agentId: agent.id,
+          startedAt: new Date().toISOString(),
+          messages: [{ role: "user", content: "clear the downloads folder" }],
+          approvalMode: "yolo",
+          basedOn: EMPTY_CONVERSATION_REVISION,
+        },
+        historyDirectory,
+      ).pipe(Effect.provide(NodeFileSystem.layer)),
+    );
+
+    const resumed = await resolve({ continue: true, conversation: "c-yolo" });
+    expect(Result.isSuccess(resumed) && resumed.success.initialApprovalMode).toBe("yolo");
+    const unrecorded = await resolve({ continue: true, conversation: "c1" });
+    expect(Result.isSuccess(unrecorded) && unrecorded.success.initialApprovalMode).toBeUndefined();
+  });
 });

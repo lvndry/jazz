@@ -8,12 +8,13 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { ChatApprovalMode } from "@jazz/core/types/config";
 import { shouldAutoApprove } from "@jazz/core/types/tools";
 import { RGBA } from "@opentui/core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import chalk from "chalk";
 import { Effect } from "effect";
-import { policyForChatMode, type ChatApprovalMode } from "@/cli/chat/approval-mode";
+import { policyForChatMode } from "@/cli/chat/approval-mode";
 import { createAccumulator, reduceEvent } from "@/cli/presentation/activity-reducer";
 import { InkPresentationService } from "@/cli/presentation/ink-presentation-service";
 import { InkTerminalService } from "@jazz/cli/terminal";

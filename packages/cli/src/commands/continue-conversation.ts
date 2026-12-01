@@ -3,13 +3,14 @@
  * saved conversation instead of a fresh one.
  *
  * `continuedSessionOptions` resolves the conversation (the agent's most recent
- * one, or the id given) and returns the history and transcript to start the
- * chat with, the same pieces the home menu's "Resume" hands to the chat.
+ * one, or the id given) and returns the history, transcript and approval mode to
+ * start the chat with, the same pieces the home menu's "Resume" hands to the chat.
  */
 
 import { loadConversationOrNull } from "@jazz/adapters/history/conversation-history-service";
 import { listConversationLogs } from "@jazz/adapters/history/conversation-log";
 import type { Agent } from "@jazz/core/types";
+import type { ChatApprovalMode } from "@jazz/core/types/config";
 import { ValidationError } from "@jazz/core/types/errors";
 import type { ChatMessage } from "@jazz/core/types/message";
 import { Effect, type FileSystem } from "effect";
@@ -27,6 +28,7 @@ export interface ContinuedSession {
   readonly initialUiTranscript?: NonNullable<
     Effect.Success<ReturnType<typeof loadConversationOrNull>>
   >["uiTranscript"];
+  readonly initialApprovalMode?: ChatApprovalMode;
 }
 
 /**
@@ -85,6 +87,9 @@ export function continuedSessionOptions(
       initialHistory: [...conversation.messages],
       ...(conversation.uiTranscript !== undefined
         ? { initialUiTranscript: conversation.uiTranscript }
+        : {}),
+      ...(conversation.approvalMode !== undefined
+        ? { initialApprovalMode: conversation.approvalMode }
         : {}),
     };
   });

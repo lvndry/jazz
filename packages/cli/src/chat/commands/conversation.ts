@@ -23,6 +23,7 @@ import { formatRelativeWhen } from "@jazz/adapters/history/conversation-search";
 import { deleteConversation } from "@jazz/adapters/history/delete-conversation";
 import { report, type TerminalService } from "@jazz/core/interfaces/terminal";
 import { typedText } from "@jazz/core/memory/source-trust";
+import type { ChatApprovalMode } from "@jazz/core/types/config";
 import { generateConversationId } from "@jazz/core/utils/conversation-id";
 import { getModelsDevMetadata } from "@jazz/core/utils/models-dev";
 import { Effect, FileSystem } from "effect";
@@ -149,6 +150,7 @@ export function handleStartCommand(
 export function handleForkCommand(
   terminal: TerminalService,
   conversationHistory: CommandContext["conversationHistory"],
+  approvalMode: ChatApprovalMode,
 ): Effect.Effect<CommandResult, never, never> {
   return Effect.gen(function* () {
     if (conversationHistory.length === 0) {
@@ -174,6 +176,7 @@ export function handleForkCommand(
       shouldContinue: true,
       newConversationId: generateConversationId(),
       newHistory: [...conversationHistory],
+      conversationApprovalMode: approvalMode,
       saveCurrentHistory: true,
       skipTranscriptRepaint: true,
     };
@@ -360,6 +363,9 @@ export function handleResumeCommand(
       ...(conversation.title === undefined ? {} : { newConversationTitle: conversation.title }),
       ...(conversation.uiTranscript !== undefined
         ? { newUiTranscript: conversation.uiTranscript }
+        : {}),
+      ...(conversation.approvalMode !== undefined
+        ? { conversationApprovalMode: conversation.approvalMode }
         : {}),
       saveCurrentHistory: true,
     };

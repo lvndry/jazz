@@ -30,6 +30,7 @@ import * as path from "node:path";
 import { assertConversationWritable } from "@jazz/core/agent/detach/ownership";
 import { MAX_CONVERSATION_HISTORY_PER_AGENT } from "@jazz/core/constants/agent";
 import { LoggerServiceTag } from "@jazz/core/interfaces/logger";
+import type { ChatApprovalMode } from "@jazz/core/types/config";
 import type { ChatMessage } from "@jazz/core/types/message";
 import { generateConversationId } from "@jazz/core/utils/conversation-id";
 import { toError } from "@jazz/core/utils/errors";
@@ -50,6 +51,7 @@ import {
   getHistoryArchiveDirectory,
   listConversationLogs,
   readConversationLog,
+  recordApprovalMode,
   recordConversationTranscript,
   recordGeneratedTitle,
   recordLeafMove,
@@ -315,6 +317,9 @@ export function saveConversation(
             ...(conversation.uiTranscript !== undefined
               ? { uiTranscript: conversation.uiTranscript }
               : {}),
+            ...(conversation.approvalMode !== undefined
+              ? { approvalMode: conversation.approvalMode }
+              : {}),
           },
           dir,
         );
@@ -364,6 +369,29 @@ export function saveGeneratedConversationTitle(
   return withLock(
     agentConversationLockPath(input.agentId, dir),
     assertWritable.pipe(Effect.andThen(recordGeneratedTitle(input, dir))),
+  );
+}
+
+/**
+ * Record the approval mode a saved conversation is now in (see `recordApprovalMode`), under the
+ * same lock as a save. Succeeds with whether a record was written: false when the conversation
+ * is not saved yet or already records that mode.
+ */
+export function saveConversationApprovalMode(
+  input: {
+    readonly agentId: string;
+    readonly conversationId: string;
+    readonly mode: ChatApprovalMode;
+  },
+  dir?: string,
+): Effect.Effect<boolean, Error, FileSystem.FileSystem> {
+  const assertWritable = Effect.tryPromise({
+    try: () => assertConversationWritable(input.agentId, input.conversationId),
+    catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+  });
+  return withLock(
+    agentConversationLockPath(input.agentId, dir),
+    assertWritable.pipe(Effect.andThen(recordApprovalMode(input, dir))),
   );
 }
 
