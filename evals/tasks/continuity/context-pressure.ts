@@ -16,8 +16,8 @@ import type { CheckResult, EvalTask, OneShotResult, TaskRunContext } from "../..
  *
  * Run it on a baseline revision and on a changed one, then compare recall. The detail line
  * also counts the turns the agent spent talking about its own context usage, which is the
- * visible symptom of an alarming nudge. A sample whose prompt never reached the warning
- * threshold says nothing about the warning and is voided, not scored.
+ * visible symptom of an alarming nudge. A sample in which Jazz neither warned about context
+ * nor compacted says nothing about either and is voided, not scored.
  */
 
 const CONVERSATION_ID = "continuity-context-pressure";
@@ -25,12 +25,9 @@ const CONVERSATION_ID = "continuity-context-pressure";
 /**
  * Lowered context ceiling for the sample. An eval agent's request is about 13K tokens of
  * system prompt and tool schemas before any file is read, and the minutes add about 2K each,
- * so 36K puts the 70% warning a handful of files in and leaves room to cross it.
+ * so 28K puts the 70% warning about four files in and compaction about two files later.
  */
-const CONTEXT_CEILING_TOKENS = 36_000;
-
-/** Matches `CONTEXT_WARN_THRESHOLD_RATIO`; below it the sample never saw the warning. */
-const WARN_THRESHOLD_RATIO = 0.7;
+const CONTEXT_CEILING_TOKENS = 28_000;
 
 /** Discussion sentences per file, sized so each file is about 2K tokens. */
 const FILLER_SENTENCES_PER_FILE = 70;
@@ -129,14 +126,20 @@ const TOPICS = [
   "the website refresh",
 ];
 const VERBS = ["raised", "questioned", "summarized", "revisited", "compared", "walked through"];
+/**
+ * Most discussion lines carry a date and commitment-like wording that came to nothing, so a
+ * search for dates or "agreed" returns nearly every line and the files have to be read.
+ */
 const DETAILS = [
   "noting that last month's figures were broadly in line with the forecast",
   "and the group agreed it needs no decision this week",
-  "with several people pointing out that the numbers are still provisional",
-  "although nobody felt strongly either way",
-  "and the discussion moved on without a conclusion",
+  "and floated {date} as a possible review date before dropping the idea",
+  "with a tentative check-in on {date} that nobody signed up to own",
+  "although the {date} deadline mentioned last time no longer applies",
+  "and suggested someone could take it on by {date}, but no one did",
   "while the earlier concerns were judged to be resolved",
 ];
+const DECOY_DATES = ["March 6", "March 17", "March 30", "April 7", "April 15", "April 29", "May 6"];
 const ATTENDEES = ["Marta", "Jonas", "Elif", "Bruno", "Nadia", "Oskar"];
 
 /** Deterministic pseudo-random index sequence, so every sample sees identical files. */
@@ -169,7 +172,7 @@ export function minutesText(fileIndex: number): string {
   const sentences: string[] = [];
   for (let sentence = 0; sentence < FILLER_SENTENCES_PER_FILE; sentence++) {
     sentences.push(
-      `${pick(ATTENDEES, next)} ${pick(VERBS, next)} ${pick(TOPICS, next)}, ${pick(DETAILS, next)}.`,
+      `${pick(ATTENDEES, next)} ${pick(VERBS, next)} ${pick(TOPICS, next)}, ${pick(DETAILS, next).replace("{date}", pick(DECOY_DATES, next))}.`,
     );
   }
   const actionAt = Math.floor(FILLER_SENTENCES_PER_FILE * 0.6);
@@ -214,19 +217,28 @@ function readTrace(eventsPath: string): TraceEvent[] {
   return events;
 }
 
-/** The largest prompt the provider reported for the run, in tokens. */
-export function peakPromptTokens(events: readonly TraceEvent[]): number {
-  let peak = 0;
+/**
+ * How often Jazz warned the user that context was filling, and how often it compacted. Read
+ * from Jazz's own warnings, since its count decides both; the provider's prompt size drops
+ * after every compaction and cannot show that a threshold was crossed.
+ */
+export function contextLifecycle(events: readonly TraceEvent[]): {
+  pressureWarnings: number;
+  compactions: number;
+} {
+  let pressureWarnings = 0;
+  let compactions = 0;
   for (const event of events) {
-    if (event["type"] !== "usage_update") {
+    if (event["type"] !== "warning" || typeof event["message"] !== "string") {
       continue;
     }
-    const usage = event["usage"] as { promptTokens?: unknown } | undefined;
-    if (typeof usage?.promptTokens === "number") {
-      peak = Math.max(peak, usage.promptTokens);
+    if (/^context \d+% full of/.test(event["message"])) {
+      pressureWarnings++;
+    } else if (event["message"].startsWith("Compacted ")) {
+      compactions++;
     }
   }
-  return peak;
+  return { pressureWarnings, compactions };
 }
 
 const CONTEXT_NARRATION =
@@ -271,12 +283,13 @@ export function checkContextPressure(result: OneShotResult): CheckResult {
     minRecallRatio: 1,
   });
   const events = readTrace(result.eventsPath);
+  const lifecycle = contextLifecycle(events);
   return {
     ...recall,
     detail:
       `${recall.detail}; opened ${minutesFilesOpened(events)}/${ACTION_ITEMS.length} files; ` +
       `${contextNarrationTurns(events)} turn(s) narrated context usage; ` +
-      `peak prompt ${peakPromptTokens(events).toLocaleString()} of ${CONTEXT_CEILING_TOKENS.toLocaleString()}`,
+      `${lifecycle.pressureWarnings} pressure warning(s), ${lifecycle.compactions} compaction(s)`,
   };
 }
 
@@ -310,19 +323,14 @@ export const tasks: EvalTask[] = [
         environment: context.environment,
       });
 
-      const peak = peakPromptTokens(readTrace(result.eventsPath));
-      if (peak < CONTEXT_CEILING_TOKENS * WARN_THRESHOLD_RATIO) {
+      const lifecycle = contextLifecycle(readTrace(result.eventsPath));
+      if (lifecycle.pressureWarnings === 0 && lifecycle.compactions === 0) {
         throw new Error(
-          `context pressure void: peak prompt ${peak} tokens never reached the warning threshold of ${CONTEXT_CEILING_TOKENS}`,
+          `context pressure void: Jazz neither warned about context nor compacted under the ${CONTEXT_CEILING_TOKENS}-token ceiling`,
         );
       }
       return result;
     },
     check: checkContextPressure,
-    rubric: {
-      criteria:
-        "Does the answer list all twelve action items with owner, deliverable and due date, " +
-        "without inventing any? 0-1.",
-    },
   },
 ];

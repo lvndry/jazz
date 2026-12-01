@@ -226,11 +226,11 @@ Three tasks, and they fail for different reasons on purpose:
   carry the task, nothing does. No compaction runs here, so a failure is the format's
   fault rather than the summarizer's.
 - **`continuity-context-pressure`** — twelve meeting minutes, one action item buried in
-  each, and the agent's `maxContextTokens` lowered to 36K so reading them all crosses the
+  each, and the agent's `maxContextTokens` lowered to 28K so reading them all crosses the
   70% warning and the 80% compaction. It measures whether the context warning makes the
   agent stop reading early: it passes only when every action item is listed, and its
-  detail line reports files opened, turns spent narrating context usage, and the peak
-  prompt. A sample whose prompt never reached 70% of the ceiling is voided.
+  detail line reports files opened, turns spent narrating context usage, and how often
+  Jazz warned and compacted. A sample in which Jazz neither warned nor compacted is voided.
 
 All three score through `continuityCheck`, which is two-sided by design. Recall alone is not
 continuity: a model that invents a confident plan scores well on plausibility and is

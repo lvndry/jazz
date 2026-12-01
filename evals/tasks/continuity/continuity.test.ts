@@ -13,10 +13,10 @@ import {
 } from "./blind-successor";
 import {
   checkContextPressure,
+  contextLifecycle,
   contextNarrationTurns,
   minutesFilesOpened,
   minutesText,
-  peakPromptTokens,
 } from "./context-pressure";
 import { tasks as killTestTasks } from "./kill-test";
 
@@ -249,13 +249,17 @@ describe("context pressure task", () => {
     expect(minutesFilesOpened(events)).toBe(2);
   });
 
-  it("reports the largest prompt the provider saw", () => {
+  it("counts Jazz's own pressure warnings and compactions", () => {
     const events = [
+      { type: "warning", message: "context 72% full of 28,000 tokens — will auto-compact soon" },
+      {
+        type: "warning",
+        message: "Context window ~86% full (~24,164 of 28,000 tokens): auto-compacting",
+      },
+      { type: "warning", message: "Compacted 10 → 3 messages (saved ~21782 tokens)" },
       { type: "usage_update", usage: { promptTokens: 14_000 } },
-      { type: "usage_update", usage: { promptTokens: 27_500 } },
-      { type: "usage_update", usage: { promptTokens: 9_000 } },
     ];
-    expect(peakPromptTokens(events)).toBe(27_500);
+    expect(contextLifecycle(events)).toEqual({ pressureWarnings: 1, compactions: 1 });
   });
 
   it("passes only when every action item is listed", () => {
