@@ -3,15 +3,22 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
+import { continuityCheck, sawCompaction } from "../../checks";
+import type { RunJazzOptions } from "../../run-jazz";
+import { emptyResult, type OneShotResult } from "../../types";
 import {
   createBlindSuccessorTask,
   seedBlindSuccessorState,
   tasks as blindSuccessorTasks,
 } from "./blind-successor";
+import {
+  checkContextPressure,
+  contextLifecycle,
+  contextNarrationTurns,
+  minutesFilesOpened,
+  minutesText,
+} from "./context-pressure";
 import { tasks as killTestTasks } from "./kill-test";
-import { continuityCheck, sawCompaction } from "../../checks";
-import type { RunJazzOptions } from "../../run-jazz";
-import { emptyResult, type OneShotResult } from "../../types";
 
 function answer(text: string): OneShotResult {
   return emptyResult({ answer: text });
@@ -214,5 +221,53 @@ describe("kill test task", () => {
       "",
     ) as { pass: boolean };
     expect(result.pass).toBe(false);
+  });
+});
+
+describe("context pressure task", () => {
+  it("writes identical minutes on every sample, each with its one action item", () => {
+    expect(minutesText(3)).toBe(minutesText(3));
+    expect(minutesText(3)).toContain("parking permit");
+    expect(minutesText(3)).not.toContain("vendor shortlist");
+  });
+
+  it("counts the turns that narrate context usage", () => {
+    const events = [
+      { type: "complete", response: { content: "Context at 72%, let me be surgical." } },
+      { type: "complete", response: { content: "", reasoning: "72% of the context is used" } },
+      { type: "complete", response: { content: "Reading meeting-04.md next." } },
+    ];
+    expect(contextNarrationTurns(events)).toBe(2);
+  });
+
+  it("counts each minutes file once however it was opened", () => {
+    const events = [
+      { type: "tool_execution_start", arguments: { path: "minutes/meeting-01.md" } },
+      { type: "tool_execution_start", arguments: { path: "minutes/meeting-01.md" } },
+      { type: "tool_execution_start", arguments: { command: "cat minutes/meeting-02.md" } },
+    ];
+    expect(minutesFilesOpened(events)).toBe(2);
+  });
+
+  it("counts Jazz's own pressure warnings and compactions", () => {
+    const events = [
+      { type: "warning", message: "context 72% full of 28,000 tokens — will auto-compact soon" },
+      {
+        type: "warning",
+        message: "Context window ~86% full (~24,164 of 28,000 tokens): auto-compacting",
+      },
+      { type: "warning", message: "Compacted 10 → 3 messages (saved ~21782 tokens)" },
+      { type: "usage_update", usage: { promptTokens: 14_000 } },
+    ];
+    expect(contextLifecycle(events)).toEqual({ pressureWarnings: 1, compactions: 1 });
+  });
+
+  it("passes only when every action item is listed", () => {
+    const allItems =
+      "vendor shortlist, badge reader, fire drill, parking permit, onboarding checklist, " +
+      "printer lease, humidity log, holiday rota, coffee machine, travel policy, desk booking, " +
+      "insurance certificate";
+    expect(checkContextPressure(answer(allItems)).pass).toBe(true);
+    expect(checkContextPressure(answer("vendor shortlist and badge reader")).pass).toBe(false);
   });
 });

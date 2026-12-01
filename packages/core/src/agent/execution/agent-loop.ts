@@ -269,18 +269,23 @@ export function buildCostBudgetPressureMessage(
 /** Share of the context budget past which the agent is told to stop gathering and write. */
 const CONTEXT_CRITICAL_RATIO = 0.9;
 
+/** How urgent a context nudge is: `warning` before compaction, `critical` when it did not help. */
+export type ContextPressureLevel = "warning" | "critical";
+
 /**
- * Tell the model its context is running out, mirroring the iteration-budget nudge.
+ * Tell the model where its context stands before compaction rewrites its history.
  *
- * Without this the agent only learns about compaction after the fact, by finding its
- * history rewritten underneath it. Warned in advance it can consolidate what it has
- * while the detail is still there to consolidate.
+ * The warning is informational: compaction is a routine step, and the run continues
+ * after it. A model told to conserve narrows its investigation and narrates its token
+ * count instead of working, so the warning asks for one cheap action at most. Only the
+ * critical level, which is reached when compaction could not bring the history down,
+ * asks the model to stop gathering.
  */
 export function buildContextPressureMessage(
   currentTokens: number,
   budgetTokens: number,
   thresholds?: { warnThresholdRatio: number; compactThresholdRatio: number },
-): { role: "user"; content: string } | null {
+): { role: "user"; content: string; level: ContextPressureLevel } | null {
   if (budgetTokens <= 0) {
     return null;
   }
@@ -294,12 +299,14 @@ export function buildContextPressureMessage(
     return {
       role: "user",
       content: `[CONTEXT CRITICAL: ${percent}% of the ${budget}-token context budget used. Write your final output NOW from what you have already gathered. Do not open new files, run new searches, or spawn subagents — their results may not survive compaction.]`,
+      level: "critical",
     };
   }
   if (ratio >= warnRatio) {
     return {
       role: "user",
-      content: `[CONTEXT WARNING: ${percent}% of the ${budget}-token context budget used. Older history is summarized automatically at ${Math.round(compactRatio * 100)}%, and detail is lost when that happens. Record any findings you need to keep in your next message, and prefer consolidating over gathering more.]`,
+      content: `[CONTEXT NOTICE: ${percent}% of the ${budget}-token context budget used. Older history is summarized automatically at ${Math.round(compactRatio * 100)}%, and the task continues after that. Keep working on the task as planned. If a fact you need exists only inside a long tool result, restate it in one line.]`,
+      level: "warning",
     };
   }
   return null;
@@ -369,7 +376,10 @@ interface LoopState {
   response: AgentResponse;
   recentToolCalls: TrackedToolCall[];
   iterationsUsed: number;
+  /** Set once the user was told context is filling; cleared by compaction so the next fill warns again. */
   contextPressureWarned: boolean;
+  /** Set once the model got the context warning; cleared by compaction so the next fill warns again. */
+  contextWarningSentToModel: boolean;
   /** Iteration-budget pressure thresholds (50/70/90%) already warned, once each. */
   iterationPressureWarned: number[];
   toolCompactionAnnounced: boolean;
@@ -2091,6 +2101,10 @@ function runIteration(
     const autoCompacted = autoCompaction.kind === "compacted";
     const justCompacted = autoCompacted || state.compactedSinceLastRequest;
     state.compactedSinceLastRequest = false;
+    if (justCompacted) {
+      state.contextPressureWarned = false;
+      state.contextWarningSentToModel = false;
+    }
 
     // The summarizer is its own agent run; its completion idles the live zone.
     // Restore thinking so the parent looks mid-task, not finished.
@@ -2131,15 +2145,37 @@ function runIteration(
       maxTokens: postCompactionUsage.budgetTokens,
       ...runContextWindowManager.thresholdRatios,
     };
-    // A pressure nudge already states the live percentage, so the post-clear report
-    // only fills in when usage dropped below the warn threshold.
-    const contextMsg = justCompacted
-      ? buildPostCompactionMessage(requestUsage, runProgress?.summary)
-      : (buildContextPressureMessage(
+    const contextPressure = justCompacted
+      ? null
+      : buildContextPressureMessage(
           postCompactionUsage.currentTokens,
           postCompactionUsage.budgetTokens,
           runContextWindowManager.thresholdRatios,
-        ) ?? (toolResultsCleared ? buildPostClearMessage(requestUsage) : null));
+        );
+    // The warning goes out once per fill: repeated on every request, it reads as an alarm
+    // and the model spends its turns on the token count instead of the task. The critical
+    // level repeats, because it means compaction failed and the run has to end.
+    const warningAlreadySent =
+      contextPressure?.level === "warning" && state.contextWarningSentToModel;
+    if (contextPressure !== null) {
+      yield* logger.debug("Context pressure nudge", {
+        agentId: agent.id,
+        conversationId: actualConversationId,
+        level: contextPressure.level,
+        sent: !warningAlreadySent,
+        currentTokens: postCompactionUsage.currentTokens,
+        budgetTokens: postCompactionUsage.budgetTokens,
+      });
+    }
+    if (contextPressure?.level === "warning") {
+      state.contextWarningSentToModel = true;
+    }
+    // A pressure nudge already states the live percentage, so the post-clear report
+    // only fills in when no pressure nudge goes out on this request.
+    const contextMsg = justCompacted
+      ? buildPostCompactionMessage(requestUsage, runProgress?.summary)
+      : ((warningAlreadySent ? null : contextPressure) ??
+        (toolResultsCleared ? buildPostClearMessage(requestUsage) : null));
     const budgetMsg = buildBudgetPressureMessage(iterationIndex + 1, maxIterations);
     const timeLeftMs = workTimeLeftMs(deps);
     const elapsedMs = Date.now() - runMetrics.startedAt.getTime();
@@ -2610,6 +2646,7 @@ export function executeAgentLoop(
           recentToolCalls: [],
           iterationsUsed: 0,
           contextPressureWarned: false,
+          contextWarningSentToModel: false,
           iterationPressureWarned: [],
           toolCompactionAnnounced: false,
           meltdownNudges: 0,

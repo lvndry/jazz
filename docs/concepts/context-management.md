@@ -18,7 +18,7 @@ Jazz manages context automatically. By default:
 | Context used | Action                                                                                           |
 | ------------ | ------------------------------------------------------------------------------------------------ |
 | 50%          | Replace older large tool results with retrieval pointers, keeping recent results intact          |
-| 70%          | Warn that the context is filling and ask the agent to save its findings                          |
+| 70%          | Tell you and the agent once that the context is filling; the agent keeps working                 |
 | 80%          | Summarize older history while keeping system instructions, pinned messages, and recent exchanges |
 | 95%          | Trim older messages if the history still exceeds the limit                                       |
 
