@@ -41,6 +41,7 @@ type MemoryPassListener = (passes: readonly RunningMemoryPass[]) => void;
  */
 interface PendingSlice {
   readonly messageChunks: (readonly ChatMessage[])[];
+  messageCount: number;
   /** The first compaction's: the summary of what came before every chunk. */
   readonly earlierSummary?: string;
   /** The newest compaction's verbatim tail: the conversation as it now stands. */
@@ -63,6 +64,20 @@ const listeners = new Set<MemoryPassListener>();
  * conversations back to back without stalling any of them. Past it, a compaction skips its pass.
  */
 export const MAX_MEMORY_PASSES_IN_FLIGHT = 4;
+
+/**
+ * Compactions one waiting pass absorbs before it stops taking more. Each adds at most the middle of
+ * a model window, so with {@link MAX_MEMORY_PASSES_IN_FLIGHT} this bounds every transcript the
+ * process holds for learning. A conversation that compacts again past it opens another pass when
+ * the process has room, and skips that compaction's pass when it does not.
+ */
+export const MAX_COMPACTIONS_PER_PASS = 4;
+
+/**
+ * How long the exit wait gives stopped passes to run their finalizers (closing a plugin session)
+ * before it gives up on them, so a stuck finalizer cannot hold the exit past its stated wait.
+ */
+export const MEMORY_PASS_STOP_GRACE_MS = 5 * 1000;
 
 const oneAtATime = Semaphore.makeUnsafe(1);
 let nextPassId = 1;
@@ -107,6 +122,7 @@ function notifyListeners(): void {
 function pendingSliceOf(slice: MemoryPassSlice): PendingSlice {
   return {
     messageChunks: [slice.messages],
+    messageCount: slice.messages.length,
     ...(slice.earlierSummary === undefined ? {} : { earlierSummary: slice.earlierSummary }),
     laterMessages: slice.laterMessages,
   };
@@ -119,6 +135,7 @@ function pendingSliceOf(slice: MemoryPassSlice): PendingSlice {
  */
 function addToPendingSlice(pending: PendingSlice, slice: MemoryPassSlice): void {
   pending.messageChunks.push(slice.messages);
+  pending.messageCount += slice.messages.length;
   pending.laterMessages = slice.laterMessages;
 }
 
@@ -130,13 +147,13 @@ function flattenPendingSlice(pending: PendingSlice): MemoryPassSlice {
   };
 }
 
-function pendingMessageCount(pending: PendingSlice): number {
-  return pending.messageChunks.reduce((total, chunk) => total + chunk.length, 0);
-}
-
 function waitingPassFor(conversationId: string): RegisteredPass | undefined {
   for (const registered of registeredPasses.values()) {
-    if (registered.pass.conversationId === conversationId && !registered.started) {
+    if (
+      registered.pass.conversationId === conversationId &&
+      !registered.started &&
+      registered.pending.messageChunks.length < MAX_COMPACTIONS_PER_PASS
+    ) {
       return registered;
     }
   }
@@ -146,8 +163,9 @@ function waitingPassFor(conversationId: string): RegisteredPass | undefined {
 /**
  * Run `run` on `slice` detached from the caller, so interrupting the turn that compacted does not
  * cancel it, and return at once without waiting on anything. The pass keeps the caller's services.
- * When this conversation already has a pass waiting for its turn, the slice joins that pass; when
- * the process already holds {@link MAX_MEMORY_PASSES_IN_FLIGHT} passes, the slice is skipped.
+ * When this conversation already has a pass waiting for its turn with room for another compaction
+ * ({@link MAX_COMPACTIONS_PER_PASS}), the slice joins that pass; otherwise it opens a pass, or is
+ * skipped when the process already holds {@link MAX_MEMORY_PASSES_IN_FLIGHT}.
  *
  * Registering and forking happen in one uninterruptible step, so an interrupted turn leaves either
  * no pass or a registered one. The pass leaves the registry from an exit observer, not `ensuring`:
@@ -167,7 +185,8 @@ export function startBackgroundMemoryPass<R>(
         passId: waiting.pass.id,
         conversationId,
         addedMessages: slice.messages.length,
-        waitingMessages: pendingMessageCount(waiting.pending),
+        waitingMessages: waiting.pending.messageCount,
+        compactions: waiting.pending.messageChunks.length,
       });
       return;
     }
@@ -253,12 +272,13 @@ function liveFibers(): Fiber.Fiber<void>[] {
 }
 
 /**
- * Wait until no pass is left, up to `timeoutMs`; passes still running then are stopped. A pass
- * started during the wait (another conversation compacting) is waited for too. The wait itself is
+ * Wait until no pass is left, up to `timeoutMs`; passes still running then are stopped, and given
+ * at most {@link MEMORY_PASS_STOP_GRACE_MS} more to finish stopping. A pass started during the wait (another conversation compacting) is waited for too. The wait itself is
  * interruptible, so a shutdown signal ends it at once.
  */
 export function drainBackgroundMemoryPasses(
   timeoutMs: number = MEMORY_PASS_EXIT_WAIT_MS,
+  stopGraceMs: number = MEMORY_PASS_STOP_GRACE_MS,
 ): Effect.Effect<DrainOutcome, never, LoggerService> {
   return Effect.gen(function* () {
     const logger = yield* LoggerServiceTag;
@@ -281,10 +301,13 @@ export function drainBackgroundMemoryPasses(
           : yield* Fiber.awaitAll(fibers).pipe(Effect.timeoutOption(Duration.millis(remainingMs)));
       if (Option.isNone(awaited)) {
         const stopped = liveFibers();
-        yield* Fiber.interruptAll(stopped);
+        const stoppedInTime = yield* Fiber.interruptAll(stopped).pipe(
+          Effect.timeoutOption(Duration.millis(stopGraceMs)),
+        );
         yield* logger.warn("Stopped background memory passes still running at exit", {
           passes: stopped.length,
           timeoutMs,
+          stillStopping: Option.isNone(stoppedInTime) ? liveFibers().length : 0,
         });
         return "timed-out";
       }

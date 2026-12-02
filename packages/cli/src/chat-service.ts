@@ -157,6 +157,7 @@ import {
   pushWhileOpen,
   stoppedDetachedMessage,
 } from "./chat/detached-results";
+import { announceMemoryPassNotice } from "./chat/memory-pass-notices";
 import { inlineMentionedTextFiles } from "./chat/mentioned-files";
 import {
   nameConversationInDetachedProcess,
@@ -1940,9 +1941,7 @@ export class ChatServiceImpl implements ChatService {
       yield* stopBackgroundWork;
       yield* emitLifecycle("session-end");
       yield* saveSession(conversationHistory, { uiTranscript: uiTranscriptFromStore() });
-      yield* finishMemoryPassesBeforeExit((notice, level) =>
-        level === "warning" ? terminal.warn(notice) : terminal.info(notice),
-      );
+      yield* finishMemoryPassesBeforeExit(announceMemoryPassNotice(terminal));
       if (!ephemeral && sessionTurnCount > 0) {
         yield* reflectInBackground(agent.id, conversationId, configPath);
       }

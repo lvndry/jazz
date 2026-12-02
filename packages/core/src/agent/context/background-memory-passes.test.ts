@@ -6,6 +6,7 @@ import type { ChatMessage } from "@/core/types/message";
 import {
   drainBackgroundMemoryPasses,
   finishMemoryPassesBeforeExit,
+  MAX_COMPACTIONS_PER_PASS,
   MAX_MEMORY_PASSES_IN_FLIGHT,
   MEMORY_PASS_EXIT_NOTICE,
   MEMORY_PASS_FAILED_NOTICE,
@@ -162,6 +163,40 @@ describe("background memory passes", () => {
     ]);
   });
 
+  it("opens another pass once the waiting one holds its limit of compactions", async () => {
+    const releaseFirst = Effect.runSync(Deferred.make<void>());
+    const firstStarted = Effect.runSync(Deferred.make<void>());
+    const scanned: string[][] = [];
+    const recordScan = (slice: MemoryPassSlice) =>
+      Effect.sync(() => {
+        scanned.push(slice.messages.map((message) => String(message.content)));
+      });
+    await run(
+      startPass(
+        "conversation-a",
+        Deferred.succeed(firstStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseFirst)),
+        ),
+      ),
+    );
+    await Effect.runPromise(Deferred.await(firstStarted));
+    const compactions = Array.from(
+      { length: MAX_COMPACTIONS_PER_PASS + 1 },
+      (_, index) => `compaction-${String(index)}`,
+    );
+    for (const compaction of compactions) {
+      await run(startBackgroundMemoryPass("conversation-a", sliceOf(compaction), recordScan));
+    }
+
+    expect(runningMemoryPasses()).toHaveLength(3);
+    Effect.runSync(Deferred.succeed(releaseFirst, undefined));
+    await run(drainBackgroundMemoryPasses());
+    expect(scanned).toEqual([
+      compactions.slice(0, MAX_COMPACTIONS_PER_PASS),
+      compactions.slice(MAX_COMPACTIONS_PER_PASS),
+    ]);
+  });
+
   it("keeps running when the fiber that started it is interrupted", async () => {
     const release = Effect.runSync(Deferred.make<void>());
     let finished = false;
@@ -202,6 +237,24 @@ describe("background memory passes", () => {
       expect(await run(drainBackgroundMemoryPasses(0))).toBe("timed-out");
       expect(runningMemoryPasses()).toEqual([]);
     }
+  });
+
+  it("stops waiting on a pass whose stop is stuck once the grace period runs out", async () => {
+    const releaseFinalizer = Effect.runSync(Deferred.make<void>());
+    await run(
+      startPass(
+        "conversation-a",
+        Effect.never.pipe(Effect.onInterrupt(() => Deferred.await(releaseFinalizer))),
+      ),
+    );
+    await run(Effect.yieldNow);
+
+    expect(await run(drainBackgroundMemoryPasses(10, 10))).toBe("timed-out");
+    expect(runningMemoryPasses()).toHaveLength(1);
+
+    Effect.runSync(Deferred.succeed(releaseFinalizer, undefined));
+    await run(drainBackgroundMemoryPasses());
+    expect(runningMemoryPasses()).toEqual([]);
   });
 
   it("reports a pass that died instead of calling it finished", async () => {

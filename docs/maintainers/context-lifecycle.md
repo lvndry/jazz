@@ -362,12 +362,13 @@ as the summary is back
 ([`background-memory-passes.ts`](../../packages/core/src/agent/context/background-memory-passes.ts)).
 Interrupting the turn does not cancel it. Passes run one at a time per process, so back-to-back
 compactions never have two extractors queuing over the same memory topics. A compaction that lands
-while its conversation's pass still waits adds its messages to that pass. A process holds at most 4
-passes at once; past that, a compaction skips its pass and logs a warning rather than block.
+while its conversation's pass still waits adds its messages to that pass, up to 4 compactions per
+pass. A process holds at most 4 passes at once; past that, a compaction skips its pass and logs a
+warning rather than block.
 While one runs, both chat footers show `learning`. Before the process exits it waits up to 2
-minutes for unfinished passes, printing `Still learning from earlier messages… press Ctrl+C to skip.`. A pass still
-running when the wait ends or is skipped is stopped and logged, and its messages are not scanned
-again.
+minutes for unfinished passes, printing `Still learning from earlier messages… press Ctrl+C to skip.` (on stderr when
+the chat is piped). A pass still running when the wait ends or is skipped is stopped, given 5
+seconds to close, and logged; its messages are not scanned again.
 
 It runs as a throwaway `memory-extractor` sub-agent on the summarizer model, and it uses the
 real `view_memory`/`manage_memory`/`propose_lesson` tools rather than a bespoke write path — so it inherits
