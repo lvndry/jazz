@@ -59,7 +59,7 @@ import {
   type TerminalOutputCapabilities,
 } from "@jazz/cli/ui/terminal-capabilities";
 import { initializeTheme } from "@jazz/cli/ui/theme";
-import { finishMemoryPassesBeforeExit } from "@jazz/core/agent/context/background-memory-passes";
+import { runThenFinishMemoryPasses } from "@jazz/core/agent/context/background-memory-passes";
 import { createToolRegistrationLayer } from "@jazz/core/agent/tools/register-tools";
 import { createToolRegistryLayer } from "@jazz/core/agent/tools/tool-registry";
 import { AgentConfigServiceTag } from "@jazz/core/interfaces/agent-config";
@@ -707,20 +707,13 @@ export function runCliEffect<R, E extends JazzError | Error>(
           Effect.flatMap((update) => update.autoCheckForUpdate()),
         );
     // Compaction's memory pass runs detached from the run that compacted; it is awaited here,
-    // inside the command's fiber, so services are still up. A command that ended by interruption
-    // (Ctrl+C, a signal) skips the wait, and the wait itself is interruptible. The notice goes to
-    // stderr, where every command's chatter goes, so an unattended caller sees why it waits too.
+    // inside the command's fiber, while services are still up. The notices go to stderr, where
+    // every command's chatter goes, so an unattended caller sees why it waits too.
     const fiber = yield* Effect.forkChild(
-      Effect.exit(startupCheck.pipe(Effect.andThen(effect))).pipe(
-        Effect.flatMap((commandExit) =>
-          Exit.hasInterrupts(commandExit)
-            ? commandExit
-            : finishMemoryPassesBeforeExit((notice) =>
-                Effect.sync(() => {
-                  process.stderr.write(`${notice}\n`);
-                }),
-              ).pipe(Effect.andThen(commandExit)),
-        ),
+      runThenFinishMemoryPasses(startupCheck.pipe(Effect.andThen(effect)), (notice) =>
+        Effect.sync(() => {
+          process.stderr.write(`${notice}\n`);
+        }),
       ),
     );
     // Interrupt must run in this runtime, so the Node signal handler only requests it.

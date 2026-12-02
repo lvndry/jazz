@@ -1,16 +1,21 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { Deferred, Effect, Fiber, Layer } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect";
 import { silentLogger } from "@/core/agent/test-logger";
 import { LoggerServiceTag } from "@/core/interfaces/logger";
 import type { ChatMessage } from "@/core/types/message";
 import {
   drainBackgroundMemoryPasses,
   finishMemoryPassesBeforeExit,
+  MAX_MEMORY_PASSES_IN_FLIGHT,
   MEMORY_PASS_EXIT_NOTICE,
+  MEMORY_PASS_FAILED_NOTICE,
+  MEMORY_PASS_TIMED_OUT_NOTICE,
   mergeMemoryPassSlices,
   onMemoryPassesChange,
   runningMemoryPasses,
+  runThenFinishMemoryPasses,
   startBackgroundMemoryPass,
+  type ExitNoticeLevel,
   type MemoryPassSlice,
 } from "./background-memory-passes";
 
@@ -154,6 +159,14 @@ describe("background memory passes", () => {
     expect(runningMemoryPasses()).toEqual([]);
   });
 
+  it("frees the registry and its slot when stopped before it ever ran", async () => {
+    for (let round = 0; round <= MAX_MEMORY_PASSES_IN_FLIGHT; round++) {
+      await run(startPass(`conversation-${String(round)}`, Effect.never));
+      expect(await run(drainBackgroundMemoryPasses(0))).toBe("timed-out");
+      expect(runningMemoryPasses()).toEqual([]);
+    }
+  });
+
   it("reports a pass that died instead of calling it finished", async () => {
     const release = Effect.runSync(Deferred.make<void>());
     await run(
@@ -170,6 +183,100 @@ describe("background memory passes", () => {
 
   it("reports idle when nothing is running", async () => {
     expect(await run(drainBackgroundMemoryPasses())).toBe("idle");
+  });
+
+  it("waits for room once the process holds its limit of passes, then holds the next", async () => {
+    const release = Effect.runSync(Deferred.make<void>());
+    for (let index = 0; index < MAX_MEMORY_PASSES_IN_FLIGHT; index++) {
+      await run(startPass(`conversation-${String(index)}`, Deferred.await(release)));
+    }
+    let overLimitStarted = false;
+    const overLimit = run(startPass("conversation-over-limit", Effect.void)).then(() => {
+      overLimitStarted = true;
+    });
+    await run(Effect.yieldNow);
+
+    expect(runningMemoryPasses()).toHaveLength(MAX_MEMORY_PASSES_IN_FLIGHT);
+    expect(overLimitStarted).toBe(false);
+
+    Effect.runSync(Deferred.succeed(release, undefined));
+    await overLimit;
+    expect(overLimitStarted).toBe(true);
+    expect(await run(drainBackgroundMemoryPasses())).toBe("finished");
+  });
+
+  it("also waits for a pass that starts while the exit wait is under way", async () => {
+    const releaseFirst = Effect.runSync(Deferred.make<void>());
+    let laterFinished = false;
+    await run(startPass("conversation-a", Deferred.await(releaseFirst)));
+
+    const drained = run(drainBackgroundMemoryPasses());
+    await run(
+      startPass(
+        "conversation-b",
+        Effect.sync(() => {
+          laterFinished = true;
+        }),
+      ),
+    );
+    Effect.runSync(Deferred.succeed(releaseFirst, undefined));
+
+    expect(await drained).toBe("finished");
+    expect(laterFinished).toBe(true);
+  });
+
+  it("says when the exit wait stopped a pass or a pass failed", async () => {
+    const announced: string[] = [];
+    const announce = (notice: string, level: ExitNoticeLevel) =>
+      Effect.sync(() => {
+        announced.push(`${level}: ${notice}`);
+      });
+
+    await run(startPass("conversation-a", Effect.never));
+    expect(await run(finishMemoryPassesBeforeExit(announce, 10))).toBe("timed-out");
+    await run(startPass("conversation-b", Effect.die(new Error("boom"))));
+    expect(await run(finishMemoryPassesBeforeExit(announce))).toBe("failed");
+
+    expect(announced).toEqual([
+      `info: ${MEMORY_PASS_EXIT_NOTICE}`,
+      `warning: ${MEMORY_PASS_TIMED_OUT_NOTICE}`,
+      `info: ${MEMORY_PASS_EXIT_NOTICE}`,
+      `warning: ${MEMORY_PASS_FAILED_NOTICE}`,
+    ]);
+  });
+
+  it("hands back the command's own success or failure after the wait", async () => {
+    const quiet = () => Effect.void;
+
+    await run(startPass("conversation-a", Effect.void));
+    const succeeded = await run(Effect.exit(runThenFinishMemoryPasses(Effect.succeed(7), quiet)));
+    await run(startPass("conversation-b", Effect.void));
+    const failed = await run(
+      Effect.exit(runThenFinishMemoryPasses(Effect.fail("command failed"), quiet)),
+    );
+
+    expect(Exit.isSuccess(succeeded) && succeeded.value).toBe(7);
+    expect(Exit.isFailure(failed) && Cause.squash(failed.cause)).toBe("command failed");
+    expect(runningMemoryPasses()).toEqual([]);
+  });
+
+  it("skips the wait when the command ended by interruption", async () => {
+    const announced: string[] = [];
+    await run(startPass("conversation-a", Effect.never));
+
+    const interrupted = await run(
+      Effect.exit(
+        runThenFinishMemoryPasses(Effect.interrupt, (notice) =>
+          Effect.sync(() => {
+            announced.push(notice);
+          }),
+        ),
+      ),
+    );
+
+    expect(Exit.hasInterrupts(interrupted)).toBe(true);
+    expect(announced).toEqual([]);
+    expect(runningMemoryPasses()).toHaveLength(1);
   });
 
   it("announces the wait at exit only when a pass is running", async () => {

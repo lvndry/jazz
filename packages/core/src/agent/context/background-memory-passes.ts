@@ -8,9 +8,11 @@
  * topics at once. A conversation has at most one pass waiting for its turn: a compaction that
  * lands while one waits adds its messages to that pass instead of queuing another, so a fast turn
  * that compacts repeatedly behind a slow extractor queues one growing slice, not one transcript
- * copy per compaction. Every surface that shows background work reads {@link runningMemoryPasses},
- * and the process waits on {@link finishMemoryPassesBeforeExit} so a pass started near the end of
- * a run is not lost.
+ * copy per compaction. Across conversations at most {@link MAX_MEMORY_PASSES_IN_FLIGHT} passes are
+ * held at once; past that, compaction waits for a slot, as it waited for the whole pass before
+ * passes ran in the background, so nothing is dropped and held transcripts stay bounded. Every
+ * surface that shows background work reads {@link runningMemoryPasses}, and the process waits on
+ * {@link finishMemoryPassesBeforeExit} so a pass started near the end of a run is not lost.
  */
 
 import { Cause, Duration, Effect, Exit, Fiber, Option, Semaphore } from "effect";
@@ -43,7 +45,16 @@ interface RegisteredPass {
 
 const registeredPasses = new Map<number, RegisteredPass>();
 const listeners = new Set<MemoryPassListener>();
+/**
+ * Passes held at once, running or waiting, across every conversation in the process. Each holds
+ * the messages one compaction condensed, at most the middle of a model window, so this caps that
+ * memory at a few windows' worth while still letting a daemon or bot bridge compact a handful of
+ * conversations back to back without stalling any of them.
+ */
+export const MAX_MEMORY_PASSES_IN_FLIGHT = 4;
+
 const oneAtATime = Semaphore.makeUnsafe(1);
+const inFlightSlots = Semaphore.makeUnsafe(MAX_MEMORY_PASSES_IN_FLIGHT);
 let nextPassId = 1;
 
 /**
@@ -56,6 +67,13 @@ export const MEMORY_PASS_EXIT_WAIT_MS = 2 * 60 * 1000;
 /** What a finishing process says while it waits for unfinished passes. */
 export const MEMORY_PASS_EXIT_NOTICE =
   "Still learning from earlier messages… press Ctrl+C to skip.";
+
+/** Said after the wait when a pass was still running at its end and was stopped. */
+export const MEMORY_PASS_TIMED_OUT_NOTICE =
+  "Stopped learning from earlier messages: it took too long.";
+
+/** Said after the wait when a pass died or was stopped instead of finishing. */
+export const MEMORY_PASS_FAILED_NOTICE = "Could not finish learning from earlier messages.";
 
 export function runningMemoryPasses(): readonly RunningMemoryPass[] {
   return [...registeredPasses.values()].map((registered) => registered.pass);
@@ -105,23 +123,52 @@ function waitingPassFor(conversationId: string): RegisteredPass | undefined {
  * Run `run` on `slice` detached from the caller, so interrupting the turn that compacted does not
  * cancel it, and return at once. The pass keeps the caller's services. When this conversation
  * already has a pass waiting for its turn, the slice joins that pass instead.
+ *
+ * The pass leaves the registry and frees its slot from an exit observer, not `ensuring`: a fiber
+ * interrupted before its first step never installs the finalizers inside it, and would leak both.
  */
 export function startBackgroundMemoryPass<R>(
   conversationId: string,
   slice: MemoryPassSlice,
   run: (slice: MemoryPassSlice) => Effect.Effect<void, never, R>,
 ): Effect.Effect<void, never, R | LoggerService> {
+  // A turn interrupted after taking a slot but before forking the pass that frees it gives the
+  // slot back, so an interrupted compaction never leaves the process with one slot fewer.
+  let slotTaken = false;
+  let handedOff = false;
   return Effect.gen(function* () {
     const logger = yield* LoggerServiceTag;
-    const waiting = waitingPassFor(conversationId);
-    if (waiting !== undefined) {
+    const joinWaitingPass = (waiting: RegisteredPass) => {
       waiting.slice = mergeMemoryPassSlices(waiting.slice, slice);
-      yield* logger.debug("Memory pass joined the one waiting for this conversation", {
+      return logger.debug("Memory pass joined the one waiting for this conversation", {
         passId: waiting.pass.id,
         conversationId,
         addedMessages: slice.messages.length,
         waitingMessages: waiting.slice.messages.length,
       });
+    };
+    const waiting = waitingPassFor(conversationId);
+    if (waiting !== undefined) {
+      yield* joinWaitingPass(waiting);
+      return;
+    }
+
+    const slotWaitStartedAt = Date.now();
+    yield* inFlightSlots.take(1);
+    slotTaken = true;
+    const slotWaitMs = Date.now() - slotWaitStartedAt;
+    if (slotWaitMs > 0) {
+      yield* logger.debug("Compaction waited for room to hold another memory pass", {
+        conversationId,
+        slotWaitMs,
+        maxInFlight: MAX_MEMORY_PASSES_IN_FLIGHT,
+      });
+    }
+    const waitingAfterSlot = waitingPassFor(conversationId);
+    if (waitingAfterSlot !== undefined) {
+      slotTaken = false;
+      yield* inFlightSlots.release(1);
+      yield* joinWaitingPass(waitingAfterSlot);
       return;
     }
 
@@ -174,57 +221,70 @@ export function startBackgroundMemoryPass<R>(
                   died: Cause.hasDies(cause),
                 }),
           ),
-          Effect.ensuring(
-            Effect.sync(() => {
-              registeredPasses.delete(id);
-              notifyListeners();
-            }),
-          ),
         ),
     );
-    if (registeredPasses.get(id) === registered) {
-      registered.fiber = fiber;
-    }
-  });
+    handedOff = true;
+    registered.fiber = fiber;
+    fiber.addObserver(() => {
+      registeredPasses.delete(id);
+      notifyListeners();
+      Effect.runSync(inFlightSlots.release(1));
+    });
+  }).pipe(
+    Effect.onInterrupt(() => (slotTaken && !handedOff ? inFlightSlots.release(1) : Effect.void)),
+  );
 }
 
 /** `failed`: every pass ended, but at least one died or was stopped instead of finishing. */
 export type DrainOutcome = "idle" | "finished" | "failed" | "timed-out";
 
+function liveFibers(): Fiber.Fiber<void>[] {
+  return [...registeredPasses.values()].flatMap((registered) =>
+    registered.fiber === undefined ? [] : [registered.fiber],
+  );
+}
+
 /**
- * Wait for every pass still running, up to `timeoutMs`; passes left after that are stopped. The
- * wait itself is interruptible, so a shutdown signal ends it at once.
+ * Wait until no pass is left, up to `timeoutMs`; passes still running then are stopped. A pass
+ * started during the wait (another conversation compacting) is waited for too. The wait itself is
+ * interruptible, so a shutdown signal ends it at once.
  */
 export function drainBackgroundMemoryPasses(
   timeoutMs: number = MEMORY_PASS_EXIT_WAIT_MS,
 ): Effect.Effect<DrainOutcome, never, LoggerService> {
   return Effect.gen(function* () {
     const logger = yield* LoggerServiceTag;
-    const fibers = [...registeredPasses.values()].flatMap((registered) =>
-      registered.fiber === undefined ? [] : [registered.fiber],
-    );
-    if (fibers.length === 0) {
+    if (liveFibers().length === 0) {
       return "idle";
     }
     const waitStartedAt = Date.now();
+    const deadline = waitStartedAt + timeoutMs;
+    let awaitedPasses = 0;
+    let failed = 0;
     yield* logger.debug("Waiting for background memory passes before exiting", {
-      passes: fibers.length,
+      passes: liveFibers().length,
       timeoutMs,
     });
-    const awaited = yield* Fiber.awaitAll(fibers).pipe(
-      Effect.timeoutOption(Duration.millis(timeoutMs)),
-    );
-    if (Option.isNone(awaited)) {
-      yield* Fiber.interruptAll(fibers);
-      yield* logger.warn("Stopped background memory passes still running at exit", {
-        passes: fibers.length,
-        timeoutMs,
-      });
-      return "timed-out";
+    for (let fibers = liveFibers(); fibers.length > 0; fibers = liveFibers()) {
+      const remainingMs = deadline - Date.now();
+      const awaited =
+        remainingMs <= 0
+          ? Option.none()
+          : yield* Fiber.awaitAll(fibers).pipe(Effect.timeoutOption(Duration.millis(remainingMs)));
+      if (Option.isNone(awaited)) {
+        const stopped = liveFibers();
+        yield* Fiber.interruptAll(stopped);
+        yield* logger.warn("Stopped background memory passes still running at exit", {
+          passes: stopped.length,
+          timeoutMs,
+        });
+        return "timed-out";
+      }
+      awaitedPasses += fibers.length;
+      failed += awaited.value.filter(Exit.isFailure).length;
     }
-    const failed = awaited.value.filter(Exit.isFailure).length;
     yield* logger.debug("Background memory passes ended before exit", {
-      passes: fibers.length,
+      passes: awaitedPasses,
       failed,
       waitedMs: Date.now() - waitStartedAt,
     });
@@ -232,19 +292,46 @@ export function drainBackgroundMemoryPasses(
   });
 }
 
+export type ExitNoticeLevel = "info" | "warning";
+
 /**
  * The exit sequence every surface runs: when a pass is still running, say so through `announce`,
- * then wait for it. Returns at once, without announcing, when nothing runs.
+ * wait for it, and say so again if it was stopped or failed. Optional learning never fails the
+ * caller. Returns at once, without announcing, when nothing runs.
  */
 export function finishMemoryPassesBeforeExit(
-  announce: (notice: string) => Effect.Effect<void>,
+  announce: (notice: string, level: ExitNoticeLevel) => Effect.Effect<void>,
   timeoutMs: number = MEMORY_PASS_EXIT_WAIT_MS,
 ): Effect.Effect<DrainOutcome, never, LoggerService> {
   return Effect.gen(function* () {
     if (registeredPasses.size === 0) {
       return "idle";
     }
-    yield* announce(MEMORY_PASS_EXIT_NOTICE);
-    return yield* drainBackgroundMemoryPasses(timeoutMs);
+    yield* announce(MEMORY_PASS_EXIT_NOTICE, "info");
+    const outcome = yield* drainBackgroundMemoryPasses(timeoutMs);
+    if (outcome === "timed-out") {
+      yield* announce(MEMORY_PASS_TIMED_OUT_NOTICE, "warning");
+    } else if (outcome === "failed") {
+      yield* announce(MEMORY_PASS_FAILED_NOTICE, "warning");
+    }
+    return outcome;
   });
+}
+
+/**
+ * Run `command`, then finish unfinished passes before handing back the command's own result,
+ * success or failure. A command that ended by interruption (Ctrl+C, a signal) skips the wait.
+ */
+export function runThenFinishMemoryPasses<A, E, R>(
+  command: Effect.Effect<A, E, R>,
+  announce: (notice: string, level: ExitNoticeLevel) => Effect.Effect<void>,
+  timeoutMs: number = MEMORY_PASS_EXIT_WAIT_MS,
+): Effect.Effect<A, E, R | LoggerService> {
+  return Effect.exit(command).pipe(
+    Effect.flatMap((commandExit) =>
+      Exit.hasInterrupts(commandExit)
+        ? commandExit
+        : finishMemoryPassesBeforeExit(announce, timeoutMs).pipe(Effect.andThen(commandExit)),
+    ),
+  );
 }

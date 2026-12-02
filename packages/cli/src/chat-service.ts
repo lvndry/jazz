@@ -1940,14 +1940,9 @@ export class ChatServiceImpl implements ChatService {
       yield* stopBackgroundWork;
       yield* emitLifecycle("session-end");
       yield* saveSession(conversationHistory, { uiTranscript: uiTranscriptFromStore() });
-      const learningOutcome = yield* finishMemoryPassesBeforeExit((notice) =>
-        terminal.info(notice),
+      yield* finishMemoryPassesBeforeExit((notice, level) =>
+        level === "warning" ? terminal.warn(notice) : terminal.info(notice),
       );
-      if (learningOutcome === "timed-out") {
-        yield* terminal.warn("Stopped learning from earlier messages: it took too long.");
-      } else if (learningOutcome === "failed") {
-        yield* terminal.warn("Could not finish learning from earlier messages.");
-      }
       if (!ephemeral && sessionTurnCount > 0) {
         yield* reflectInBackground(agent.id, conversationId, configPath);
       }
