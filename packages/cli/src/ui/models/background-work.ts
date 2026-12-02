@@ -147,13 +147,20 @@ export function countBackgroundWork(items: readonly BackgroundItem[]): Backgroun
   return { watching, jobs: items.length - watching };
 }
 
-/** `watching 2`, `1 job running`, or both joined by the caller's separator; undefined when idle. */
+/**
+ * `learning`, `watching 2`, `1 job running`, or several joined by `separator`; undefined when
+ * idle. `learning` is compaction's memory pass, still reading the compacted messages for facts
+ * and lessons after the conversation moved on.
+ */
 export function formatBackgroundWork(
   items: readonly BackgroundItem[],
-  separator = " · ",
+  { learning = false, separator = " · " }: { learning?: boolean; separator?: string } = {},
 ): string | undefined {
   const work = countBackgroundWork(items);
   const parts: string[] = [];
+  if (learning) {
+    parts.push("learning");
+  }
   if (work.watching > 0) {
     parts.push(`watching ${String(work.watching)}`);
   }

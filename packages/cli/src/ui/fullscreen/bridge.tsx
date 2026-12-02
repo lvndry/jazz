@@ -3202,7 +3202,9 @@ export function FullscreenBridge(): React.ReactNode {
     inspectedWait,
   ]);
 
-  const backgroundLabel = formatBackgroundWork(session.backgroundItems);
+  const backgroundLabel = formatBackgroundWork(session.backgroundItems, {
+    learning: session.memoryPassesRunning > 0,
+  });
 
   const footer = useMemo<FooterModel>(
     () => ({

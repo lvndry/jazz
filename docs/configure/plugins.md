@@ -189,8 +189,8 @@ them. `jazz plugin dev` cannot run these two hooks yet.
 
 ## Memory-pass gate
 
-Jazz looks for durable facts and lessons to suggest before it compacts older messages and after a
-chat conversation closes. Each pass is a model call. `gate.memory-pass` runs first. It receives
+Jazz looks for durable facts and lessons to suggest in the older messages it compacts (in the
+background, while the conversation carries on) and after a chat conversation closes. Each pass is a model call. `gate.memory-pass` runs first. It receives
 which pass this is and the user and assistant text the pass would read, oldest first, without tool
 output, compaction summaries, or anything else. Before compaction, that text includes the recent
 messages that stay in the conversation, since your correction there can be what shows an older

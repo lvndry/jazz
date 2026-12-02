@@ -46,6 +46,7 @@ import { resolveDisplayConfig } from "@/core/presentation/display-config";
 import { resolveConfinementMode } from "@/core/sandbox/confine";
 import { closeUserSecretStore, openUserSecretStore } from "@/core/secrets/user-secrets";
 import { SkillServiceTag, type SkillService } from "@/core/skills/skill-service";
+import { isSpendRecordedByParent } from "@/core/spend/caps";
 import {
   guardRunStart,
   isUnattendedRun,
@@ -77,6 +78,7 @@ import type { ConversationMessages, StreamingConfig } from "../types";
 import { type Agent } from "../types";
 import { agentPromptBuilder, resolveUserInputAttachments } from "./agent-prompt";
 import { buildAdvisedReducer } from "./context/advised-tool-clearing";
+import { drainBackgroundMemoryPasses } from "./context/background-memory-passes";
 import type { CacheAlignedSummary } from "./context/cache-aligned-summary";
 import {
   Summarizer,
@@ -108,6 +110,8 @@ import {
   runSpendReport,
   telemetryErrorCategory,
   type AgentRunMetrics,
+  type RunCost,
+  type RunSpendReport,
 } from "./metrics/agent-run-metrics";
 import { lastRequestTools, promptCacheKey } from "./metrics/prompt-cache";
 import {
@@ -1225,9 +1229,20 @@ export function runRecordBoundary(options: AgentRunnerOptions): RunRecordBoundar
 }
 
 /**
+ * Where a nested run's spend goes once the parent run has priced and recorded itself: a memory
+ * pass runs in the background and can finish after its run ended.
+ */
+export interface NestedLateSpend {
+  readonly hasParentSettled: () => boolean;
+  readonly charge: (spend: RunCost) => Effect.Effect<void>;
+}
+
+/**
  * The runner compaction and memory extraction use for their own model runs: it keeps the
  * active trace, and folds each nested run's spend into the parent's metrics however the nested
- * run ends, so a summary that failed halfway is still paid for.
+ * run ends, so a summary that failed halfway is still paid for. A nested run that ends after the
+ * parent settled charges `lateSpend` instead, inside the nested run, so whoever waits for it also
+ * waits for the charge.
  */
 export function createNestedRunExecutor(
   parent: TelemetryTraceParent,
@@ -1236,9 +1251,11 @@ export function createNestedRunExecutor(
     AgentRunnerOptions,
     "autoApprovedTools" | "autoApprovedCommands" | "onAutoApproveTool" | "onAutoApproveCommand"
   > = {},
+  lateSpend?: NestedLateSpend,
 ): RecursiveRunner {
-  return (options) =>
-    AgentRunner.runRecursive({
+  return (options) => {
+    let reported: RunSpendReport | undefined;
+    return AgentRunner.runRecursive({
       ...approvals,
       ...options,
       ...(options.autoApprovedTools !== undefined
@@ -1250,8 +1267,25 @@ export function createNestedRunExecutor(
           }
         : {}),
       telemetryParent: parent,
-      onRunSpend: (spend) => recordSideSpend(parentMetrics, spend),
-    });
+      onRunSpend: (spend) => {
+        reported = spend;
+      },
+    }).pipe(
+      Effect.ensuring(
+        Effect.suspend(() => {
+          const spend = reported;
+          if (spend === undefined) {
+            return Effect.void;
+          }
+          if (lateSpend?.hasParentSettled() === true) {
+            return lateSpend.charge(spend);
+          }
+          recordSideSpend(parentMetrics, spend);
+          return Effect.void;
+        }),
+      ),
+    );
+  };
 }
 
 /**
@@ -1417,6 +1451,9 @@ export class AgentRunner {
             : {}),
         };
 
+        // Set once the run starts pricing itself; spend a background memory pass reports after
+        // that is recorded as a further ledger entry under this run's id.
+        let spendSettled = false;
         const runRecursive = createNestedRunExecutor(
           {
             topRunId:
@@ -1439,6 +1476,10 @@ export class AgentRunner {
             ...(runContext.context.onAutoApproveCommand
               ? { onAutoApproveCommand: runContext.context.onAutoApproveCommand }
               : {}),
+          },
+          {
+            hasParentSettled: () => spendSettled,
+            charge: (spend) => recordLateChildSpend(accounting, spend, runId),
           },
         );
 
@@ -1478,6 +1519,24 @@ export class AgentRunner {
           catch: () => undefined,
         }).pipe(Effect.catch(() => Effect.succeed(undefined)));
 
+        // A run whose spend the parent process records from its envelope (a chat bridge) has no
+        // ledger entry for a late charge to join, so it waits for its memory passes and prices
+        // them in before it answers. The bridge waits for the process to exit either way.
+        const pricesOwnPasses = options.internal !== true && isSpendRecordedByParent();
+        const executeThenPricePasses = pricesOwnPasses
+          ? executeRecordingTaint.pipe(
+              Effect.onExit(() => drainBackgroundMemoryPasses().pipe(Effect.asVoid)),
+              Effect.map((response) => {
+                const { costUSD, costIncomplete } = computeRunCost(runContext.runMetrics, pricing);
+                return {
+                  ...response,
+                  ...(costUSD !== undefined ? { costUSD } : {}),
+                  ...(costIncomplete ? { costIncomplete: true } : {}),
+                };
+              }),
+            )
+          : executeRecordingTaint;
+
         return yield* withRunRecording(
           {
             runId,
@@ -1509,8 +1568,13 @@ export class AgentRunner {
             toolActivity: runContext.context.toolActivity,
             boundary: runRecordBoundary(options),
           },
-          executeRecordingTaint,
+          executeThenPricePasses,
         ).pipe(
+          Effect.onExit(() =>
+            Effect.sync(() => {
+              spendSettled = true;
+            }),
+          ),
           // Every way out, including failure and interruption: a run that died still spent.
           Effect.onExit(() =>
             Effect.sync(() => options.onRunSpend?.(runSpendReport(runContext.runMetrics, pricing))),

@@ -38,6 +38,7 @@ import {
 import { listUnlockedToolNames } from "../tools/unlocked-tools";
 import type { AgentResponse } from "../types";
 import type { AdvisedDecision, ReduceToolResultsFn } from "./advised-tool-clearing";
+import { startBackgroundMemoryPass } from "./background-memory-passes";
 import {
   alignedSummaryBlocker,
   requestAlignedSummary,
@@ -738,6 +739,9 @@ export const Summarizer = {
    * rather than the run dying on a flaky summary call. Interruption still propagates. The
    * "auto-compacting" notice is shown only when there is something to summarize, so a history
    * whose excess is all recent does not repeat it every iteration.
+   *
+   * @param announce - Show the "auto-compacting" and "Compacted" notices. A background run
+   *   (compaction's own summarizer or memory pass) has no panel, so its notices go to the log.
    */
   compactIfNeeded(
     currentMessages: ConversationMessages,
@@ -748,6 +752,7 @@ export const Summarizer = {
     allowMemoryExtraction = false,
     egressTaint?: EgressTaint,
     cacheAlignment?: CacheAlignedSummary,
+    announce = true,
   ): Effect.Effect<
     AutoCompaction,
     never,
@@ -804,10 +809,12 @@ export const Summarizer = {
         modelContextWindow,
       });
 
-      yield* presentationService.presentWarning(
-        agent.name,
-        `Context window ~${Math.round((currentTokens / maxTokens) * 100)}% full (~${currentTokens.toLocaleString()} of ${maxTokens.toLocaleString()} tokens): auto-compacting conversation history...`,
-      );
+      if (announce) {
+        yield* presentationService.presentWarning(
+          agent.name,
+          `Context window ~${Math.round((currentTokens / maxTokens) * 100)}% full (~${currentTokens.toLocaleString()} of ${maxTokens.toLocaleString()} tokens): auto-compacting conversation history...`,
+        );
+      }
 
       const attempt = yield* Effect.result(
         Summarizer.compact(
@@ -843,10 +850,16 @@ export const Summarizer = {
         return { kind: "stuck" } as const;
       }
 
-      yield* presentationService.presentWarning(
-        agent.name,
-        `Compacted ${currentMessages.length} → ${outcome.messages.length} messages (saved ~${outcome.tokensBefore - outcome.tokensAfter} tokens)`,
-      );
+      const compactedNotice = `Compacted ${currentMessages.length} → ${outcome.messages.length} messages (saved ~${outcome.tokensBefore - outcome.tokensAfter} tokens)`;
+      if (announce) {
+        yield* presentationService.presentWarning(agent.name, compactedNotice);
+      } else {
+        yield* logger.debug("Compaction notices kept off screen for a background run", {
+          agentId: agent.id,
+          conversationId,
+          notice: compactedNotice,
+        });
+      }
 
       return { kind: "compacted", messages: outcome.messages } as const;
     });
@@ -1020,21 +1033,25 @@ export const Summarizer = {
         recentKept: sanitizedRecentMessages.length,
       });
 
-      // Before these messages are condensed into a summary, give durable,
-      // user-stated facts in them a chance to be suggested for long-term memory —
-      // the summary keeps this run resumable, memory carries facts across runs.
-      // Gated by the caller: only runs the parent permits to persist reach here.
+      // Durable, user-stated facts and lessons in the messages about to be condensed are
+      // suggested for long-term memory by a pass that runs alongside the summary: the summary
+      // never reads what it queues, so the conversation resumes without waiting on it. Gated by
+      // the caller: only runs the parent permits to persist reach here.
       if (allowMemoryExtraction) {
-        yield* extractMemories(
-          messagesToSummarize,
-          agent,
+        yield* startBackgroundMemoryPass(
           conversationId,
-          runRecursive,
-          "compaction",
           {
+            messages: messagesToSummarize,
             ...(priorSummary !== undefined ? { earlierSummary: priorSummary.content } : {}),
             laterMessages: sanitizedRecentMessages,
           },
+          (slice) =>
+            extractMemories(slice.messages, agent, conversationId, runRecursive, "compaction", {
+              ...(slice.earlierSummary !== undefined
+                ? { earlierSummary: slice.earlierSummary }
+                : {}),
+              laterMessages: slice.laterMessages,
+            }),
         );
       }
 

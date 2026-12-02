@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { InteractiveTerminalRequiredError } from "@jazz/core/types/errors";
 import { describe, expect, test } from "bun:test";
+import { Effect } from "effect";
 import {
   exitCodeForFailure,
   FORCED_EXIT_LOG_FLUSH_MS,
@@ -8,8 +9,31 @@ import {
   getPresentationConfig,
   HANGUP_SHUTDOWN_DEADLINE_MS,
   installShutdownTriggers,
+  memoryPassExitNoticeWriter,
   ShutdownSignalTracker,
 } from "./app-layer";
+
+describe("memoryPassExitNoticeWriter", () => {
+  test("writes the exit notice to stderr", () => {
+    const written: string[] = [];
+
+    Effect.runSync(memoryPassExitNoticeWriter({}, (line) => written.push(line))("waiting"));
+
+    expect(written).toEqual(["waiting\n"]);
+  });
+
+  test("stays silent under --output quiet", () => {
+    const written: string[] = [];
+
+    Effect.runSync(
+      memoryPassExitNoticeWriter({ JAZZ_OUTPUT_MODE: "quiet" }, (line) => written.push(line))(
+        "waiting",
+      ),
+    );
+
+    expect(written).toEqual([]);
+  });
+});
 
 describe("getPresentationConfig", () => {
   const terminalEnvironment = { TERM: "xterm-256color" };

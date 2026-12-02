@@ -103,7 +103,7 @@ const PromptIsland = React.memo(PromptIslandComponent);
 // ============================================================================
 
 function StatusFooterIslandComponent(): React.ReactElement | null {
-  const { runStats, isYolo, backgroundItems } = useSessionSlice();
+  const { runStats, isYolo, backgroundItems, memoryPassesRunning } = useSessionSlice();
   const { prompt } = usePromptSlice();
   const hint = prompt?.type === "hidden" && prompt.options?.["keys"] ? prompt.message : null;
 
@@ -114,7 +114,9 @@ function StatusFooterIslandComponent(): React.ReactElement | null {
       workingDirectory={null}
       runStats={runStats}
       modeIsYolo={isYolo}
-      background={formatBackgroundWork(backgroundItems) ?? null}
+      background={
+        formatBackgroundWork(backgroundItems, { learning: memoryPassesRunning > 0 }) ?? null
+      }
     />
   );
 }

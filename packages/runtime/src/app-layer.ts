@@ -59,6 +59,7 @@ import {
   type TerminalOutputCapabilities,
 } from "@jazz/cli/ui/terminal-capabilities";
 import { initializeTheme } from "@jazz/cli/ui/theme";
+import { runThenFinishMemoryPasses } from "@jazz/core/agent/context/background-memory-passes";
 import { createToolRegistrationLayer } from "@jazz/core/agent/tools/register-tools";
 import { createToolRegistryLayer } from "@jazz/core/agent/tools/tool-registry";
 import { AgentConfigServiceTag } from "@jazz/core/interfaces/agent-config";
@@ -113,6 +114,26 @@ interface EnvShape extends FullscreenEnvironment {
   readonly JAZZ_OUTPUT_MODE?: string;
   readonly JAZZ_NO_TUI?: string;
   readonly JAZZ_FULLSCREEN?: string;
+}
+
+/**
+ * How a command says it is waiting on background learning at exit: on stderr, where every
+ * command's chatter goes, so an unattended caller sees why it waits too; nowhere under
+ * `--output quiet`, which promises no output beyond the result.
+ */
+export function memoryPassExitNoticeWriter(
+  env: EnvShape = process.env as EnvShape,
+  writeStderr: (line: string) => void = (line) => {
+    process.stderr.write(line);
+  },
+): (notice: string) => Effect.Effect<void> {
+  const quiet = env.JAZZ_OUTPUT_MODE === "quiet";
+  return (notice) =>
+    quiet
+      ? Effect.void
+      : Effect.sync(() => {
+          writeStderr(`${notice}\n`);
+        });
 }
 
 export function getPresentationConfig(
@@ -705,7 +726,14 @@ export function runCliEffect<R, E extends JazzError | Error>(
       : Effect.promise(() => import("@jazz/cli/auto-update")).pipe(
           Effect.flatMap((update) => update.autoCheckForUpdate()),
         );
-    const fiber = yield* Effect.forkChild(startupCheck.pipe(Effect.andThen(effect)));
+    // Compaction's memory pass runs detached from the run that compacted; it is awaited here,
+    // inside the command's fiber, while services are still up.
+    const fiber = yield* Effect.forkChild(
+      runThenFinishMemoryPasses(
+        startupCheck.pipe(Effect.andThen(effect)),
+        memoryPassExitNoticeWriter(),
+      ),
+    );
     // Interrupt must run in this runtime, so the Node signal handler only requests it.
     type ShutdownRequest = { _tag: "request" };
 

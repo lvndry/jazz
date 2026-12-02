@@ -337,8 +337,8 @@ minutes into a research run, the early messages contain the task definition and 
 strategy; the recent ones contain a tool result about page 14 of a PDF. Truncating keeps
 the trivia and throws away the point. Summarizing keeps the point.
 
-**The cost, honestly stated:** compaction is an extra LLM call (two, when the memory pass
-below also runs), it adds latency mid-run, and a summary is lossy: a detail the agent needed
+**The cost, honestly stated:** compaction is an extra LLM call that adds latency mid-run (the
+memory pass below makes more calls, but off the run's path), and a summary is lossy: a detail the agent needed
 might not survive. Mitigations:
 
 - **`llm.summarizerModel` is configurable per agent.** Point compaction at a cheap fast model while the main agent runs an expensive one. Falls back to the agent's own model, with a warning if the configured value is unparseable.
@@ -347,14 +347,31 @@ might not survive. Mitigations:
 - **It's skipped when pointless.** If there's nothing in the middle worth summarizing, the messages come back untouched, with no "auto-compacting" notice, and the loop trims instead.
 - **A bad summary never replaces history.** An empty summary, or one the summarizer model cut off at its output limit, is refused and the original messages stay.
 
-### Durable facts are suggested for memory before the summary
+### Durable facts are suggested for memory alongside the summary
 
 The summary keeps a run resumable _within_ its conversation. It does nothing for the _next_
 conversation: a preference the user stated forty messages ago survives compaction only as
-summary gist, and vanishes entirely when the conversation ends. So at the compact rung, just
-before the middle is condensed, Jazz scans exactly those about-to-be-compressed messages for
-anything worth remembering long term and queues it for the person to review
+summary gist, and vanishes entirely when the conversation ends. So at the compact rung, Jazz
+scans exactly the messages being condensed for anything worth remembering long term and queues
+it for the person to review
 ([`memory-extractor.ts`](../../packages/core/src/agent/context/memory-extractor.ts)).
+
+**The pass runs in the background.** The summary never reads what the pass queues, so
+`Summarizer.compact` starts it detached and asks for the summary at once; the run resumes as soon
+as the summary is back
+([`background-memory-passes.ts`](../../packages/core/src/agent/context/background-memory-passes.ts)).
+Interrupting the turn does not cancel it. Passes run one at a time per process, so back-to-back
+compactions never have two extractors queuing over the same memory topics. A compaction that lands
+while its conversation's pass still waits adds its messages to that pass, up to 4 compactions per
+pass. A process holds at most 4 passes at once, and at most 16M characters of retained messages, summaries and tails across them;
+past either, a compaction skips its pass and logs a warning rather than block.
+While one runs, both chat footers show `learning`. Before the process exits it waits up to 2
+minutes for unfinished passes, printing `Still learning from earlier messages… press Ctrl+C to skip.` (on stderr when
+the chat is piped, and not at all under `--output quiet`). A pass still running when the wait ends or is skipped is stopped, given 5
+seconds to close, and logged; its messages are not scanned again. A pass that finishes after its
+run was priced adds its cost to the spend ledger as a further entry under that run's id, as a
+background sub-agent does. A run whose spend a chat bridge records from the envelope waits for its
+passes before it answers, so the envelope's cost includes them.
 
 It runs as a throwaway `memory-extractor` sub-agent on the summarizer model, and it uses the
 real `view_memory`/`manage_memory`/`propose_lesson` tools rather than a bespoke write path — so it inherits

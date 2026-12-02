@@ -747,6 +747,47 @@ describe("Summarizer", () => {
       expect(Number(percent)).toBe(Math.round((currentTokens / maxTokens) * 100));
     });
 
+    it("compacts without notices when told not to announce", async () => {
+      const warnings: string[] = [];
+      const presentation: PresentationService = {
+        ...mockPresentationService,
+        presentWarning: (_agentName, message) =>
+          Effect.sync(() => {
+            warnings.push(message);
+          }),
+      };
+      const filler = "x ".repeat(200);
+      const messages: ConversationMessages = [
+        { role: "system", content: "You are an assistant" },
+        { role: "user", content: `Review this PR. ${filler}` },
+        ...Array.from({ length: 20 }, (_, index) => ({
+          role: "assistant" as const,
+          content: `Findings for file ${index}. ${filler}`,
+        })),
+      ];
+
+      const result = await Effect.runPromise(
+        Summarizer.compactIfNeeded(
+          messages,
+          createMockAgent(),
+          "conv-1",
+          createMockRecursiveRunner("Summary."),
+          500,
+          false,
+          undefined,
+          undefined,
+          false,
+        ).pipe(Effect.provide(createTestLayer({ presentation }))) as Effect.Effect<
+          AutoCompaction,
+          never,
+          never
+        >,
+      );
+
+      expect(result.kind).toBe("compacted");
+      expect(warnings).toEqual([]);
+    });
+
     it("keeps a user-role message after compacting a single-shot tool-call run", async () => {
       const mockRunner = createMockRecursiveRunner("Summary of prior tool calls.");
       const agent = createMockAgent();

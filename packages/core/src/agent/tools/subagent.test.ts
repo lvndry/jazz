@@ -19,6 +19,7 @@ import type { ChatMessage } from "@/core/types/message";
 import type { ToolExecutionResult, UntrustedProvenance } from "@/core/types/tools";
 import { frameUntrusted } from "@/core/utils/untrusted-content";
 import { AgentRunner } from "../agent-runner";
+import { drainBackgroundMemoryPasses } from "../context/background-memory-passes";
 import { createEgressTaint } from "../execution/egress-taint";
 import type { RunCost, RunSpendReport } from "../metrics/agent-run-metrics";
 import { createSubagentSupervisor } from "../subagents/supervisor";
@@ -277,6 +278,7 @@ describe("summarize_context", () => {
           >
         ).pipe(Effect.provide(testLayer)),
       );
+      await Effect.runPromise(drainBackgroundMemoryPasses().pipe(Effect.provide(testLayer)));
 
       return agentsRun;
     } finally {

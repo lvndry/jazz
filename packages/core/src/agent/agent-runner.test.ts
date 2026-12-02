@@ -800,6 +800,53 @@ describe("AgentRunner", () => {
       }
     });
 
+    it("charges a nested run that ends after the parent settled as late spend, before returning", async () => {
+      const parentMetrics = createAgentRunMetrics({
+        agent: mockAgent,
+        conversationId: "parent-conversation",
+      });
+      let parentSettled = false;
+      const order: string[] = [];
+      const spy = spyOn(AgentRunner, "runRecursive").mockImplementation((options) =>
+        Effect.sync(() => {
+          parentSettled = true;
+          options.onRunSpend?.({ costUSD: 0.03, costIncomplete: false, totalTokens: 500 });
+          return { content: "lessons", conversationId: "child" };
+        }),
+      );
+      try {
+        const runChild = createNestedRunExecutor(
+          { topRunId: "top", parentRunId: "parent", sessionId: "session" },
+          parentMetrics,
+          {},
+          {
+            hasParentSettled: () => parentSettled,
+            charge: (spend) =>
+              Effect.sleep("5 millis").pipe(
+                Effect.andThen(
+                  Effect.sync(() => {
+                    order.push(`late ${String(spend.costUSD)}`);
+                  }),
+                ),
+              ),
+          },
+        );
+        await runWithTestLayers(
+          runChild({ agent: mockAgent, userInput: "extract", conversationId: "child" }).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                order.push("returned");
+              }),
+            ),
+          ),
+        );
+        expect(order).toEqual(["late 0.03", "returned"]);
+        expect(parentMetrics.sideCostUSD).toBe(0);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     it("should force non-streaming for internal runs", async () => {
       const options = {
         ...defaultOptions,

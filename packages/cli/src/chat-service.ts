@@ -36,6 +36,11 @@ import {
   scheduleToolResultSweep,
 } from "@jazz/adapters/tool-result-retention";
 import { AgentRunner, type AgentRunnerOptions } from "@jazz/core/agent/agent-runner";
+import {
+  finishMemoryPassesBeforeExit,
+  onMemoryPassesChange,
+  runningMemoryPasses,
+} from "@jazz/core/agent/context/background-memory-passes";
 import { formatExchangeForNamer } from "@jazz/core/agent/conversation-title";
 import { processDetachedCalls } from "@jazz/core/agent/detach/auto-detach";
 import { carryEgressTaint } from "@jazz/core/agent/execution/egress-taint";
@@ -65,6 +70,7 @@ import { PluginRuntimeServiceTag } from "@jazz/core/interfaces/plugin-runtime";
 import { type PresentationService } from "@jazz/core/interfaces/presentation";
 import { TerminalServiceTag, type TerminalService } from "@jazz/core/interfaces/terminal";
 import { type ToolRegistry, type ToolRequirements } from "@jazz/core/interfaces/tool-registry";
+import { resolveDisplayConfig } from "@jazz/core/presentation/display-config";
 import type { SkillService } from "@jazz/core/skills/skill-service";
 import {
   type CapCheck,
@@ -152,6 +158,7 @@ import {
   pushWhileOpen,
   stoppedDetachedMessage,
 } from "./chat/detached-results";
+import { announceMemoryPassNotice } from "./chat/memory-pass-notices";
 import { inlineMentionedTextFiles } from "./chat/mentioned-files";
 import {
   nameConversationInDetachedProcess,
@@ -287,6 +294,7 @@ export class ChatServiceImpl implements ChatService {
      * interrupts and signals too, so a pending title is never lost.
      */
     let handOffPendingTitleNamings: Effect.Effect<void> = Effect.void;
+    let stopShowingMemoryPasses: () => void = () => {};
     return Effect.gen(function* () {
       const terminal = yield* TerminalServiceTag;
       const logger = yield* LoggerServiceTag;
@@ -359,6 +367,10 @@ export class ChatServiceImpl implements ChatService {
       });
 
       let chatActive = true;
+      store.setMemoryPassesRunning(runningMemoryPasses().length);
+      stopShowingMemoryPasses = onMemoryPassesChange((passes) =>
+        store.setMemoryPassesRunning(passes.length),
+      );
       const jobQueueOption = yield* Effect.serviceOption(JobQueueServiceTag);
       if (Option.isSome(jobQueueOption) && !ephemeral) {
         const jobQueue = jobQueueOption.value;
@@ -1930,6 +1942,11 @@ export class ChatServiceImpl implements ChatService {
       yield* stopBackgroundWork;
       yield* emitLifecycle("session-end");
       yield* saveSession(conversationHistory, { uiTranscript: uiTranscriptFromStore() });
+      yield* finishMemoryPassesBeforeExit(
+        announceMemoryPassNotice(terminal, {
+          quiet: resolveDisplayConfig(appConfig).mode === "quiet",
+        }),
+      );
       if (!ephemeral && sessionTurnCount > 0) {
         yield* reflectInBackground(agent.id, conversationId, configPath);
       }
@@ -1939,6 +1956,7 @@ export class ChatServiceImpl implements ChatService {
       return { reason: endReason, messagesReceived } satisfies ChatSessionEnd;
     }).pipe(
       Effect.ensuring(Effect.suspend(() => handOffPendingTitleNamings)),
+      Effect.ensuring(Effect.sync(() => stopShowingMemoryPasses())),
       Effect.ensuring(
         Effect.suspend(() => releaseConversation).pipe(
           Effect.andThen(

@@ -31,7 +31,7 @@ import {
 } from "../metrics/agent-run-metrics";
 import type { AgentResponse, AgentRunContext, AgentRunnerOptions } from "../types";
 import { executeAgentLoop, type CompletionStrategy } from "./agent-loop";
-import { makeDefaultObserver } from "./agent-loop-observer";
+import { makeBackgroundRunObserver, makeDefaultObserver } from "./agent-loop-observer";
 import { isBackgroundRun } from "./background-run";
 import { buildCompletionOptions } from "./completion-request";
 import { validateCompletion } from "./completion-validation";
@@ -117,7 +117,7 @@ export function executeWithoutStreaming(
             level: "info" | "success" | "warning" | "error" | "progress",
           ) =>
             backgroundRun
-              ? logger.debug("Background run status", { agentName: agent.name, level, message })
+              ? logger.debug("Background run status", { agentName: agent.name, level })
               : presentationService.presentStatus(message, level, agent.name);
           // A sub-agent's slow step belongs in its own panel; in the main transcript it
           // repeats once per step while the parent is already waiting on it.
@@ -283,7 +283,9 @@ export function executeWithoutStreaming(
       });
     }
 
-    const observer = makeDefaultObserver(presentationService);
+    const observer = backgroundRun
+      ? makeBackgroundRunObserver(logger, agent.id, actualConversationId)
+      : makeDefaultObserver(presentationService);
     return yield* executeAgentLoop(
       options,
       runContext,
