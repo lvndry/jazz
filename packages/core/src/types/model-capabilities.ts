@@ -58,6 +58,11 @@ export function describeReasoningSelection(selection: ReasoningSelection | undef
  * - `reasoning-effort` sends top-level `reasoning_effort`, `"none"` to disable.
  * - `template-enable-thinking` sends `chat_template_kwargs.enable_thinking`.
  * - `template-thinking-budget` sends `chat_template_kwargs.thinking_budget`.
+ *
+ * Engine budgets are fields the inference server itself enforces, by forcing the
+ * end-of-thinking marker once the model has spent the budget:
+ * - `vllm.chat.thinking-token-budget` sends top-level `thinking_token_budget`.
+ * - `llamacpp.chat.reasoning-budget-tokens` sends top-level `reasoning_budget_tokens`.
  */
 export type ReasoningTransport =
   | "openai.responses.reasoning-effort"
@@ -66,7 +71,25 @@ export type ReasoningTransport =
   | "ollama.chat.think"
   | "openai-compatible.chat.reasoning-effort"
   | "openai-compatible.chat.template-enable-thinking"
-  | "openai-compatible.chat.template-thinking-budget";
+  | BudgetReasoningTransport;
+
+/** Transports that carry a thinking budget in tokens. */
+export type BudgetReasoningTransport =
+  | "openai-compatible.chat.template-thinking-budget"
+  | "vllm.chat.thinking-token-budget"
+  | "llamacpp.chat.reasoning-budget-tokens";
+
+/**
+ * The levels a `budget` control offers. Each maps to a token cap except `xhigh`,
+ * which sends no cap and lets the model think as long as it chooses; `max` would
+ * mean the same, so it is left out and clamps to `xhigh`.
+ */
+export const BUDGET_REASONING_EFFORTS = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+] as const satisfies readonly CapabilityReasoningEffort[];
 
 /**
  * The controls an exact provider-facing model ID accepts.
@@ -104,9 +127,16 @@ export type ReasoningControlSurface =
     }
   | {
       readonly kind: "budget";
-      readonly transport: "openai-compatible.chat.template-thinking-budget";
+      readonly transport: BudgetReasoningTransport;
       readonly minimumBudgetTokens: number;
       readonly maximumBudgetTokens?: number;
+      /**
+       * The `reasoning_effort` values the model's chat template accepts. When set, each
+       * level also sends the nearest accepted value at or above it, so the model is
+       * told how hard to think and the budget only caps it. Unset sends no effort,
+       * because a template fails the request on a value it does not list.
+       */
+      readonly templateReasoningEfforts?: readonly CapabilityReasoningEffort[];
       readonly canDisableReasoning: boolean;
     };
 
@@ -136,11 +166,7 @@ export function clampReasoningSelection(
   if (!selection || !control || control.kind === "unknown" || control.kind === "unsupported") {
     return selection;
   }
-  const listed = "efforts" in control ? control.efforts : undefined;
-  const supported: readonly CapabilityReasoningEffort[] =
-    listed !== undefined && listed.length > 0
-      ? CAPABILITY_REASONING_EFFORTS.filter((effort) => listed.includes(effort))
-      : CAPABILITY_REASONING_EFFORTS;
+  const supported = acceptedReasoningEfforts(control);
   const weakest = supported[0] ?? "minimal";
   if (selection === "disable") {
     return control.canDisableReasoning ? "disable" : weakest;
@@ -153,4 +179,20 @@ export function clampReasoningSelection(
     (effort) => CAPABILITY_REASONING_EFFORTS.indexOf(effort) < requestedRank,
   );
   return weaker.at(-1) ?? weakest;
+}
+
+/**
+ * The effort levels a control accepts, weakest first: a `budget` control's fixed
+ * ladder, a control's listed efforts, or every level when it lists none.
+ */
+export function acceptedReasoningEfforts(
+  control: Exclude<ReasoningControlSurface, { readonly kind: "unsupported" }>,
+): readonly CapabilityReasoningEffort[] {
+  if (control.kind === "budget") {
+    return BUDGET_REASONING_EFFORTS;
+  }
+  const listed = "efforts" in control ? control.efforts : undefined;
+  return listed !== undefined && listed.length > 0
+    ? CAPABILITY_REASONING_EFFORTS.filter((effort) => listed.includes(effort))
+    : CAPABILITY_REASONING_EFFORTS;
 }

@@ -155,6 +155,39 @@ describe("resolveModelCapabilities", () => {
     expect(openai.source.reasoning).not.toBe("operator");
   });
 
+  test("keeps engine budget transports on the engine that defines the field", () => {
+    const vllmBudget: ReasoningControlSurface = {
+      kind: "budget",
+      minimumBudgetTokens: 1,
+      canDisableReasoning: true,
+      transport: "vllm.chat.thinking-token-budget",
+    };
+
+    const onVllm = resolveModelCapabilities({
+      provider: "vllm",
+      modelId: "qwen3.8-27b",
+      operator: { reasoning: vllmBudget },
+    });
+    expect(onVllm.source.reasoning).toBe("operator");
+
+    const onSglang = resolveModelCapabilities({
+      provider: "sglang",
+      modelId: "qwen3.8-27b",
+      operator: { reasoning: vllmBudget },
+    });
+    expect(onSglang.source.reasoning).not.toBe("operator");
+  });
+
+  test("defaults vLLM and llama.cpp to their engine's thinking budget", () => {
+    expect(resolveModelCapabilities({ provider: "vllm", modelId: "any" }).reasoning).toMatchObject({
+      kind: "budget",
+      transport: "vllm.chat.thinking-token-budget",
+    });
+    expect(
+      resolveModelCapabilities({ provider: "llamacpp", modelId: "any" }).reasoning,
+    ).toMatchObject({ kind: "budget", transport: "llamacpp.chat.reasoning-budget-tokens" });
+  });
+
   test("ships no built-in NVIDIA NIM reasoning control", () => {
     const result = resolveModelCapabilities({
       provider: "nvidia",

@@ -235,9 +235,14 @@ const adaptiveReasoningSchema = z.strictObject({
 const budgetReasoningSchema = z
   .strictObject({
     kind: z.literal("budget"),
-    transport: z.literal("openai-compatible.chat.template-thinking-budget"),
+    transport: z.enum([
+      "openai-compatible.chat.template-thinking-budget",
+      "vllm.chat.thinking-token-budget",
+      "llamacpp.chat.reasoning-budget-tokens",
+    ]),
     minimumBudgetTokens: positiveWholeNumber,
     maximumBudgetTokens: positiveWholeNumber.exactOptional(),
+    templateReasoningEfforts: capabilityReasoningEfforts.exactOptional(),
     canDisableReasoning: flag,
   })
   .superRefine((value, refinement) => {

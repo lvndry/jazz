@@ -234,7 +234,7 @@ llama-server -m /models/model.gguf --jinja --port 8080
 jazz agent create
 ```
 
-Use `--jinja` when the model should call tools. Jazz reads `/props` for context and chat-template metadata when the server provides it. For reasoning models, Jazz maps the agent's reasoning effort string to llama.cpp's supported thinking controls; behavior depends on a recent server and a compatible template.
+Use `--jinja` when the model should call tools. Jazz reads `/props` for context and chat-template metadata when the server provides it. The agent's reasoning level becomes a thinking budget that `llama-server` enforces through `reasoning_budget_tokens`; see [Reasoning on vLLM and llama.cpp](#reasoning-on-vllm-and-llamacpp). The budget needs a build from b9982 or later and a template with thinking tags. A `--reasoning-budget` set on the command line applies when a request sends no budget, at `xhigh`.
 
 ## vLLM
 
@@ -246,6 +246,46 @@ jazz agent create
 ```
 
 Jazz uses vLLM's OpenAI-compatible chat API. Tool calls require a compatible model and server configuration, commonly `--enable-auto-tool-choice` with the matching `--tool-call-parser`; `/v1/models` alone cannot prove those flags are enabled. Follow [vLLM's tool-calling guide](https://docs.vllm.ai/en/latest/features/tool_calling/) for the model-specific setup. For a server reachable beyond the host, protect the deployment at the network boundary: [vLLM documents](https://docs.vllm.ai/en/latest/serving/online_serving/openai_compatible_server/) that `--api-key` does not authenticate every endpoint.
+
+The agent's reasoning level becomes a thinking budget that vLLM enforces through `thinking_token_budget`. Serve the model with its `--reasoning-parser`, which the budget needs to find where thinking ends; see [vLLM's reasoning guide](https://docs.vllm.ai/en/latest/features/reasoning_outputs/).
+
+### Reasoning on vLLM and llama.cpp
+
+Jazz does not send a `reasoning_effort` to these servers by default, because each chat template accepts its own effort names and fails the request on any other: Qwen3.8 accepts `low`, `medium` and `xhigh` and rejects `high`. It sends a token budget the server enforces, which works for any model the server can parse thinking from:
+
+| Level     | Thinking budget                               |
+| --------- | --------------------------------------------- |
+| `low`     | 1,024 tokens                                  |
+| `medium`  | 4,096 tokens                                  |
+| `high`    | 16,384 tokens                                 |
+| `xhigh`   | no budget; the model thinks as it chooses     |
+| `disable` | `chat_template_kwargs.enable_thinking: false` |
+
+Every enabled level also sends `enable_thinking: true`, so a template that defaults thinking off still thinks. `max` runs as `xhigh`, and `minimal` as `low`. When the server runs out of budget it closes the thinking block itself, which can cut a thought short; `xhigh` never does.
+
+To also tell the model how hard to think, list the effort names its template accepts in `templateReasoningEfforts`. Each level then sends the nearest listed name at or above it, and the budget still caps it. For Qwen3.8 on vLLM:
+
+```json
+{
+  "llm": {
+    "capabilityOverrides": {
+      "vllm": {
+        "qwen3.8-27b": {
+          "reasoning": {
+            "kind": "budget",
+            "transport": "vllm.chat.thinking-token-budget",
+            "minimumBudgetTokens": 1,
+            "templateReasoningEfforts": ["low", "medium", "xhigh"],
+            "canDisableReasoning": true
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+`high` then sends `reasoning_effort: "xhigh"` with a 16,384-token budget. vLLM takes the effort as top-level `reasoning_effort`; llama.cpp (`llamacpp.chat.reasoning-budget-tokens`) takes it in `chat_template_kwargs.reasoning_effort`. Find the accepted names in the model's `chat_template.jinja`.
 
 ## SGLang
 
@@ -267,11 +307,11 @@ Models.dev supplies broad metadata such as context length, tool support, and whe
   "llm": {
     "capabilityOverrides": {
       "llamacpp": {
-        "Qwen3-32B-Instruct": {
+        "Seed-OSS-36B-Instruct": {
           "reasoning": {
             "kind": "budget",
             "transport": "openai-compatible.chat.template-thinking-budget",
-            "minimumBudgetTokens": 256,
+            "minimumBudgetTokens": 512,
             "maximumBudgetTokens": 32768,
             "canDisableReasoning": true
           },
@@ -283,15 +323,19 @@ Models.dev supplies broad metadata such as context length, tool support, and whe
 }
 ```
 
-Keys are exact server-facing model IDs. To set one field from the command line, quote a model ID that contains dots: `jazz config set 'llm.capabilityOverrides.nvidia."deepseek-ai/deepseek-v4.1-flash".supportsTools' true`. An override also corrects the model lists `jazz agent create` and `jazz agent edit` show, so their tool and reasoning steps match what requests do. Resolution is operator override, live local-server metadata, Jazz's exact-model profile, provider default, then Models.dev. When none of them says whether a cloud model takes tools (a model released after the catalog, a custom id, or the catalog unreachable), Jazz assumes it does. A local server's model gets tools only once the server reports them. Whenever a run sends no tools to an agent that has some, every surface warns: stderr for `jazz run`, the chat transcript, `toolsDisabled: true` in the JSON envelope, and a notice under the bot's answer. A llama.cpp budget control is never assumed from a model family: declare it only when the active template accepts it.
+Keys are exact server-facing model IDs. To set one field from the command line, quote a model ID that contains dots: `jazz config set 'llm.capabilityOverrides.nvidia."deepseek-ai/deepseek-v4.1-flash".supportsTools' true`. An override also corrects the model lists `jazz agent create` and `jazz agent edit` show, so their tool and reasoning steps match what requests do. Resolution is operator override, live local-server metadata, Jazz's exact-model profile, provider default, then Models.dev. When none of them says whether a cloud model takes tools (a model released after the catalog, a custom id, or the catalog unreachable), Jazz assumes it does. A local server's model gets tools only once the server reports them. Whenever a run sends no tools to an agent that has some, every surface warns: stderr for `jazz run`, the chat transcript, `toolsDisabled: true` in the JSON envelope, and a notice under the bot's answer. A template budget (`openai-compatible.chat.template-thinking-budget`) is never assumed from a model family: declare it only when the active template reads `thinking_budget`.
 
-Transports name the request field Jazz sends, not a vendor. OpenAI-compatible providers (`llamacpp`, `vllm`, `sglang`, `nvidia`, `orcarouter`, `refuseless`) accept all three `openai-compatible.chat.*` transports:
+Transports name the request field Jazz sends. OpenAI-compatible providers (`llamacpp`, `vllm`, `sglang`, `nvidia`, `orcarouter`, `refuseless`) accept all three `openai-compatible.chat.*` transports; the two engine budgets belong to the server that defines the field:
 
-| Transport                                         | Kind     | Request field                                                 |
-| ------------------------------------------------- | -------- | ------------------------------------------------------------- |
-| `openai-compatible.chat.reasoning-effort`         | `effort` | top-level `reasoning_effort`, `"none"` to disable             |
-| `openai-compatible.chat.template-enable-thinking` | `toggle` | `chat_template_kwargs.enable_thinking`                        |
-| `openai-compatible.chat.template-thinking-budget` | `budget` | `chat_template_kwargs.thinking_budget`, omitted when disabled |
+| Transport                                         | Kind     | Request field                                                                              |
+| ------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------ |
+| `openai-compatible.chat.reasoning-effort`         | `effort` | top-level `reasoning_effort`, `"none"` to disable                                          |
+| `openai-compatible.chat.template-enable-thinking` | `toggle` | `chat_template_kwargs.enable_thinking`                                                     |
+| `openai-compatible.chat.template-thinking-budget` | `budget` | `chat_template_kwargs.thinking_budget`; `enable_thinking: false` to disable                |
+| `vllm.chat.thinking-token-budget`                 | `budget` | top-level `thinking_token_budget` (`vllm` only); `enable_thinking: false` to disable       |
+| `llamacpp.chat.reasoning-budget-tokens`           | `budget` | top-level `reasoning_budget_tokens` (`llamacpp` only); `enable_thinking: false` to disable |
+
+A `budget` profile offers `low`, `medium`, `high` and `xhigh`, mapped to budgets as in [Reasoning on vLLM and llama.cpp](#reasoning-on-vllm-and-llamacpp).
 
 When a profile lists `efforts`, a requested level the model does not list is lowered to the nearest listed level below it, or raised to the lowest listed level when none is below it; Jazz never raises it further. `disable` on a profile with `"canDisableReasoning": false` becomes the lowest level, or keeps reasoning on for a toggle. The `/reasoning` picker and `jazz agent create`/`edit` offer only the levels the model's profile accepts; with no profile they offer every level. A typed `/reasoning <level>` or `jazz run --reasoning <level>` the model does not accept prints the level it runs at, and `jazz agent edit` shows it next to the saved level.
 

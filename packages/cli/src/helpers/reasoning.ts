@@ -9,7 +9,7 @@
 
 import { type PromptStep, type TerminalService } from "@jazz/core/interfaces/terminal";
 import {
-  CAPABILITY_REASONING_EFFORTS,
+  acceptedReasoningEfforts,
   clampReasoningSelection,
   type ReasoningControlSurface,
   type ReasoningSelection,
@@ -73,12 +73,7 @@ export function reasoningChoicesFor(
     const on = current && current !== "disable" ? current : TOGGLE_ON_EFFORT;
     return [on, ...disable];
   }
-  const listed = "efforts" in control ? control.efforts : undefined;
-  const efforts =
-    listed !== undefined && listed.length > 0
-      ? CAPABILITY_REASONING_EFFORTS.filter((effort) => listed.includes(effort))
-      : CAPABILITY_REASONING_EFFORTS;
-  return [...efforts, ...disable];
+  return [...acceptedReasoningEfforts(control), ...disable];
 }
 
 /**
@@ -105,9 +100,9 @@ export function describeReasoningAdjustment(
 /** A reasoning level as a picker row: the level, and the one trade-off it makes. */
 function reasoningChoice(
   value: CliReasoningValue,
-  toggle: boolean,
+  control: ResolvedReasoningControl | undefined,
 ): { readonly name: string; readonly description: string } {
-  if (toggle) {
+  if (control?.kind === "toggle") {
     return value === "disable"
       ? { name: "off", description: "answers straight away, fastest" }
       : { name: "on", description: "thinks before answering" };
@@ -125,7 +120,9 @@ function reasoningChoice(
     case "high":
       return { name: "high", description: "deep thinking, slower and costlier" };
     case "xhigh":
-      return { name: "extra high", description: "deeper still, noticeably slower" };
+      return control?.kind === "budget"
+        ? { name: "extra high", description: "no thinking limit, slowest" }
+        : { name: "extra high", description: "deeper still, noticeably slower" };
     case "max":
       return { name: "max", description: "the provider's deepest thinking, slowest" };
     case "disable":
@@ -164,7 +161,7 @@ export async function promptForReasoningSelection(
   const selected = await Effect.runPromise(
     terminal.select<CliReasoningValue>(options.prompt ?? "How hard should it think?", {
       choices: choices.map((value) => ({
-        ...reasoningChoice(value, toggle),
+        ...reasoningChoice(value, options.control),
         value,
         ...(value === recommended && !toggle
           ? { tag: "recommended", tagTone: "accent" as const }

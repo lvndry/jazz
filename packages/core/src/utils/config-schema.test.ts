@@ -308,6 +308,17 @@ describe("parseConfigFile", () => {
               },
             },
           },
+          vllm: {
+            "qwen3.8-27b": {
+              reasoning: {
+                kind: "budget",
+                transport: "vllm.chat.thinking-token-budget",
+                minimumBudgetTokens: 1,
+                templateReasoningEfforts: ["low", "medium", "xhigh"],
+                canDisableReasoning: true,
+              },
+            },
+          },
         },
       },
     });
