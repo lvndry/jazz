@@ -148,6 +148,11 @@ describe("formatBackgroundWork", () => {
       "watching 2 · 3 jobs running",
     );
   });
+
+  test("leads with learning while a memory pass runs, alone or beside waits", () => {
+    expect(formatBackgroundWork([], { learning: true })).toBe("learning");
+    expect(formatBackgroundWork(watch, { learning: true })).toBe("learning · watching 1");
+  });
 });
 
 describe("describeBackgroundTiming", () => {

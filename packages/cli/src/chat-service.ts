@@ -36,6 +36,12 @@ import {
   scheduleToolResultSweep,
 } from "@jazz/adapters/tool-result-retention";
 import { AgentRunner, type AgentRunnerOptions } from "@jazz/core/agent/agent-runner";
+import {
+  drainBackgroundMemoryPasses,
+  MEMORY_PASS_EXIT_NOTICE,
+  onMemoryPassesChange,
+  runningMemoryPasses,
+} from "@jazz/core/agent/context/background-memory-passes";
 import { formatExchangeForNamer } from "@jazz/core/agent/conversation-title";
 import { processDetachedCalls } from "@jazz/core/agent/detach/auto-detach";
 import { carryEgressTaint } from "@jazz/core/agent/execution/egress-taint";
@@ -287,6 +293,7 @@ export class ChatServiceImpl implements ChatService {
      * interrupts and signals too, so a pending title is never lost.
      */
     let handOffPendingTitleNamings: Effect.Effect<void> = Effect.void;
+    let stopShowingMemoryPasses: () => void = () => {};
     return Effect.gen(function* () {
       const terminal = yield* TerminalServiceTag;
       const logger = yield* LoggerServiceTag;
@@ -359,6 +366,10 @@ export class ChatServiceImpl implements ChatService {
       });
 
       let chatActive = true;
+      store.setMemoryPassesRunning(runningMemoryPasses().length);
+      stopShowingMemoryPasses = onMemoryPassesChange((passes) =>
+        store.setMemoryPassesRunning(passes.length),
+      );
       const jobQueueOption = yield* Effect.serviceOption(JobQueueServiceTag);
       if (Option.isSome(jobQueueOption) && !ephemeral) {
         const jobQueue = jobQueueOption.value;
@@ -1930,6 +1941,13 @@ export class ChatServiceImpl implements ChatService {
       yield* stopBackgroundWork;
       yield* emitLifecycle("session-end");
       yield* saveSession(conversationHistory, { uiTranscript: uiTranscriptFromStore() });
+      if (runningMemoryPasses().length > 0) {
+        yield* terminal.info(MEMORY_PASS_EXIT_NOTICE);
+        const drained = yield* drainBackgroundMemoryPasses();
+        if (drained === "timed-out") {
+          yield* terminal.warn("Stopped learning from earlier messages: it took too long.");
+        }
+      }
       if (!ephemeral && sessionTurnCount > 0) {
         yield* reflectInBackground(agent.id, conversationId, configPath);
       }
@@ -1939,6 +1957,7 @@ export class ChatServiceImpl implements ChatService {
       return { reason: endReason, messagesReceived } satisfies ChatSessionEnd;
     }).pipe(
       Effect.ensuring(Effect.suspend(() => handOffPendingTitleNamings)),
+      Effect.ensuring(Effect.sync(() => stopShowingMemoryPasses())),
       Effect.ensuring(
         Effect.suspend(() => releaseConversation).pipe(
           Effect.andThen(

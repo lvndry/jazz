@@ -26,6 +26,11 @@ import {
 } from "../memory-recall-log";
 import type { AgentResponse } from "../types";
 import {
+  drainBackgroundMemoryPasses,
+  runningMemoryPasses,
+  type DrainOutcome,
+} from "./background-memory-passes";
+import {
   buildMemoryPassGateInput,
   extractMemories,
   MAX_CONVERSATION_END_CHUNKS,
@@ -262,6 +267,15 @@ describe("extractMemories", () => {
       capturedInput = options.userInput;
       return Effect.succeed({ content: "", conversationId: "conv-1" } as AgentResponse);
     };
+    // The extractor's window comes from the models.dev catalog cached under the Jazz home, so a
+    // catalogued model fits more or fewer of these turns depending on the machine. A model no
+    // catalog lists always gets the provider's fallback window.
+    const modelWithoutCatalogEntry = createMockAgent({
+      config: {
+        ...createMockAgent().config,
+        llm: { provider: "openai", model: "model-without-catalog-entry" },
+      },
+    });
     const longTurn = "word ".repeat(5_000);
     const later: ChatMessage[] = Array.from({ length: 30 }, (_, index) => ({
       role: "assistant",
@@ -277,7 +291,7 @@ describe("extractMemories", () => {
             memorySource: { id: "user:1", text: "I prefer tabs." },
           },
         ],
-        createMockAgent(),
+        modelWithoutCatalogEntry,
         "conv-1",
         mockRunner,
         "compaction",
@@ -387,15 +401,25 @@ describe("compactIfNeeded memory-extraction gate", () => {
     })),
   ];
 
-  it("invokes the extractor before summarizing when extraction is allowed", async () => {
+  it("summarizes without waiting for the extractor, which still finishes in the background", async () => {
     const seenAgentIds: string[] = [];
+    let releaseExtractor: () => void = () => {};
+    const extractorReleased = new Promise<void>((resolve) => {
+      releaseExtractor = resolve;
+    });
     const mockRunner: RecursiveRunner = (options) => {
       seenAgentIds.push(options.agent.id);
-      return Effect.succeed({ content: "Summary.", conversationId: "conv-1" } as AgentResponse);
+      const answer = Effect.succeed({
+        content: "Summary.",
+        conversationId: "conv-1",
+      } as AgentResponse);
+      return options.agent.id === "memory-extractor"
+        ? Effect.promise(() => extractorReleased).pipe(Effect.andThen(answer))
+        : answer;
     };
     const agent = createMockAgent();
 
-    await Effect.runPromise(
+    const outcome = await Effect.runPromise(
       Summarizer.compactIfNeeded(
         compactableMessages(),
         agent,
@@ -406,11 +430,22 @@ describe("compactIfNeeded memory-extraction gate", () => {
       ).pipe(Effect.provide(createTestLayer())) as Effect.Effect<AutoCompaction, never, never>,
     );
 
-    expect(seenAgentIds).toContain("memory-extractor");
+    expect(outcome.kind).toBe("compacted");
     expect(seenAgentIds).toContain("summarizer");
-    expect(seenAgentIds.indexOf("memory-extractor")).toBeLessThan(
-      seenAgentIds.indexOf("summarizer"),
+    expect(runningMemoryPasses().map((pass) => pass.conversationId)).toEqual(["conv-1"]);
+
+    releaseExtractor();
+    const drained = await Effect.runPromise(
+      drainBackgroundMemoryPasses().pipe(Effect.provide(createTestLayer())) as Effect.Effect<
+        DrainOutcome,
+        never,
+        never
+      >,
     );
+
+    expect(drained).toBe("finished");
+    expect(seenAgentIds).toContain("memory-extractor");
+    expect(runningMemoryPasses()).toEqual([]);
   });
 
   it("does not invoke the extractor when extraction is not allowed (default)", async () => {

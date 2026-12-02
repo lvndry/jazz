@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import type { LoggerService } from "@/core/interfaces/logger";
 import type { PresentationService } from "@/core/interfaces/presentation";
 import { formatDuration } from "@/core/utils/duration";
 
@@ -101,8 +102,17 @@ export function toolsDisabledWarning(provider: string, model: string): string {
   );
 }
 
+type ObserverPresentation = Pick<
+  PresentationService,
+  | "presentThinking"
+  | "presentCompletion"
+  | "presentWarning"
+  | "presentInterrupted"
+  | "presentStatus"
+>;
+
 /** Default observer: forwards loop lifecycle events to the PresentationService. */
-export function makeDefaultObserver(presentation: PresentationService): AgentLoopObserver {
+export function makeDefaultObserver(presentation: ObserverPresentation): AgentLoopObserver {
   return {
     onThinking: (agentName, isFirstIteration) =>
       presentation.presentThinking(agentName, isFirstIteration),
@@ -187,4 +197,30 @@ export function makeDefaultObserver(presentation: PresentationService): AgentLoo
       ),
     onCompletion: (agentName) => presentation.presentCompletion(agentName),
   };
+}
+
+/**
+ * A background run's observer (compaction's summarizer or memory pass): the same notices, written
+ * to the debug log. The run has no panel and can finish while the person's turn is still going,
+ * so its warnings would land mid-answer and its completion would idle the live turn's status.
+ */
+export function makeBackgroundRunObserver(
+  logger: LoggerService,
+  agentId: string,
+  conversationId: string,
+): AgentLoopObserver {
+  const logNotice = (agentName: string, notice: string) =>
+    logger.debug("Background run notice kept off screen", {
+      agentId,
+      agentName,
+      conversationId,
+      notice,
+    });
+  return makeDefaultObserver({
+    presentThinking: () => Effect.void,
+    presentCompletion: () => Effect.void,
+    presentWarning: logNotice,
+    presentInterrupted: (agentName) => logNotice(agentName, "generation stopped"),
+    presentStatus: (message, _level, agentName) => logNotice(agentName ?? agentId, message),
+  });
 }

@@ -59,6 +59,11 @@ import {
   type TerminalOutputCapabilities,
 } from "@jazz/cli/ui/terminal-capabilities";
 import { initializeTheme } from "@jazz/cli/ui/theme";
+import {
+  drainBackgroundMemoryPasses,
+  MEMORY_PASS_EXIT_NOTICE,
+  runningMemoryPasses,
+} from "@jazz/core/agent/context/background-memory-passes";
 import { createToolRegistrationLayer } from "@jazz/core/agent/tools/register-tools";
 import { createToolRegistryLayer } from "@jazz/core/agent/tools/tool-registry";
 import { AgentConfigServiceTag } from "@jazz/core/interfaces/agent-config";
@@ -705,7 +710,24 @@ export function runCliEffect<R, E extends JazzError | Error>(
       : Effect.promise(() => import("@jazz/cli/auto-update")).pipe(
           Effect.flatMap((update) => update.autoCheckForUpdate()),
         );
-    const fiber = yield* Effect.forkChild(startupCheck.pipe(Effect.andThen(effect)));
+    // Compaction's memory pass runs detached from the run that compacted; it is awaited here,
+    // inside the command's fiber, so services are still up and a shutdown signal skips the wait.
+    const finishBackgroundMemoryPasses = Effect.gen(function* () {
+      if (runningMemoryPasses().length === 0) {
+        return;
+      }
+      if (process.stderr.isTTY) {
+        process.stderr.write(`${MEMORY_PASS_EXIT_NOTICE}\n`);
+      }
+      yield* drainBackgroundMemoryPasses();
+    });
+    const fiber = yield* Effect.forkChild(
+      Effect.exit(startupCheck.pipe(Effect.andThen(effect))).pipe(
+        Effect.flatMap((commandExit) =>
+          finishBackgroundMemoryPasses.pipe(Effect.andThen(commandExit)),
+        ),
+      ),
+    );
     // Interrupt must run in this runtime, so the Node signal handler only requests it.
     type ShutdownRequest = { _tag: "request" };
 

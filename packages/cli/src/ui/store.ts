@@ -316,6 +316,8 @@ export interface SessionSnapshot {
   readonly isYolo: boolean;
   /** Waits and jobs still running for this conversation once the turn has ended. */
   readonly backgroundItems: readonly BackgroundItem[];
+  /** Compaction memory passes still running in this process. */
+  readonly memoryPassesRunning: number;
   readonly connectors: ReadonlyMap<string, ConnectorStatus>;
   readonly interruptHandler: (() => void) | null;
   /** Ctrl+B: detach the in-flight tool call into the background instead of killing it. */
@@ -366,6 +368,7 @@ const INITIAL_SESSION: SessionSnapshot = {
   chatBusy: false,
   isYolo: false,
   backgroundItems: EMPTY_BACKGROUND_ITEMS,
+  memoryPassesRunning: 0,
   connectors: EMPTY_CONNECTORS,
   interruptHandler: null,
   backgroundHandler: null,
@@ -1144,6 +1147,13 @@ export class UIStore {
       return;
     }
     patchSlice(this.session, { backgroundItems });
+  };
+
+  setMemoryPassesRunning = (memoryPassesRunning: number): void => {
+    if (this.session.getSnapshot().memoryPassesRunning === memoryPassesRunning) {
+      return;
+    }
+    patchSlice(this.session, { memoryPassesRunning });
   };
 
   /** Registered by the chat for its lifetime; stops one pending wait or job by batch id. */

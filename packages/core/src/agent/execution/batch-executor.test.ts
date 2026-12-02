@@ -380,21 +380,39 @@ describe("executeWithoutStreaming background runs", () => {
         this.written.push(message);
       });
     }
+
+    override presentThinking(agentName: string): Effect.Effect<void, never> {
+      return Effect.sync(() => {
+        this.written.push(`${agentName} thinking`);
+      });
+    }
+
+    override presentCompletion(agentName: string): Effect.Effect<void, never> {
+      return Effect.sync(() => {
+        this.written.push(`${agentName} completed`);
+      });
+    }
+
+    override presentWarning(agentName: string, message: string): Effect.Effect<void, never> {
+      return Effect.sync(() => {
+        this.written.push(`${agentName} warning: ${message}`);
+      });
+    }
   }
 
   const toolsShown = { ...DEFAULT_DISPLAY_CONFIG, showToolExecution: true };
 
-  function runAndRecord(options: AgentRunnerOptions): Promise<string[]> {
+  function runAndRecord(options: AgentRunnerOptions, llmService?: LLMService): Promise<string[]> {
     const presentationService = new RecordingPresentationService(toolsShown, new Set());
     return Effect.runPromise(
       executeWithoutStreaming(options, makeRunContext(), toolsShown, false, runRecursive).pipe(
-        Effect.provide(buildLayer(presentationService)),
+        Effect.provide(buildLayer(presentationService, undefined, llmService)),
         Effect.map(() => presentationService.written),
       ),
     );
   }
 
-  it("keeps a panel-less internal run's tool calls out of the transcript", async () => {
+  it("keeps a panel-less internal run's tool calls and loop notices out of the transcript", async () => {
     const written = await runAndRecord({ ...makeOptions(), internal: true });
 
     expect(written).toEqual([]);
@@ -404,6 +422,26 @@ describe("executeWithoutStreaming background runs", () => {
     const written = await runAndRecord(makeOptions());
 
     expect(written).toContain("test-agent is using tools: ls");
+    expect(written).toContain("test-agent completed");
+  });
+
+  it("logs a panel-less internal run's loop warnings instead of showing them", async () => {
+    const keepsCallingTools = partialFake<LLMService>({
+      createChatCompletion: () => Effect.succeed(toolCallCompletion),
+      resolveReasoningControl: () => Effect.succeed({ kind: "unknown" as const }),
+      supportsNativeWebSearch: () => Effect.succeed(false),
+    });
+    const iterationLimitWarning = (written: readonly string[]) =>
+      written.filter((line) => line.startsWith("test-agent warning:"));
+
+    const shown = await runAndRecord({ ...makeOptions(), maxIterations: 1 }, keepsCallingTools);
+    const logged = await runAndRecord(
+      { ...makeOptions(), maxIterations: 1, internal: true },
+      keepsCallingTools,
+    );
+
+    expect(iterationLimitWarning(shown)).not.toEqual([]);
+    expect(logged).toEqual([]);
   });
 });
 

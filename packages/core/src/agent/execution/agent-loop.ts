@@ -119,6 +119,7 @@ import type { CancelCause } from "../run/cancel-cause";
 import type { SubagentSupervisor } from "../subagents/supervisor";
 import type { AgentResponse, AgentRunContext, AgentRunnerOptions } from "../types";
 import type { AgentLoopObserver } from "./agent-loop-observer";
+import { isBackgroundRun } from "./background-run";
 import { messageCarriesEgressTaint, recordEgressTaint } from "./egress-taint";
 import { stoppedToolCallResult, ToolBatchLedger } from "./tool-batch-ledger";
 import { ToolExecutor, type ToolCallOutcome } from "./tool-executor";
@@ -2064,6 +2065,7 @@ function runIteration(
         cacheScope: { ...promptCacheScope(deps), emit: undefined },
         pricing: deps.modelMetadata,
       },
+      !isBackgroundRun(options),
     ).pipe(Effect.map(Option.some));
     // A summarizer call is a model call of its own; Esc has to reach it like any other.
     const interruptSignal = strategy.getInterruptSignal?.();
