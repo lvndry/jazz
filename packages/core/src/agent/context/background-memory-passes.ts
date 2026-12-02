@@ -9,8 +9,8 @@
  * lands while one waits adds its messages to that pass instead of queuing another, so a fast turn
  * that compacts repeatedly behind a slow extractor queues one growing slice, not one transcript
  * copy per compaction. Across conversations at most {@link MAX_MEMORY_PASSES_IN_FLIGHT} passes are
- * held at once; past that, compaction waits for a slot, as it waited for the whole pass before
- * passes ran in the background, so nothing is dropped and held transcripts stay bounded. Every
+ * held at once; past that, a compaction skips its pass and logs it, so compaction never blocks on
+ * learning and held transcripts stay bounded. Every
  * surface that shows background work reads {@link runningMemoryPasses}, and the process waits on
  * {@link finishMemoryPassesBeforeExit} so a pass started near the end of a run is not lost.
  */
@@ -35,11 +35,22 @@ export interface MemoryPassSlice {
 
 type MemoryPassListener = (passes: readonly RunningMemoryPass[]) => void;
 
+/**
+ * What a waiting pass will read, kept as one chunk per compaction and flattened once when the pass
+ * gets its permit, so each later compaction adds its messages without copying the earlier ones.
+ */
+interface PendingSlice {
+  readonly messageChunks: (readonly ChatMessage[])[];
+  /** The first compaction's: the summary of what came before every chunk. */
+  readonly earlierSummary?: string;
+  /** The newest compaction's verbatim tail: the conversation as it now stands. */
+  laterMessages: readonly ChatMessage[];
+}
+
 interface RegisteredPass {
   readonly pass: RunningMemoryPass;
   fiber: Fiber.Fiber<void> | undefined;
-  /** Read when the pass gets its permit, so a later compaction can still add to it until then. */
-  slice: MemoryPassSlice;
+  readonly pending: PendingSlice;
   started: boolean;
 }
 
@@ -49,12 +60,11 @@ const listeners = new Set<MemoryPassListener>();
  * Passes held at once, running or waiting, across every conversation in the process. Each holds
  * the messages one compaction condensed, at most the middle of a model window, so this caps that
  * memory at a few windows' worth while still letting a daemon or bot bridge compact a handful of
- * conversations back to back without stalling any of them.
+ * conversations back to back without stalling any of them. Past it, a compaction skips its pass.
  */
 export const MAX_MEMORY_PASSES_IN_FLIGHT = 4;
 
 const oneAtATime = Semaphore.makeUnsafe(1);
-const inFlightSlots = Semaphore.makeUnsafe(MAX_MEMORY_PASSES_IN_FLIGHT);
 let nextPassId = 1;
 
 /**
@@ -94,20 +104,34 @@ function notifyListeners(): void {
   }
 }
 
+function pendingSliceOf(slice: MemoryPassSlice): PendingSlice {
+  return {
+    messageChunks: [slice.messages],
+    ...(slice.earlierSummary === undefined ? {} : { earlierSummary: slice.earlierSummary }),
+    laterMessages: slice.laterMessages,
+  };
+}
+
 /**
  * A waiting pass absorbing a newer compaction's slice. The newer messages come after the waiting
  * ones (each compaction summarizes only what the previous one kept), and the newer verbatim tail is
- * the conversation as it now stands; the earlier summary is the one the waiting pass already had.
+ * the conversation as it now stands.
  */
-export function mergeMemoryPassSlices(
-  waiting: MemoryPassSlice,
-  next: MemoryPassSlice,
-): MemoryPassSlice {
+function addToPendingSlice(pending: PendingSlice, slice: MemoryPassSlice): void {
+  pending.messageChunks.push(slice.messages);
+  pending.laterMessages = slice.laterMessages;
+}
+
+function flattenPendingSlice(pending: PendingSlice): MemoryPassSlice {
   return {
-    messages: [...waiting.messages, ...next.messages],
-    ...(waiting.earlierSummary === undefined ? {} : { earlierSummary: waiting.earlierSummary }),
-    laterMessages: next.laterMessages,
+    messages: pending.messageChunks.flat(),
+    ...(pending.earlierSummary === undefined ? {} : { earlierSummary: pending.earlierSummary }),
+    laterMessages: pending.laterMessages,
   };
+}
+
+function pendingMessageCount(pending: PendingSlice): number {
+  return pending.messageChunks.reduce((total, chunk) => total + chunk.length, 0);
 }
 
 function waitingPassFor(conversationId: string): RegisteredPass | undefined {
@@ -121,54 +145,38 @@ function waitingPassFor(conversationId: string): RegisteredPass | undefined {
 
 /**
  * Run `run` on `slice` detached from the caller, so interrupting the turn that compacted does not
- * cancel it, and return at once. The pass keeps the caller's services. When this conversation
- * already has a pass waiting for its turn, the slice joins that pass instead.
+ * cancel it, and return at once without waiting on anything. The pass keeps the caller's services.
+ * When this conversation already has a pass waiting for its turn, the slice joins that pass; when
+ * the process already holds {@link MAX_MEMORY_PASSES_IN_FLIGHT} passes, the slice is skipped.
  *
- * The pass leaves the registry and frees its slot from an exit observer, not `ensuring`: a fiber
- * interrupted before its first step never installs the finalizers inside it, and would leak both.
+ * Registering and forking happen in one uninterruptible step, so an interrupted turn leaves either
+ * no pass or a registered one. The pass leaves the registry from an exit observer, not `ensuring`:
+ * a fiber interrupted before its first step never installs the finalizers inside it.
  */
 export function startBackgroundMemoryPass<R>(
   conversationId: string,
   slice: MemoryPassSlice,
   run: (slice: MemoryPassSlice) => Effect.Effect<void, never, R>,
 ): Effect.Effect<void, never, R | LoggerService> {
-  // A turn interrupted after taking a slot but before forking the pass that frees it gives the
-  // slot back, so an interrupted compaction never leaves the process with one slot fewer.
-  let slotTaken = false;
-  let handedOff = false;
   return Effect.gen(function* () {
     const logger = yield* LoggerServiceTag;
-    const joinWaitingPass = (waiting: RegisteredPass) => {
-      waiting.slice = mergeMemoryPassSlices(waiting.slice, slice);
-      return logger.debug("Memory pass joined the one waiting for this conversation", {
+    const waiting = waitingPassFor(conversationId);
+    if (waiting !== undefined) {
+      addToPendingSlice(waiting.pending, slice);
+      yield* logger.debug("Memory pass joined the one waiting for this conversation", {
         passId: waiting.pass.id,
         conversationId,
         addedMessages: slice.messages.length,
-        waitingMessages: waiting.slice.messages.length,
+        waitingMessages: pendingMessageCount(waiting.pending),
       });
-    };
-    const waiting = waitingPassFor(conversationId);
-    if (waiting !== undefined) {
-      yield* joinWaitingPass(waiting);
       return;
     }
-
-    const slotWaitStartedAt = Date.now();
-    yield* inFlightSlots.take(1);
-    slotTaken = true;
-    const slotWaitMs = Date.now() - slotWaitStartedAt;
-    if (slotWaitMs > 0) {
-      yield* logger.debug("Compaction waited for room to hold another memory pass", {
+    if (registeredPasses.size >= MAX_MEMORY_PASSES_IN_FLIGHT) {
+      yield* logger.warn("Skipped a memory pass: the process already holds its limit", {
         conversationId,
-        slotWaitMs,
+        skippedMessages: slice.messages.length,
         maxInFlight: MAX_MEMORY_PASSES_IN_FLIGHT,
       });
-    }
-    const waitingAfterSlot = waitingPassFor(conversationId);
-    if (waitingAfterSlot !== undefined) {
-      slotTaken = false;
-      yield* inFlightSlots.release(1);
-      yield* joinWaitingPass(waitingAfterSlot);
       return;
     }
 
@@ -176,63 +184,63 @@ export function startBackgroundMemoryPass<R>(
     const registered: RegisteredPass = {
       pass: { id, conversationId, startedAt: Date.now() },
       fiber: undefined,
-      slice,
+      pending: pendingSliceOf(slice),
       started: false,
     };
-    registeredPasses.set(id, registered);
-    notifyListeners();
+    const permitWaitStartedAt = Date.now();
+    const pass = oneAtATime
+      .withPermit(
+        Effect.suspend(() => {
+          registered.started = true;
+          const runStartedAt = Date.now();
+          const taken = flattenPendingSlice(registered.pending);
+          return run(taken).pipe(
+            Effect.andThen(
+              logger.debug("Background memory pass finished", {
+                passId: id,
+                conversationId,
+                messages: taken.messages.length,
+                waitedForPermitMs: runStartedAt - permitWaitStartedAt,
+                durationMs: Date.now() - runStartedAt,
+              }),
+            ),
+          );
+        }),
+      )
+      .pipe(
+        Effect.tapCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? logger.debug("Background memory pass stopped before it finished", {
+                passId: id,
+                conversationId,
+              })
+            : logger.warn("Background memory pass failed", {
+                passId: id,
+                conversationId,
+                died: Cause.hasDies(cause),
+              }),
+        ),
+      );
+
+    yield* Effect.uninterruptible(
+      Effect.forkDetach(Effect.interruptible(pass)).pipe(
+        Effect.map((fiber) => {
+          registered.fiber = fiber;
+          registeredPasses.set(id, registered);
+          fiber.addObserver(() => {
+            registeredPasses.delete(id);
+            notifyListeners();
+          });
+          notifyListeners();
+        }),
+      ),
+    );
     yield* logger.debug("Memory pass started in the background", {
       passId: id,
       conversationId,
       queuedBehind: registeredPasses.size - 1,
     });
-
-    const permitWaitStartedAt = Date.now();
-    const fiber = yield* Effect.forkDetach(
-      oneAtATime
-        .withPermit(
-          Effect.suspend(() => {
-            registered.started = true;
-            const runStartedAt = Date.now();
-            const taken = registered.slice;
-            return run(taken).pipe(
-              Effect.andThen(
-                logger.debug("Background memory pass finished", {
-                  passId: id,
-                  conversationId,
-                  messages: taken.messages.length,
-                  waitedForPermitMs: runStartedAt - permitWaitStartedAt,
-                  durationMs: Date.now() - runStartedAt,
-                }),
-              ),
-            );
-          }),
-        )
-        .pipe(
-          Effect.tapCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? logger.debug("Background memory pass stopped before it finished", {
-                  passId: id,
-                  conversationId,
-                })
-              : logger.warn("Background memory pass failed", {
-                  passId: id,
-                  conversationId,
-                  died: Cause.hasDies(cause),
-                }),
-          ),
-        ),
-    );
-    handedOff = true;
-    registered.fiber = fiber;
-    fiber.addObserver(() => {
-      registeredPasses.delete(id);
-      notifyListeners();
-      Effect.runSync(inFlightSlots.release(1));
-    });
-  }).pipe(
-    Effect.onInterrupt(() => (slotTaken && !handedOff ? inFlightSlots.release(1) : Effect.void)),
-  );
+  });
 }
 
 /** `failed`: every pass ended, but at least one died or was stopped instead of finishing. */

@@ -10,7 +10,6 @@ import {
   MEMORY_PASS_EXIT_NOTICE,
   MEMORY_PASS_FAILED_NOTICE,
   MEMORY_PASS_TIMED_OUT_NOTICE,
-  mergeMemoryPassSlices,
   onMemoryPassesChange,
   runningMemoryPasses,
   runThenFinishMemoryPasses,
@@ -112,17 +111,55 @@ describe("background memory passes", () => {
     expect(scanned).toEqual([["second", "third"]]);
   });
 
-  it("keeps the waiting pass's earlier summary and takes the newest verbatim tail", () => {
-    const merged = mergeMemoryPassSlices(
-      { messages: [userMessage("a")], earlierSummary: "first", laterMessages: [userMessage("b")] },
-      { messages: [userMessage("b")], earlierSummary: "second", laterMessages: [userMessage("c")] },
+  it("keeps the waiting pass's earlier summary and takes the newest verbatim tail", async () => {
+    const releaseFirst = Effect.runSync(Deferred.make<void>());
+    const firstStarted = Effect.runSync(Deferred.make<void>());
+    const read: MemoryPassSlice[] = [];
+    const recordSlice = (slice: MemoryPassSlice) =>
+      Effect.sync(() => {
+        read.push(slice);
+      });
+    await run(
+      startPass(
+        "conversation-a",
+        Deferred.succeed(firstStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseFirst)),
+        ),
+      ),
+    );
+    await Effect.runPromise(Deferred.await(firstStarted));
+    await run(
+      startBackgroundMemoryPass(
+        "conversation-a",
+        {
+          messages: [userMessage("a")],
+          earlierSummary: "first",
+          laterMessages: [userMessage("b")],
+        },
+        recordSlice,
+      ),
+    );
+    await run(
+      startBackgroundMemoryPass(
+        "conversation-a",
+        {
+          messages: [userMessage("b")],
+          earlierSummary: "second",
+          laterMessages: [userMessage("c")],
+        },
+        recordSlice,
+      ),
     );
 
-    expect(merged).toEqual({
-      messages: [userMessage("a"), userMessage("b")],
-      earlierSummary: "first",
-      laterMessages: [userMessage("c")],
-    });
+    Effect.runSync(Deferred.succeed(releaseFirst, undefined));
+    await run(drainBackgroundMemoryPasses());
+    expect(read).toEqual([
+      {
+        messages: [userMessage("a"), userMessage("b")],
+        earlierSummary: "first",
+        laterMessages: [userMessage("c")],
+      },
+    ]);
   });
 
   it("keeps running when the fiber that started it is interrupted", async () => {
@@ -159,7 +196,7 @@ describe("background memory passes", () => {
     expect(runningMemoryPasses()).toEqual([]);
   });
 
-  it("frees the registry and its slot when stopped before it ever ran", async () => {
+  it("leaves the registry when stopped before it ever ran", async () => {
     for (let round = 0; round <= MAX_MEMORY_PASSES_IN_FLIGHT; round++) {
       await run(startPass(`conversation-${String(round)}`, Effect.never));
       expect(await run(drainBackgroundMemoryPasses(0))).toBe("timed-out");
@@ -185,24 +222,55 @@ describe("background memory passes", () => {
     expect(await run(drainBackgroundMemoryPasses())).toBe("idle");
   });
 
-  it("waits for room once the process holds its limit of passes, then holds the next", async () => {
+  it("skips a new conversation's pass once the process holds its limit, still joining waiting ones", async () => {
     const release = Effect.runSync(Deferred.make<void>());
-    for (let index = 0; index < MAX_MEMORY_PASSES_IN_FLIGHT; index++) {
-      await run(startPass(`conversation-${String(index)}`, Deferred.await(release)));
+    const scanned: string[][] = [];
+    const recordScan = (slice: MemoryPassSlice) =>
+      Effect.sync(() => {
+        scanned.push(slice.messages.map((message) => String(message.content)));
+      });
+    await run(startPass("conversation-0", Deferred.await(release)));
+    for (let index = 1; index < MAX_MEMORY_PASSES_IN_FLIGHT; index++) {
+      await run(
+        startBackgroundMemoryPass(`conversation-${String(index)}`, sliceOf("held"), recordScan),
+      );
     }
-    let overLimitStarted = false;
-    const overLimit = run(startPass("conversation-over-limit", Effect.void)).then(() => {
-      overLimitStarted = true;
-    });
-    await run(Effect.yieldNow);
+
+    await run(startBackgroundMemoryPass("conversation-over-limit", sliceOf("skipped"), recordScan));
+    await run(startBackgroundMemoryPass("conversation-1", sliceOf("joined"), recordScan));
 
     expect(runningMemoryPasses()).toHaveLength(MAX_MEMORY_PASSES_IN_FLIGHT);
-    expect(overLimitStarted).toBe(false);
+    expect(runningMemoryPasses().map((pass) => pass.conversationId)).not.toContain(
+      "conversation-over-limit",
+    );
+    Effect.runSync(Deferred.succeed(release, undefined));
+    expect(await run(drainBackgroundMemoryPasses())).toBe("finished");
+    expect(scanned).toEqual([["held", "joined"], ["held"], ["held"]]);
+  });
+
+  it("never leaves a pass running unregistered when the caller is interrupted", async () => {
+    const release = Effect.runSync(Deferred.make<void>());
+    let ran = false;
+    const caller = Effect.runFork(
+      startPass(
+        "conversation-a",
+        Deferred.await(release).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              ran = true;
+            }),
+          ),
+        ),
+      ).pipe(Effect.provide(loggerLayer)),
+    );
+    await Effect.runPromise(Fiber.interrupt(caller));
+    const registered = runningMemoryPasses().length === 1;
 
     Effect.runSync(Deferred.succeed(release, undefined));
-    await overLimit;
-    expect(overLimitStarted).toBe(true);
-    expect(await run(drainBackgroundMemoryPasses())).toBe("finished");
+    await run(drainBackgroundMemoryPasses());
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(ran).toBe(registered);
+    expect(runningMemoryPasses()).toEqual([]);
   });
 
   it("also waits for a pass that starts while the exit wait is under way", async () => {

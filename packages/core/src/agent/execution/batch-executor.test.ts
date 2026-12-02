@@ -161,9 +161,10 @@ function buildLayer(
   presentationService: OneShotPresentationService,
   onRequest?: (options: { conversationId?: string }) => void,
   llmService: LLMService = makeLLMService(onRequest),
+  logger: typeof mockLogger = mockLogger,
 ) {
   return Layer.mergeAll(
-    Layer.succeed(LoggerServiceTag, mockLogger),
+    Layer.succeed(LoggerServiceTag, logger),
     Layer.succeed(PresentationServiceTag, presentationService as any),
     Layer.succeed(LLMServiceTag, llmService),
     Layer.succeed(ToolRegistryTag, mockToolRegistry),
@@ -402,11 +403,15 @@ describe("executeWithoutStreaming background runs", () => {
 
   const toolsShown = { ...DEFAULT_DISPLAY_CONFIG, showToolExecution: true };
 
-  function runAndRecord(options: AgentRunnerOptions, llmService?: LLMService): Promise<string[]> {
+  function runAndRecord(
+    options: AgentRunnerOptions,
+    llmService?: LLMService,
+    logger?: typeof mockLogger,
+  ): Promise<string[]> {
     const presentationService = new RecordingPresentationService(toolsShown, new Set());
     return Effect.runPromise(
       executeWithoutStreaming(options, makeRunContext(), toolsShown, false, runRecursive).pipe(
-        Effect.provide(buildLayer(presentationService, undefined, llmService)),
+        Effect.provide(buildLayer(presentationService, undefined, llmService, logger)),
         Effect.map(() => presentationService.written),
       ),
     );
@@ -433,15 +438,34 @@ describe("executeWithoutStreaming background runs", () => {
     });
     const iterationLimitWarning = (written: readonly string[]) =>
       written.filter((line) => line.startsWith("test-agent warning:"));
+    const debugRecords: { message: string; fields: unknown }[] = [];
+    const recordingLogger = {
+      ...mockLogger,
+      debug: (message: string, fields: unknown) =>
+        Effect.sync(() => {
+          debugRecords.push({ message, fields });
+        }),
+    };
 
     const shown = await runAndRecord({ ...makeOptions(), maxIterations: 1 }, keepsCallingTools);
-    const logged = await runAndRecord(
+    const written = await runAndRecord(
       { ...makeOptions(), maxIterations: 1, internal: true },
       keepsCallingTools,
+      recordingLogger,
     );
 
-    expect(iterationLimitWarning(shown)).not.toEqual([]);
-    expect(logged).toEqual([]);
+    const [shownWarning] = iterationLimitWarning(shown);
+    expect(shownWarning).toBeDefined();
+    expect(written).toEqual([]);
+    const offScreen = debugRecords.filter(
+      (record) => record.message === "Background run notice kept off screen",
+    );
+    expect(offScreen).toContainEqual({
+      message: "Background run notice kept off screen",
+      fields: expect.objectContaining({ agentName: "test-agent", kind: "warning" }),
+    });
+    const warningText = shownWarning!.slice("test-agent warning:".length).trim();
+    expect(JSON.stringify(offScreen)).not.toContain(warningText);
   });
 });
 

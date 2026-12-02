@@ -361,9 +361,11 @@ it for the person to review
 as the summary is back
 ([`background-memory-passes.ts`](../../packages/core/src/agent/context/background-memory-passes.ts)).
 Interrupting the turn does not cancel it. Passes run one at a time per process, so back-to-back
-compactions never have two extractors queuing over the same memory topics. While one runs, both
-chat footers show `learning`. Before the process exits it waits up to 2 minutes for unfinished
-passes, printing `Still learning from earlier messages… press Ctrl+C to skip.`. A pass still
+compactions never have two extractors queuing over the same memory topics. A compaction that lands
+while its conversation's pass still waits adds its messages to that pass. A process holds at most 4
+passes at once; past that, a compaction skips its pass and logs a warning rather than block.
+While one runs, both chat footers show `learning`. Before the process exits it waits up to 2
+minutes for unfinished passes, printing `Still learning from earlier messages… press Ctrl+C to skip.`. A pass still
 running when the wait ends or is skipped is stopped and logged, and its messages are not scanned
 again.
 
