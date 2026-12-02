@@ -117,7 +117,7 @@ export function executeWithoutStreaming(
             level: "info" | "success" | "warning" | "error" | "progress",
           ) =>
             backgroundRun
-              ? logger.debug("Background run status", { agentName: agent.name, level, message })
+              ? logger.debug("Background run status", { agentName: agent.name, level })
               : presentationService.presentStatus(message, level, agent.name);
           // A sub-agent's slow step belongs in its own panel; in the main transcript it
           // repeats once per step while the parent is already waiting on it.

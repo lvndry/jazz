@@ -1040,10 +1040,18 @@ export const Summarizer = {
       if (allowMemoryExtraction) {
         yield* startBackgroundMemoryPass(
           conversationId,
-          extractMemories(messagesToSummarize, agent, conversationId, runRecursive, "compaction", {
+          {
+            messages: messagesToSummarize,
             ...(priorSummary !== undefined ? { earlierSummary: priorSummary.content } : {}),
             laterMessages: sanitizedRecentMessages,
-          }),
+          },
+          (slice) =>
+            extractMemories(slice.messages, agent, conversationId, runRecursive, "compaction", {
+              ...(slice.earlierSummary !== undefined
+                ? { earlierSummary: slice.earlierSummary }
+                : {}),
+              laterMessages: slice.laterMessages,
+            }),
         );
       }
 

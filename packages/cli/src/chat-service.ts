@@ -37,8 +37,7 @@ import {
 } from "@jazz/adapters/tool-result-retention";
 import { AgentRunner, type AgentRunnerOptions } from "@jazz/core/agent/agent-runner";
 import {
-  drainBackgroundMemoryPasses,
-  MEMORY_PASS_EXIT_NOTICE,
+  finishMemoryPassesBeforeExit,
   onMemoryPassesChange,
   runningMemoryPasses,
 } from "@jazz/core/agent/context/background-memory-passes";
@@ -1941,12 +1940,13 @@ export class ChatServiceImpl implements ChatService {
       yield* stopBackgroundWork;
       yield* emitLifecycle("session-end");
       yield* saveSession(conversationHistory, { uiTranscript: uiTranscriptFromStore() });
-      if (runningMemoryPasses().length > 0) {
-        yield* terminal.info(MEMORY_PASS_EXIT_NOTICE);
-        const drained = yield* drainBackgroundMemoryPasses();
-        if (drained === "timed-out") {
-          yield* terminal.warn("Stopped learning from earlier messages: it took too long.");
-        }
+      const learningOutcome = yield* finishMemoryPassesBeforeExit((notice) =>
+        terminal.info(notice),
+      );
+      if (learningOutcome === "timed-out") {
+        yield* terminal.warn("Stopped learning from earlier messages: it took too long.");
+      } else if (learningOutcome === "failed") {
+        yield* terminal.warn("Could not finish learning from earlier messages.");
       }
       if (!ephemeral && sessionTurnCount > 0) {
         yield* reflectInBackground(agent.id, conversationId, configPath);

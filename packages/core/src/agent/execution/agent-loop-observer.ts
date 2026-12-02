@@ -200,27 +200,33 @@ export function makeDefaultObserver(presentation: ObserverPresentation): AgentLo
 }
 
 /**
- * A background run's observer (compaction's summarizer or memory pass): the same notices, written
- * to the debug log. The run has no panel and can finish while the person's turn is still going,
- * so its warnings would land mid-answer and its completion would idle the live turn's status.
+ * A background run's observer (compaction's summarizer or memory pass): its notices go to the debug
+ * log as their kind only. The run has no panel and can finish while the person's turn is still
+ * going, so its warnings would land mid-answer and its completion would idle the live turn's
+ * status. The text is left out because a warning can carry a provider's error message.
  */
 export function makeBackgroundRunObserver(
   logger: LoggerService,
   agentId: string,
   conversationId: string,
 ): AgentLoopObserver {
-  const logNotice = (agentName: string, notice: string) =>
+  const logNotice = (
+    agentName: string,
+    kind: "warning" | "interrupted" | "status",
+    level?: string,
+  ) =>
     logger.debug("Background run notice kept off screen", {
       agentId,
       agentName,
       conversationId,
-      notice,
+      kind,
+      ...(level === undefined ? {} : { level }),
     });
   return makeDefaultObserver({
     presentThinking: () => Effect.void,
     presentCompletion: () => Effect.void,
-    presentWarning: logNotice,
-    presentInterrupted: (agentName) => logNotice(agentName, "generation stopped"),
-    presentStatus: (message, _level, agentName) => logNotice(agentName ?? agentId, message),
+    presentWarning: (agentName) => logNotice(agentName, "warning"),
+    presentInterrupted: (agentName) => logNotice(agentName, "interrupted"),
+    presentStatus: (_message, level, agentName) => logNotice(agentName ?? agentId, "status", level),
   });
 }
