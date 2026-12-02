@@ -363,12 +363,15 @@ as the summary is back
 Interrupting the turn does not cancel it. Passes run one at a time per process, so back-to-back
 compactions never have two extractors queuing over the same memory topics. A compaction that lands
 while its conversation's pass still waits adds its messages to that pass, up to 4 compactions per
-pass. A process holds at most 4 passes at once; past that, a compaction skips its pass and logs a
-warning rather than block.
+pass. A process holds at most 4 passes at once, and at most 16M message characters across them;
+past either, a compaction skips its pass and logs a warning rather than block.
 While one runs, both chat footers show `learning`. Before the process exits it waits up to 2
 minutes for unfinished passes, printing `Still learning from earlier messages… press Ctrl+C to skip.` (on stderr when
-the chat is piped). A pass still running when the wait ends or is skipped is stopped, given 5
-seconds to close, and logged; its messages are not scanned again.
+the chat is piped, and not at all under `--output quiet`). A pass still running when the wait ends or is skipped is stopped, given 5
+seconds to close, and logged; its messages are not scanned again. A pass that finishes after its
+run was priced adds its cost to the spend ledger as a further entry under that run's id, as a
+background sub-agent does. A run whose spend a chat bridge records from the envelope waits for its
+passes before it answers, so the envelope's cost includes them.
 
 It runs as a throwaway `memory-extractor` sub-agent on the summarizer model, and it uses the
 real `view_memory`/`manage_memory`/`propose_lesson` tools rather than a bespoke write path — so it inherits

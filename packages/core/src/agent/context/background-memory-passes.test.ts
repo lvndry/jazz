@@ -7,6 +7,7 @@ import {
   drainBackgroundMemoryPasses,
   finishMemoryPassesBeforeExit,
   MAX_COMPACTIONS_PER_PASS,
+  MAX_HELD_MESSAGE_CHARACTERS,
   MAX_MEMORY_PASSES_IN_FLIGHT,
   MEMORY_PASS_EXIT_NOTICE,
   MEMORY_PASS_FAILED_NOTICE,
@@ -195,6 +196,37 @@ describe("background memory passes", () => {
       compactions.slice(0, MAX_COMPACTIONS_PER_PASS),
       compactions.slice(MAX_COMPACTIONS_PER_PASS),
     ]);
+  });
+
+  it("skips a pass whose messages would go past the held character budget", async () => {
+    const release = Effect.runSync(Deferred.make<void>());
+    const headroom = 10;
+    await run(
+      startBackgroundMemoryPass(
+        "conversation-a",
+        {
+          messages: [userMessage("x".repeat(MAX_HELD_MESSAGE_CHARACTERS - headroom))],
+          laterMessages: [],
+        },
+        () => Deferred.await(release),
+      ),
+    );
+
+    await run(startPass("conversation-b", Effect.void).pipe(Effect.asVoid));
+    await run(
+      startBackgroundMemoryPass(
+        "conversation-c",
+        { messages: [userMessage("y".repeat(headroom + 1))], laterMessages: [] },
+        () => Effect.void,
+      ),
+    );
+
+    expect(runningMemoryPasses().map((pass) => pass.conversationId)).toEqual([
+      "conversation-a",
+      "conversation-b",
+    ]);
+    Effect.runSync(Deferred.succeed(release, undefined));
+    await run(drainBackgroundMemoryPasses());
   });
 
   it("keeps running when the fiber that started it is interrupted", async () => {

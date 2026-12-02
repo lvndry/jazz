@@ -42,6 +42,7 @@ type MemoryPassListener = (passes: readonly RunningMemoryPass[]) => void;
 interface PendingSlice {
   readonly messageChunks: (readonly ChatMessage[])[];
   messageCount: number;
+  characters: number;
   /** The first compaction's: the summary of what came before every chunk. */
   readonly earlierSummary?: string;
   /** The newest compaction's verbatim tail: the conversation as it now stands. */
@@ -72,6 +73,14 @@ export const MAX_MEMORY_PASSES_IN_FLIGHT = 4;
  * the process has room, and skips that compaction's pass when it does not.
  */
 export const MAX_COMPACTIONS_PER_PASS = 4;
+
+/**
+ * Message characters every held pass may keep alive together. The pass and compaction counts
+ * bound how many slices are held, not how large one is: a single pasted file or tool result can
+ * outweigh a whole conversation. About four 1M-token windows of text at ~4 characters per token;
+ * a compaction whose slice would go past it skips its pass.
+ */
+export const MAX_HELD_MESSAGE_CHARACTERS = 16 * 1024 * 1024;
 
 /**
  * How long the exit wait gives stopped passes to run their finalizers (closing a plugin session)
@@ -119,10 +128,23 @@ function notifyListeners(): void {
   }
 }
 
-function pendingSliceOf(slice: MemoryPassSlice): PendingSlice {
+function charactersOf(messages: readonly ChatMessage[]): number {
+  return messages.reduce((total, message) => total + message.content.length, 0);
+}
+
+function heldCharacters(): number {
+  let total = 0;
+  for (const registered of registeredPasses.values()) {
+    total += registered.pending.characters;
+  }
+  return total;
+}
+
+function pendingSliceOf(slice: MemoryPassSlice, characters: number): PendingSlice {
   return {
     messageChunks: [slice.messages],
     messageCount: slice.messages.length,
+    characters,
     ...(slice.earlierSummary === undefined ? {} : { earlierSummary: slice.earlierSummary }),
     laterMessages: slice.laterMessages,
   };
@@ -133,9 +155,14 @@ function pendingSliceOf(slice: MemoryPassSlice): PendingSlice {
  * ones (each compaction summarizes only what the previous one kept), and the newer verbatim tail is
  * the conversation as it now stands.
  */
-function addToPendingSlice(pending: PendingSlice, slice: MemoryPassSlice): void {
+function addToPendingSlice(
+  pending: PendingSlice,
+  slice: MemoryPassSlice,
+  characters: number,
+): void {
   pending.messageChunks.push(slice.messages);
   pending.messageCount += slice.messages.length;
+  pending.characters += characters;
   pending.laterMessages = slice.laterMessages;
 }
 
@@ -178,9 +205,21 @@ export function startBackgroundMemoryPass<R>(
 ): Effect.Effect<void, never, R | LoggerService> {
   return Effect.gen(function* () {
     const logger = yield* LoggerServiceTag;
+    const characters = charactersOf(slice.messages);
+    const alreadyHeld = heldCharacters();
+    if (alreadyHeld + characters > MAX_HELD_MESSAGE_CHARACTERS) {
+      yield* logger.warn("Skipped a memory pass: its messages would go past the held budget", {
+        conversationId,
+        skippedMessages: slice.messages.length,
+        characters,
+        alreadyHeld,
+        maxHeldCharacters: MAX_HELD_MESSAGE_CHARACTERS,
+      });
+      return;
+    }
     const waiting = waitingPassFor(conversationId);
     if (waiting !== undefined) {
-      addToPendingSlice(waiting.pending, slice);
+      addToPendingSlice(waiting.pending, slice, characters);
       yield* logger.debug("Memory pass joined the one waiting for this conversation", {
         passId: waiting.pass.id,
         conversationId,
@@ -203,7 +242,7 @@ export function startBackgroundMemoryPass<R>(
     const registered: RegisteredPass = {
       pass: { id, conversationId, startedAt: Date.now() },
       fiber: undefined,
-      pending: pendingSliceOf(slice),
+      pending: pendingSliceOf(slice, characters),
       started: false,
     };
     const permitWaitStartedAt = Date.now();
