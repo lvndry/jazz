@@ -47,6 +47,7 @@ import {
   toCoreMessages,
   applyConversationCacheBreakpoint,
 } from "./ai-sdk-service";
+import { BUILTIN_MODEL_CAPABILITY_REGISTRY } from "./model-capabilities/registry";
 import { PROVIDER_MODELS } from "./models";
 
 // Bun module mocks are process-global: snapshot the real exports so afterAll can
@@ -242,7 +243,8 @@ describe("AI SDK Service - Unit Tests", () => {
       );
       expect(result.overridden).toEqual(override);
       expect(result.builtin).toMatchObject({
-        transport: "openai-compatible.chat.reasoning-effort",
+        kind: "budget",
+        transport: "vllm.chat.thinking-token-budget",
       });
     });
 
@@ -1833,115 +1835,188 @@ describe("buildProviderOptions - NVIDIA NIM reasoning", () => {
   });
 });
 
-describe("buildProviderOptions - llamacpp reasoning", () => {
-  function llamacppOptions(
-    reasoningEffort: "disable" | "low" | "medium" | "high" | undefined,
-  ): ChatCompletionOptions {
-    return {
-      model: "qwen3-8b",
-      messages: [{ role: "user", content: "hi" }],
-      ...(reasoningEffort ? { reasoning: reasoningEffort } : {}),
-    };
-  }
-
-  it("disables thinking without sending an unsupported reasoning budget", () => {
-    const result = buildProviderOptions("llamacpp", llamacppOptions("disable"));
-    expect(result).toEqual({
-      llamacpp: { chat_template_kwargs: { enable_thinking: false } },
-    });
+async function openAICompatibleRequestBody(
+  providerName: "vllm" | "llamacpp",
+  providerOptions: ReturnType<typeof buildProviderOptions>,
+): Promise<Record<string, unknown>> {
+  let requestBody: Record<string, unknown> = {};
+  const provider = createOpenAICompatible({
+    name: providerName,
+    baseURL: "http://llm.test/v1",
+    fetch: (async (_input, init) => {
+      requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          id: "test-response",
+          choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch,
   });
-
-  it("maps every enabled effort to the same thinking toggle", () => {
-    expect(buildProviderOptions("llamacpp", llamacppOptions("low"))).toEqual({
-      llamacpp: { chat_template_kwargs: { enable_thinking: true } },
-    });
-    expect(buildProviderOptions("llamacpp", llamacppOptions("medium"))).toEqual({
-      llamacpp: { chat_template_kwargs: { enable_thinking: true } },
-    });
-    expect(buildProviderOptions("llamacpp", llamacppOptions("high"))).toEqual({
-      llamacpp: { chat_template_kwargs: { enable_thinking: true } },
-    });
+  await generateText({
+    model: provider("qwen3.8-27b"),
+    prompt: "hi",
+    ...(providerOptions ? { providerOptions } : {}),
   });
+  return requestBody;
+}
 
-  it("stays backward-compatible (no options) when no reasoning effort is set", () => {
-    expect(buildProviderOptions("llamacpp", llamacppOptions(undefined))).toBeUndefined();
-  });
+const budgetOptions = (reasoning: ReasoningSelection | undefined): ChatCompletionOptions => ({
+  model: "qwen3.8-27b",
+  messages: [{ role: "user", content: "hi" }],
+  ...(reasoning ? { reasoning } : {}),
+});
 
-  it("forwards the thinking toggle to an OpenAI-compatible request", async () => {
-    let requestBody: Record<string, unknown> | undefined;
-    const provider = createOpenAICompatible({
-      name: "llamacpp",
-      baseURL: "http://llm.test/v1",
-      fetch: (async (_input, init) => {
-        requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
-        return new Response(
-          JSON.stringify({
-            id: "test-response",
-            choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
-          }),
-          { headers: { "content-type": "application/json" } },
-        );
-      }) as typeof fetch,
-    });
+describe("buildProviderOptions - vLLM thinking budget", () => {
+  const control = BUILTIN_MODEL_CAPABILITY_REGISTRY.vllm.default.reasoning;
 
-    const providerOptions = buildProviderOptions("llamacpp", llamacppOptions("low"));
-    if (!providerOptions) {
-      throw new Error("expected llamacpp provider options");
+  it("caps each level below xhigh with thinking_token_budget and sends no reasoning_effort", async () => {
+    const expectedCaps = { low: 1024, medium: 4096, high: 16384 } as const;
+    for (const [level, cap] of Object.entries(expectedCaps)) {
+      const body = await openAICompatibleRequestBody(
+        "vllm",
+        buildProviderOptions("vllm", budgetOptions(level as ReasoningSelection), control),
+      );
+      expect(body["thinking_token_budget"]).toBe(cap);
+      expect(body["chat_template_kwargs"]).toEqual({ enable_thinking: true });
+      expect(body).not.toHaveProperty("reasoning_effort");
     }
-    await generateText({
-      model: provider("qwen3-8b"),
-      prompt: "hi",
-      providerOptions,
-    });
+  });
 
-    expect(requestBody?.["chat_template_kwargs"]).toEqual({ enable_thinking: true });
+  it("sends no cap at xhigh, and runs max as xhigh", async () => {
+    for (const level of ["xhigh", "max"] as const) {
+      const body = await openAICompatibleRequestBody(
+        "vllm",
+        buildProviderOptions("vllm", budgetOptions(level), control),
+      );
+      expect(body).not.toHaveProperty("thinking_token_budget");
+      expect(body["chat_template_kwargs"]).toEqual({ enable_thinking: true });
+    }
+  });
+
+  it("disables thinking through the template instead of reasoning_effort none", async () => {
+    const body = await openAICompatibleRequestBody(
+      "vllm",
+      buildProviderOptions("vllm", budgetOptions("disable"), control),
+    );
+    expect(body["chat_template_kwargs"]).toEqual({ enable_thinking: false });
+    expect(body).not.toHaveProperty("reasoning_effort");
+    expect(body).not.toHaveProperty("thinking_token_budget");
+  });
+
+  it("sends nothing when the agent has no reasoning setting", () => {
+    expect(buildProviderOptions("vllm", budgetOptions(undefined), control)).toBeUndefined();
+  });
+
+  it("sends the nearest template effort at or above the level when the profile lists them", async () => {
+    const withTemplateEfforts = {
+      ...control,
+      templateReasoningEfforts: ["low", "medium", "xhigh"],
+    } as const;
+    const expected = { low: "low", medium: "medium", high: "xhigh", xhigh: "xhigh" } as const;
+    for (const [level, effort] of Object.entries(expected)) {
+      const body = await openAICompatibleRequestBody(
+        "vllm",
+        buildProviderOptions(
+          "vllm",
+          budgetOptions(level as ReasoningSelection),
+          withTemplateEfforts,
+        ),
+      );
+      expect(body["reasoning_effort"]).toBe(effort);
+    }
+  });
+
+  it("falls back to the strongest template effort when none is at or above the level", async () => {
+    const body = await openAICompatibleRequestBody(
+      "vllm",
+      buildProviderOptions("vllm", budgetOptions("xhigh"), {
+        ...control,
+        templateReasoningEfforts: ["low", "medium", "high"],
+      }),
+    );
+    expect(body["reasoning_effort"]).toBe("high");
+  });
+
+  it("keeps caps within the profile's declared bounds", async () => {
+    const body = await openAICompatibleRequestBody(
+      "vllm",
+      buildProviderOptions("vllm", budgetOptions("high"), {
+        ...control,
+        maximumBudgetTokens: 8192,
+      }),
+    );
+    expect(body["thinking_token_budget"]).toBe(8192);
   });
 });
 
-describe("buildProviderOptions - vLLM reasoning", () => {
+describe("buildProviderOptions - llama.cpp thinking budget", () => {
+  const control = BUILTIN_MODEL_CAPABILITY_REGISTRY.llamacpp.default.reasoning;
+
+  it("caps thinking with reasoning_budget_tokens and puts template effort in chat_template_kwargs", async () => {
+    const body = await openAICompatibleRequestBody(
+      "llamacpp",
+      buildProviderOptions("llamacpp", budgetOptions("medium"), {
+        ...control,
+        templateReasoningEfforts: ["low", "medium", "xhigh"],
+      }),
+    );
+    expect(body["reasoning_budget_tokens"]).toBe(4096);
+    expect(body["chat_template_kwargs"]).toEqual({
+      enable_thinking: true,
+      reasoning_effort: "medium",
+    });
+    expect(body).not.toHaveProperty("reasoning_effort");
+  });
+
+  it("sends no cap at xhigh and disables through the template", async () => {
+    const uncapped = await openAICompatibleRequestBody(
+      "llamacpp",
+      buildProviderOptions("llamacpp", budgetOptions("xhigh"), control),
+    );
+    expect(uncapped).not.toHaveProperty("reasoning_budget_tokens");
+    expect(uncapped["chat_template_kwargs"]).toEqual({ enable_thinking: true });
+
+    const disabled = await openAICompatibleRequestBody(
+      "llamacpp",
+      buildProviderOptions("llamacpp", budgetOptions("disable"), control),
+    );
+    expect(disabled["chat_template_kwargs"]).toEqual({ enable_thinking: false });
+    expect(disabled).not.toHaveProperty("reasoning_budget_tokens");
+  });
+});
+
+describe("buildProviderOptions - template thinking budget", () => {
+  it("puts the cap in chat_template_kwargs.thinking_budget and disables through enable_thinking", async () => {
+    const control = {
+      kind: "budget",
+      transport: "openai-compatible.chat.template-thinking-budget",
+      minimumBudgetTokens: 256,
+      canDisableReasoning: true,
+    } as const;
+    const capped = await openAICompatibleRequestBody(
+      "vllm",
+      buildProviderOptions("vllm", budgetOptions("low"), control),
+    );
+    expect(capped["chat_template_kwargs"]).toEqual({
+      enable_thinking: true,
+      thinking_budget: 1024,
+    });
+
+    const disabled = await openAICompatibleRequestBody(
+      "vllm",
+      buildProviderOptions("vllm", budgetOptions("disable"), control),
+    );
+    expect(disabled["chat_template_kwargs"]).toEqual({ enable_thinking: false });
+  });
+});
+
+describe("buildProviderOptions - vLLM structured output", () => {
   const options: ChatCompletionOptions = {
     model: "Qwen/Qwen3-8B",
     messages: [{ role: "user", content: "hi" }],
   };
-
-  it("maps portable effort to vLLM's request-level reasoning_effort", () => {
-    expect(buildProviderOptions("vllm", { ...options, reasoning: "high" })).toEqual({
-      vllm: { reasoningEffort: "high" },
-    });
-    expect(buildProviderOptions("vllm", { ...options, reasoning: "disable" })).toEqual({
-      vllm: { reasoningEffort: "none" },
-    });
-    expect(buildProviderOptions("vllm", options)).toBeUndefined();
-  });
-
-  it("forwards reasoning_effort through the OpenAI-compatible SDK transport", async () => {
-    let requestBody: Record<string, unknown> | undefined;
-    const provider = createOpenAICompatible({
-      name: "vllm",
-      baseURL: "http://vllm.test/v1",
-      fetch: (async (_input, init) => {
-        requestBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
-        return new Response(
-          JSON.stringify({
-            id: "test-response",
-            choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
-          }),
-          { headers: { "content-type": "application/json" } },
-        );
-      }) as typeof fetch,
-    });
-
-    const providerOptions = buildProviderOptions("vllm", { ...options, reasoning: "medium" });
-    if (!providerOptions) {
-      throw new Error("expected vLLM provider options");
-    }
-    await generateText({
-      model: provider(options.model),
-      prompt: "hi",
-      providerOptions,
-    });
-    expect(requestBody?.["reasoning_effort"]).toBe("medium");
-  });
 
   it("forwards schema-constrained object output as vLLM response_format json_schema", async () => {
     let requestBody: Record<string, unknown> | undefined;

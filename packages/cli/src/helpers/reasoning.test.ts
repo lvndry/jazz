@@ -28,7 +28,24 @@ const toggle: ResolvedReasoningControl = {
   canDisableReasoning: true,
 };
 
+const engineBudget: ResolvedReasoningControl = {
+  kind: "budget",
+  transport: "vllm.chat.thinking-token-budget",
+  minimumBudgetTokens: 1,
+  canDisableReasoning: true,
+};
+
 describe("reasoningChoicesFor", () => {
+  it("offers a budget control's ladder, up to the uncapped xhigh", () => {
+    expect(reasoningChoicesFor(engineBudget)).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "disable",
+    ]);
+  });
+
   it("offers every portable level when the control is unknown", () => {
     expect(reasoningChoicesFor({ kind: "unknown" })).toEqual([
       "minimal",

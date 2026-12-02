@@ -109,6 +109,8 @@ export const SETTING_DESCRIPTIONS: Readonly<Record<string, string>> = {
     "Smallest thinking budget the model accepts, for `manual` and `budget`.",
   "llm.capabilityOverrides.<provider>.<model>.reasoning.maximumBudgetTokens":
     "Largest thinking budget the model accepts, for `manual` and `budget`.",
+  "llm.capabilityOverrides.<provider>.<model>.reasoning.templateReasoningEfforts":
+    "Effort names the model's chat template accepts, for `budget`. Each level also sends the nearest listed name at or above it.",
   "llm.<provider>.api_key":
     "API key for the provider, kept in the keyring when one is available. The provider's environment variable also works. See [Model providers](./providers.md).",
   "llm.<provider>.base_url": "Server address of a self-hosted provider.",

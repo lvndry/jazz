@@ -41,6 +41,19 @@ describe("clampReasoningSelection", () => {
     expect(clampReasoningSelection("disable", lowToHigh)).toBe("disable");
   });
 
+  it("fits a budget control's ladder: max runs as xhigh and minimal as low", () => {
+    const budget: ReasoningControlSurface = {
+      kind: "budget",
+      transport: "vllm.chat.thinking-token-budget",
+      minimumBudgetTokens: 1,
+      canDisableReasoning: true,
+    };
+    expect(clampReasoningSelection("max", budget)).toBe("xhigh");
+    expect(clampReasoningSelection("xhigh", budget)).toBe("xhigh");
+    expect(clampReasoningSelection("minimal", budget)).toBe("low");
+    expect(clampReasoningSelection("disable", budget)).toBe("disable");
+  });
+
   it("leaves the selection alone when there is no ladder to fit it to", () => {
     expect(clampReasoningSelection("max", { kind: "unknown" })).toBe("max");
     expect(clampReasoningSelection("max", { kind: "unsupported" })).toBe("max");

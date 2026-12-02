@@ -52,6 +52,13 @@ const GPT_6_REASONING_WITH_NONE = {
 } as const satisfies CapabilityProfile;
 
 /**
+ * vLLM's `thinking_token_budget` and llama.cpp's `reasoning_budget_tokens` take any
+ * non-negative token count, and 0 ends thinking at once. Jazz's caps start at 1024,
+ * so this floor never changes a cap; it exists because a budget profile needs one.
+ */
+const ENGINE_MINIMUM_BUDGET_TOKENS = 1;
+
+/**
  * Built-in request-control knowledge. Keep this intentionally sparse: entries
  * exist only where a provider/model's control surface is verified. A missing
  * entry means unknown, never unsupported.
@@ -97,19 +104,20 @@ export const BUILTIN_MODEL_CAPABILITY_REGISTRY = {
   llamacpp: {
     default: {
       reasoning: {
-        kind: "toggle",
+        kind: "budget",
+        minimumBudgetTokens: ENGINE_MINIMUM_BUDGET_TOKENS,
         canDisableReasoning: true,
-        transport: "openai-compatible.chat.template-enable-thinking",
+        transport: "llamacpp.chat.reasoning-budget-tokens",
       },
     },
   },
   vllm: {
     default: {
       reasoning: {
-        kind: "effort",
-        efforts: ["low", "medium", "high"],
+        kind: "budget",
+        minimumBudgetTokens: ENGINE_MINIMUM_BUDGET_TOKENS,
         canDisableReasoning: true,
-        transport: "openai-compatible.chat.reasoning-effort",
+        transport: "vllm.chat.thinking-token-budget",
       },
     },
   },
@@ -165,6 +173,10 @@ export function isTransportValidForProvider(
       );
     case "ollama":
       return transport === "ollama.chat.think";
+    case "vllm":
+      return transport === "vllm.chat.thinking-token-budget";
+    case "llamacpp":
+      return transport === "llamacpp.chat.reasoning-budget-tokens";
     default:
       return false;
   }

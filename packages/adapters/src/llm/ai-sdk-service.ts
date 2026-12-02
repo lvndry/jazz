@@ -71,7 +71,9 @@ import {
 } from "@jazz/core/types/errors";
 import type { JsonValue } from "@jazz/core/types/message";
 import {
+  CAPABILITY_REASONING_EFFORTS,
   clampReasoningSelection,
+  type CapabilityReasoningEffort,
   type ReasoningControlSurface,
   type ReasoningSelection,
 } from "@jazz/core/types/model-capabilities";
@@ -1695,23 +1697,78 @@ function buildResolvedReasoningOptions(
       return {
         [providerName]: { reasoningEffort: selection === "disable" ? "none" : selection },
       };
-    case "openai-compatible.chat.template-thinking-budget": {
-      if (selection === "disable") {
-        return undefined;
-      }
+    case "openai-compatible.chat.template-thinking-budget":
+    case "vllm.chat.thinking-token-budget":
+    case "llamacpp.chat.reasoning-budget-tokens":
+      return { [providerName]: budgetReasoningOptions(selection, control) };
+  }
+}
+
+type BudgetReasoningControl = Extract<ReasoningControlSurface, { readonly kind: "budget" }>;
+
+/**
+ * The request fields for a `budget` control. Every level sends `enable_thinking`, so a
+ * template that defaults thinking off still thinks. `xhigh` sends no cap and lets the
+ * model think as long as it chooses.
+ */
+function budgetReasoningOptions(
+  selection: ReasoningSelection,
+  control: BudgetReasoningControl,
+): ProviderOptions[string] {
+  if (selection === "disable") {
+    return { chat_template_kwargs: { enable_thinking: false } };
+  }
+  const cap =
+    selection === "xhigh"
+      ? undefined
+      : reasoningBudget(selection, control.minimumBudgetTokens, control.maximumBudgetTokens);
+  const templateEffort =
+    control.templateReasoningEfforts === undefined
+      ? undefined
+      : templateReasoningEffort(selection, control.templateReasoningEfforts);
+
+  switch (control.transport) {
+    case "vllm.chat.thinking-token-budget":
+      // vLLM forwards the top-level field into the chat template and also hands it to
+      // models served without one (gpt-oss), so it is the one place effort goes.
       return {
-        [providerName]: {
-          chat_template_kwargs: {
-            thinking_budget: reasoningBudget(
-              selection,
-              control.minimumBudgetTokens,
-              control.maximumBudgetTokens,
-            ),
-          },
+        chat_template_kwargs: { enable_thinking: true },
+        ...(templateEffort === undefined ? {} : { reasoningEffort: templateEffort }),
+        ...(cap === undefined ? {} : { thinking_token_budget: cap }),
+      };
+    case "llamacpp.chat.reasoning-budget-tokens":
+      return {
+        chat_template_kwargs: {
+          enable_thinking: true,
+          ...(templateEffort === undefined ? {} : { reasoning_effort: templateEffort }),
+        },
+        ...(cap === undefined ? {} : { reasoning_budget_tokens: cap }),
+      };
+    case "openai-compatible.chat.template-thinking-budget":
+      return {
+        chat_template_kwargs: {
+          enable_thinking: true,
+          ...(templateEffort === undefined ? {} : { reasoning_effort: templateEffort }),
+          ...(cap === undefined ? {} : { thinking_budget: cap }),
         },
       };
-    }
   }
+}
+
+/**
+ * The template effort to send for a level: the nearest accepted value at or above it,
+ * or the strongest accepted one. Leaning up is safe because the budget still caps cost.
+ */
+function templateReasoningEffort(
+  selection: Exclude<ReasoningSelection, "disable">,
+  accepted: readonly CapabilityReasoningEffort[],
+): CapabilityReasoningEffort | undefined {
+  const requestedRank = CAPABILITY_REASONING_EFFORTS.indexOf(selection);
+  const ordered = CAPABILITY_REASONING_EFFORTS.filter((effort) => accepted.includes(effort));
+  return (
+    ordered.find((effort) => CAPABILITY_REASONING_EFFORTS.indexOf(effort) >= requestedRank) ??
+    ordered.at(-1)
+  );
 }
 
 /**
@@ -1889,31 +1946,6 @@ export function buildProviderOptions(
           cerebras: {
             reasoningEffort,
           },
-        };
-      }
-      break;
-    }
-    case "llamacpp": {
-      if (reasoningEffort === "disable") {
-        return {
-          llamacpp: {
-            chat_template_kwargs: { enable_thinking: false },
-          },
-        };
-      }
-      if (reasoningEffort) {
-        return {
-          llamacpp: {
-            chat_template_kwargs: { enable_thinking: true },
-          },
-        };
-      }
-      break;
-    }
-    case "vllm": {
-      if (reasoningEffort) {
-        return {
-          vllm: { reasoningEffort: reasoningEffort === "disable" ? "none" : reasoningEffort },
         };
       }
       break;
@@ -2188,6 +2220,30 @@ class AISDKService implements LLMService {
       const modelInfo = await this.resolveModelInfo(providerName, modelId, signal);
       return this.resolveCapabilities(providerName, modelId, modelInfo).reasoning;
     });
+
+  /** Records how a request's reasoning level went on the wire, for debugging a model's thinking. */
+  private logReasoningRequest(
+    providerName: ProviderName,
+    modelId: ModelName,
+    requested: ReasoningSelection | undefined,
+    control: ReasoningControlSurface | { readonly kind: "unknown" },
+    providerOptions: ProviderOptions | undefined,
+  ): void {
+    if (requested === undefined) {
+      return;
+    }
+    Effect.runFork(
+      this.logger.debug("Reasoning request options", {
+        provider: providerName,
+        model: modelId,
+        requested,
+        effective: clampReasoningSelection(requested, control),
+        controlKind: control.kind,
+        ...("transport" in control ? { transport: control.transport } : {}),
+        sent: providerOptions ?? null,
+      }),
+    );
+  }
 
   /** Log once per provider, model, and requested level when the model cannot honor it as asked. */
   private reportReasoningClamp(
@@ -2534,6 +2590,13 @@ class AISDKService implements LLMService {
           providerName,
           options,
           resolvedCapabilities.reasoning,
+        );
+        this.logReasoningRequest(
+          providerName,
+          options.model,
+          options.reasoning,
+          resolvedCapabilities.reasoning,
+          providerOptions,
         );
 
         const messageConversionStart = Date.now();
@@ -2890,6 +2953,13 @@ class AISDKService implements LLMService {
           providerName,
           options,
           resolvedCapabilities.reasoning,
+        );
+        this.logReasoningRequest(
+          providerName,
+          options.model,
+          options.reasoning,
+          resolvedCapabilities.reasoning,
+          providerOptions,
         );
 
         // Message conversion timing
