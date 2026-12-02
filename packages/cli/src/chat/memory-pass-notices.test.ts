@@ -26,7 +26,10 @@ describe("announceMemoryPassNotice", () => {
     const stderr: string[] = [];
 
     Effect.runSync(
-      announceMemoryPassNotice(terminal, (line) => stderr.push(line))("waiting", "info"),
+      announceMemoryPassNotice(terminal, { quiet: false }, (line) => stderr.push(line))(
+        "waiting",
+        "info",
+      ),
     );
 
     expect(shown).toEqual(["info: waiting"]);
@@ -38,18 +41,39 @@ describe("announceMemoryPassNotice", () => {
     const stderr: string[] = [];
 
     Effect.runSync(
-      announceMemoryPassNotice(terminal, (line) => stderr.push(line))("waiting", "info"),
+      announceMemoryPassNotice(terminal, { quiet: false }, (line) => stderr.push(line))(
+        "waiting",
+        "info",
+      ),
     );
 
     expect(shown).toEqual([]);
     expect(stderr).toEqual(["waiting\n"]);
   });
 
+  it("says nothing under --output quiet", () => {
+    for (const isInteractive of [true, false]) {
+      const { shown, terminal } = recordingTerminal(isInteractive);
+      const stderr: string[] = [];
+      const announce = announceMemoryPassNotice(terminal, { quiet: true }, (line) =>
+        stderr.push(line),
+      );
+
+      Effect.runSync(announce("waiting", "info"));
+      Effect.runSync(announce("stopped", "warning"));
+
+      expect(shown).toEqual([]);
+      expect(stderr).toEqual([]);
+    }
+  });
+
   it("sends warnings through the terminal's warning channel either way", () => {
     for (const isInteractive of [true, false]) {
       const { shown, terminal } = recordingTerminal(isInteractive);
 
-      Effect.runSync(announceMemoryPassNotice(terminal, () => {})("stopped", "warning"));
+      Effect.runSync(
+        announceMemoryPassNotice(terminal, { quiet: false }, () => {})("stopped", "warning"),
+      );
 
       expect(shown).toEqual(["warn: stopped"]);
     }

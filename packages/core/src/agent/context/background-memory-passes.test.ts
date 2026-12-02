@@ -198,25 +198,27 @@ describe("background memory passes", () => {
     ]);
   });
 
-  it("skips a pass whose messages would go past the held character budget", async () => {
+  it("skips a pass whose messages or tail would go past the held character budget", async () => {
     const release = Effect.runSync(Deferred.make<void>());
-    const headroom = 10;
+    const serializedSize = (message: ChatMessage) => JSON.stringify(message).length;
+    const fitsExactly = serializedSize(userMessage("message"));
+    const envelope = serializedSize(userMessage(""));
     await run(
       startBackgroundMemoryPass(
         "conversation-a",
         {
-          messages: [userMessage("x".repeat(MAX_HELD_MESSAGE_CHARACTERS - headroom))],
+          messages: [userMessage("x".repeat(MAX_HELD_MESSAGE_CHARACTERS - fitsExactly - envelope))],
           laterMessages: [],
         },
         () => Deferred.await(release),
       ),
     );
 
-    await run(startPass("conversation-b", Effect.void).pipe(Effect.asVoid));
+    await run(startPass("conversation-b", Effect.void));
     await run(
       startBackgroundMemoryPass(
         "conversation-c",
-        { messages: [userMessage("y".repeat(headroom + 1))], laterMessages: [] },
+        { messages: [], laterMessages: [userMessage("tail")] },
         () => Effect.void,
       ),
     );

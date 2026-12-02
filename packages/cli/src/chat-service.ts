@@ -70,6 +70,7 @@ import { PluginRuntimeServiceTag } from "@jazz/core/interfaces/plugin-runtime";
 import { type PresentationService } from "@jazz/core/interfaces/presentation";
 import { TerminalServiceTag, type TerminalService } from "@jazz/core/interfaces/terminal";
 import { type ToolRegistry, type ToolRequirements } from "@jazz/core/interfaces/tool-registry";
+import { resolveDisplayConfig } from "@jazz/core/presentation/display-config";
 import type { SkillService } from "@jazz/core/skills/skill-service";
 import {
   type CapCheck,
@@ -1941,7 +1942,11 @@ export class ChatServiceImpl implements ChatService {
       yield* stopBackgroundWork;
       yield* emitLifecycle("session-end");
       yield* saveSession(conversationHistory, { uiTranscript: uiTranscriptFromStore() });
-      yield* finishMemoryPassesBeforeExit(announceMemoryPassNotice(terminal));
+      yield* finishMemoryPassesBeforeExit(
+        announceMemoryPassNotice(terminal, {
+          quiet: resolveDisplayConfig(appConfig).mode === "quiet",
+        }),
+      );
       if (!ephemeral && sessionTurnCount > 0) {
         yield* reflectInBackground(agent.id, conversationId, configPath);
       }

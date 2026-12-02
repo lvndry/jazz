@@ -42,7 +42,10 @@ type MemoryPassListener = (passes: readonly RunningMemoryPass[]) => void;
 interface PendingSlice {
   readonly messageChunks: (readonly ChatMessage[])[];
   messageCount: number;
-  characters: number;
+  /** What the chunks, summary and tail keep alive, by {@link retainedCharactersOf}. */
+  chunkCharacters: number;
+  laterCharacters: number;
+  summaryCharacters: number;
   /** The first compaction's: the summary of what came before every chunk. */
   readonly earlierSummary?: string;
   /** The newest compaction's verbatim tail: the conversation as it now stands. */
@@ -75,10 +78,11 @@ export const MAX_MEMORY_PASSES_IN_FLIGHT = 4;
 export const MAX_COMPACTIONS_PER_PASS = 4;
 
 /**
- * Message characters every held pass may keep alive together. The pass and compaction counts
- * bound how many slices are held, not how large one is: a single pasted file or tool result can
- * outweigh a whole conversation. About four 1M-token windows of text at ~4 characters per token;
- * a compaction whose slice would go past it skips its pass.
+ * Characters every held pass may keep alive together: messages to scan, the earlier summary and the
+ * verbatim tail, each message whole (tool calls, reasoning, attachments). The pass and compaction
+ * counts bound how many slices are held, not how large one is: a single pasted file or tool result
+ * can outweigh a whole conversation. About four 1M-token windows of text at ~4 characters per
+ * token; a compaction whose slice would go past it skips its pass.
  */
 export const MAX_HELD_MESSAGE_CHARACTERS = 16 * 1024 * 1024;
 
@@ -128,23 +132,44 @@ function notifyListeners(): void {
   }
 }
 
-function charactersOf(messages: readonly ChatMessage[]): number {
-  return messages.reduce((total, message) => total + message.content.length, 0);
+/** A message's whole serialized size, so fields outside `content` count too. */
+function retainedCharactersOf(messages: readonly ChatMessage[]): number {
+  return messages.reduce((total, message) => total + JSON.stringify(message).length, 0);
+}
+
+function pendingCharacters(pending: PendingSlice): number {
+  return pending.chunkCharacters + pending.laterCharacters + pending.summaryCharacters;
 }
 
 function heldCharacters(): number {
   let total = 0;
   for (const registered of registeredPasses.values()) {
-    total += registered.pending.characters;
+    total += pendingCharacters(registered.pending);
   }
   return total;
 }
 
-function pendingSliceOf(slice: MemoryPassSlice, characters: number): PendingSlice {
+interface SliceCharacters {
+  readonly messages: number;
+  readonly later: number;
+  readonly summary: number;
+}
+
+function sliceCharactersOf(slice: MemoryPassSlice): SliceCharacters {
+  return {
+    messages: retainedCharactersOf(slice.messages),
+    later: retainedCharactersOf(slice.laterMessages),
+    summary: slice.earlierSummary?.length ?? 0,
+  };
+}
+
+function pendingSliceOf(slice: MemoryPassSlice, characters: SliceCharacters): PendingSlice {
   return {
     messageChunks: [slice.messages],
     messageCount: slice.messages.length,
-    characters,
+    chunkCharacters: characters.messages,
+    laterCharacters: characters.later,
+    summaryCharacters: characters.summary,
     ...(slice.earlierSummary === undefined ? {} : { earlierSummary: slice.earlierSummary }),
     laterMessages: slice.laterMessages,
   };
@@ -158,12 +183,13 @@ function pendingSliceOf(slice: MemoryPassSlice, characters: number): PendingSlic
 function addToPendingSlice(
   pending: PendingSlice,
   slice: MemoryPassSlice,
-  characters: number,
+  characters: SliceCharacters,
 ): void {
   pending.messageChunks.push(slice.messages);
   pending.messageCount += slice.messages.length;
-  pending.characters += characters;
+  pending.chunkCharacters += characters.messages;
   pending.laterMessages = slice.laterMessages;
+  pending.laterCharacters = characters.later;
 }
 
 function flattenPendingSlice(pending: PendingSlice): MemoryPassSlice {
@@ -205,19 +231,25 @@ export function startBackgroundMemoryPass<R>(
 ): Effect.Effect<void, never, R | LoggerService> {
   return Effect.gen(function* () {
     const logger = yield* LoggerServiceTag;
-    const characters = charactersOf(slice.messages);
+    const characters = sliceCharactersOf(slice);
     const alreadyHeld = heldCharacters();
-    if (alreadyHeld + characters > MAX_HELD_MESSAGE_CHARACTERS) {
+    const waiting = waitingPassFor(conversationId);
+    // Joining replaces the waiting pass's tail and keeps its summary, so only the new chunk and
+    // the change in tail size add to what is held.
+    const added =
+      waiting === undefined
+        ? characters.messages + characters.later + characters.summary
+        : characters.messages + characters.later - waiting.pending.laterCharacters;
+    if (alreadyHeld + added > MAX_HELD_MESSAGE_CHARACTERS) {
       yield* logger.warn("Skipped a memory pass: its messages would go past the held budget", {
         conversationId,
         skippedMessages: slice.messages.length,
-        characters,
+        addedCharacters: added,
         alreadyHeld,
         maxHeldCharacters: MAX_HELD_MESSAGE_CHARACTERS,
       });
       return;
     }
-    const waiting = waitingPassFor(conversationId);
     if (waiting !== undefined) {
       addToPendingSlice(waiting.pending, slice, characters);
       yield* logger.debug("Memory pass joined the one waiting for this conversation", {
@@ -397,11 +429,18 @@ export function runThenFinishMemoryPasses<A, E, R>(
   announce: (notice: string, level: ExitNoticeLevel) => Effect.Effect<void>,
   timeoutMs: number = MEMORY_PASS_EXIT_WAIT_MS,
 ): Effect.Effect<A, E, R | LoggerService> {
+  const replay = (commandExit: Exit.Exit<A, E>): Effect.Effect<A, E> =>
+    Exit.match(commandExit, {
+      onSuccess: (value) => Effect.succeed(value),
+      onFailure: (cause) => Effect.failCause(cause),
+    });
   return Effect.exit(command).pipe(
     Effect.flatMap((commandExit) =>
       Exit.hasInterrupts(commandExit)
-        ? commandExit
-        : finishMemoryPassesBeforeExit(announce, timeoutMs).pipe(Effect.andThen(commandExit)),
+        ? replay(commandExit)
+        : finishMemoryPassesBeforeExit(announce, timeoutMs).pipe(
+            Effect.andThen(replay(commandExit)),
+          ),
     ),
   );
 }

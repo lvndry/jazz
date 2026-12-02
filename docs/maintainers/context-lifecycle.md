@@ -363,7 +363,7 @@ as the summary is back
 Interrupting the turn does not cancel it. Passes run one at a time per process, so back-to-back
 compactions never have two extractors queuing over the same memory topics. A compaction that lands
 while its conversation's pass still waits adds its messages to that pass, up to 4 compactions per
-pass. A process holds at most 4 passes at once, and at most 16M message characters across them;
+pass. A process holds at most 4 passes at once, and at most 16M characters of retained messages, summaries and tails across them;
 past either, a compaction skips its pass and logs a warning rather than block.
 While one runs, both chat footers show `learning`. Before the process exits it waits up to 2
 minutes for unfinished passes, printing `Still learning from earlier messages… press Ctrl+C to skip.` (on stderr when
