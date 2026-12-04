@@ -51,6 +51,7 @@ function canonicalExpression(expression: string): string {
 describe("jazz-review-gate.yml", () => {
   test("triggers on pull_request only, for every activity the gate and close jobs handle", () => {
     expect(Object.keys(workflow.on)).toEqual(["pull_request"]);
+    expect(Object.keys(workflow.on["pull_request"] ?? {})).toEqual(["types"]);
     expect([...(workflow.on["pull_request"]?.types ?? [])].sort()).toEqual([
       "closed",
       "opened",
