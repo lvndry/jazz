@@ -24,6 +24,7 @@ import * as nodeFs from "node:fs/promises";
 import * as path from "node:path";
 import {
   ARCHIVED_BATCH_RETENTION_MS,
+  CANCELLED_WHILE_RUNNING,
   COMPLETED_BATCH_ARCHIVE_GRACE_MS,
   DEFAULT_BACKOFF_INITIAL_MS,
   DEFAULT_BACKOFF_MAX_MS,
@@ -74,6 +75,7 @@ import {
 } from "@jazz/core/utils/storage";
 import { Effect, FileSystem, Layer, Option } from "effect";
 import { chatAttachmentDirectory, heldByChatElsewhere } from "@/adapters/chat-attachments";
+import { logInfo } from "@/adapters/logger";
 import { claimOwnerStatus, clearInFlight, markInFlight } from "@/adapters/runs/runs-in-flight";
 
 /** Raised for guardrail violations — genuinely unexpected conditions, not tool-result-shaped errors. */
@@ -425,11 +427,24 @@ export class JobQueueServiceImpl implements JobQueueService {
           }
 
           const now = Date.now();
-          const jobs = batch.jobs.map((job) =>
-            job.status === "pending"
-              ? { ...job, status: "cancelled" as const, updatedAt: now }
-              : job,
-          );
+          const stoppedRunning = batch.jobs.filter((job) => job.status === "running").length;
+          const jobs = batch.jobs.map((job): JobRecord => {
+            if (job.status === "pending") {
+              return { ...job, status: "cancelled", updatedAt: now };
+            }
+            if (job.status === "running") {
+              const { leaseHolder: _leaseHolder, ...released } = job;
+              return {
+                ...released,
+                status: "cancelled",
+                lastError: CANCELLED_WHILE_RUNNING,
+                leaseOwner: null,
+                leaseExpiresAt: null,
+                updatedAt: now,
+              };
+            }
+            return job;
+          });
           const allTerminal = jobs.every((job) => isTerminalStatus(job.status));
           // The agent cancelled this batch itself, so there is nobody to fan the results in to.
           const updated: JobBatchRecord = {
@@ -440,11 +455,18 @@ export class JobQueueServiceImpl implements JobQueueService {
           };
           yield* writeBatchFile(filePath, updated);
 
+          logInfo("Job batch cancelled", {
+            agentId,
+            batchId,
+            jobCount: batch.jobs.length,
+            stoppedRunning,
+          });
           return {
             success: true,
-            message: jobs.some((job) => job.status === "running")
-              ? "Pending jobs cancelled. Jobs already running will finish naturally."
-              : "Batch cancelled.",
+            message:
+              stoppedRunning > 0
+                ? "Batch cancelled. Its running jobs are stopped within a few seconds."
+                : "Batch cancelled.",
           } satisfies CancelBatchOutcome;
         }),
       );
@@ -794,6 +816,30 @@ export function renewJobLease(
         ),
       });
       return true;
+    }),
+  );
+}
+
+/**
+ * Whether a running job is still this worker's, read without taking the batch lock: the cheap
+ * check a worker repeats between lease renewals so a cancel stops its command within seconds.
+ * A batch file that cannot be read right now counts as still held; only a job that is gone,
+ * finished, cancelled or leased to another worker does not.
+ */
+export function isJobLeaseHeld(
+  baseJobBatchDirectory: string,
+  agentId: string,
+  batchId: string,
+  jobId: string,
+  leaseOwner: string,
+): Effect.Effect<boolean> {
+  return peekBatchFile(batchFilePath(baseJobBatchDirectory, agentId, batchId)).pipe(
+    Effect.map((batch) => {
+      if (batch === "corrupt") {
+        return true;
+      }
+      const job = batch?.jobs.find((candidate) => candidate.id === jobId);
+      return job !== undefined && job.status === "running" && job.leaseOwner === leaseOwner;
     }),
   );
 }

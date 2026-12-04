@@ -16,6 +16,7 @@ import {
   claimBatchFanIn,
   claimDueJobs,
   completeJob,
+  isJobLeaseHeld,
   jobClaimKey,
   listAgentIdsWithActiveBatches,
   listUndeliveredAgentBatches,
@@ -27,15 +28,18 @@ import {
   settleBatchFanIn,
   type ClaimedJob,
 } from "@jazz/adapters/job-queue-service";
+import { logInfo, logWarning } from "@jazz/adapters/logger";
 import { inFlight } from "@jazz/adapters/runs/runs-in-flight";
 import { tailForModel } from "@jazz/core/agent/tools/capped-output";
 import { pollUntilSuccess, type PollUntilOutcome } from "@jazz/core/agent/tools/poll-until";
 import { runShellCommand } from "@jazz/core/agent/tools/shell";
 import { toolKnownSecrets } from "@jazz/core/agent/tools/tool-secrets";
 import {
+  CANCELLED_WHILE_RUNNING,
   COMPLETED_BATCH_SWEEP_INTERVAL_MS,
   DEFAULT_BACKOFF_MAX_MS,
   DEFAULT_JOB_TIMEOUT_MS,
+  JOB_CANCEL_CHECK_INTERVAL_MS,
   WAIT_RECENT_CHECKS_KEPT,
   WORKER_POOL_SIZE,
 } from "@jazz/core/constants/job-queue";
@@ -72,7 +76,9 @@ function formatWaitLine(job: JobRecord, tail: (output: string) => string): strin
 function formatJobLine(job: JobRecord, known: readonly KnownSecret[]): string {
   const tail = (output: string): string => tailForModel(redactSecretText(output, known));
   if (job.status === "cancelled") {
-    return `- \`${job.command}\`: cancelled before it ran.`;
+    return job.lastError === CANCELLED_WHILE_RUNNING
+      ? `- \`${job.command}\`: cancelled while it ran, and stopped.`
+      : `- \`${job.command}\`: cancelled before it ran.`;
   }
   if (job.poll !== undefined) {
     return formatWaitLine(job, tail);
@@ -201,6 +207,32 @@ function heartbeat(claimed: ClaimedJob, leaseOwner: string) {
 }
 
 /**
+ * Ends once the job is no longer this worker's: cancelled by its agent, reclaimed by another
+ * worker, or its batch gone. Checked every {@link JOB_CANCEL_CHECK_INTERVAL_MS} with a lock-free
+ * read, so a cancel stops the command in seconds rather than at the next lease renewal.
+ */
+function leaseRevoked(claimed: ClaimedJob, leaseOwner: string) {
+  return Effect.sleep(Duration.millis(JOB_CANCEL_CHECK_INTERVAL_MS)).pipe(
+    Effect.andThen(
+      isJobLeaseHeld(
+        jobBatchDirectory(),
+        claimed.agentId,
+        claimed.batchId,
+        claimed.jobId,
+        leaseOwner,
+      ),
+    ),
+    Effect.repeat({ while: (stillOurs) => stillOurs }),
+    Effect.asVoid,
+  );
+}
+
+/** Ends when the job stops being this worker's, by either the lease renewal or the cancel check. */
+function leaseLost(claimed: ClaimedJob, leaseOwner: string) {
+  return Effect.raceFirst(heartbeat(claimed, leaseOwner), leaseRevoked(claimed, leaseOwner));
+}
+
+/**
  * Fastest a polling job saves its progress. A check can run every 250ms, but a viewer reads the
  * record every few seconds, so writing each one would only churn the batch file's lock.
  */
@@ -307,9 +339,32 @@ function runJobCommand(claimed: ClaimedJob, leaseOwner: string) {
 
 function runClaimedJob(claimed: ClaimedJob, leaseOwner: string) {
   return Effect.gen(function* () {
-    const outcome = yield* runJobCommand(claimed, leaseOwner).pipe(
-      Effect.raceFirst(heartbeat(claimed, leaseOwner).pipe(Effect.andThen(Effect.never))),
+    const startedAt = Date.now();
+    logInfo("Background job started", {
+      agentId: claimed.agentId,
+      batchId: claimed.batchId,
+      jobId: claimed.jobId,
+      attempt: claimed.attempt + 1,
+      polling: claimed.poll !== undefined,
+    });
+    const finished = yield* runJobCommand(claimed, leaseOwner).pipe(
+      Effect.map((outcome) => ({ kind: "finished" as const, outcome })),
+      Effect.raceFirst(
+        leaseLost(claimed, leaseOwner).pipe(Effect.as({ kind: "lease lost" as const })),
+      ),
     );
+    if (finished.kind === "lease lost") {
+      logInfo("Background job stopped", {
+        agentId: claimed.agentId,
+        batchId: claimed.batchId,
+        jobId: claimed.jobId,
+        reason: "no longer leased to this worker (cancelled, reclaimed or batch gone)",
+        polling: claimed.poll !== undefined,
+        durationMs: Date.now() - startedAt,
+      });
+      return;
+    }
+    const outcome = finished.outcome;
 
     // Recording the outcome retries on its own: a lock held for a moment by a sibling job must
     // not throw away a result that has already happened.
@@ -326,6 +381,16 @@ function runClaimedJob(claimed: ClaimedJob, leaseOwner: string) {
         ),
       ),
     );
+    logInfo("Background job finished", {
+      agentId: claimed.agentId,
+      batchId: claimed.batchId,
+      jobId: claimed.jobId,
+      success: outcome.success,
+      exitCode: outcome.result?.exitCode ?? null,
+      polling: claimed.poll !== undefined,
+      durationMs: Date.now() - startedAt,
+      batchNowComplete,
+    });
     if (batchNowComplete) {
       yield* deliverBatchFanIn(claimed.agentId, claimed.batchId);
     }
@@ -348,9 +413,13 @@ function runClaimedJobs(claimed: readonly ClaimedJob[], leaseOwner: string) {
       runClaimedJob(job, leaseOwner).pipe(
         Effect.catchCause((cause) =>
           Effect.sync(() => {
-            process.stderr.write(
-              `jazz job ${job.batchId}/${job.jobId} could not be recorded: ${Cause.pretty(cause)}\n`,
-            );
+            const error = Cause.squash(cause);
+            logWarning("Background job outcome could not be recorded", {
+              agentId: job.agentId,
+              batchId: job.batchId,
+              jobId: job.jobId,
+              errorName: error instanceof Error ? error.name : typeof error,
+            });
           }),
         ),
       ),

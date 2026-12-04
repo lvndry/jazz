@@ -29,6 +29,7 @@ import { getModelsDevMetadata } from "@/core/utils/models-dev";
 import { parseProviderModel } from "@/core/utils/provider-model";
 import { UNTRUSTED_DATA_INSTRUCTION } from "@/core/utils/untrusted-content";
 import { messageCarriesEgressTaint } from "../execution/egress-taint";
+import { telemetryErrorCategory } from "../metrics/agent-run-metrics";
 import {
   fingerprintRequest,
   isCompletedRequestPrefix,
@@ -816,6 +817,7 @@ export const Summarizer = {
         );
       }
 
+      const compactionStartedAt = Date.now();
       const attempt = yield* Effect.result(
         Summarizer.compact(
           currentMessages,
@@ -841,6 +843,8 @@ export const Summarizer = {
             attempt.failure instanceof SummaryRejectedError
               ? attempt.failure.reason
               : "summarizer_error",
+          errorCategory: telemetryErrorCategory(attempt.failure),
+          durationMs: Date.now() - compactionStartedAt,
         });
         return { kind: "failed", reason } as const;
       }
@@ -946,9 +950,15 @@ export const Summarizer = {
         DEFAULT_TOKEN_COUNTER.countMessages(currentMessages, hint) +
         DEFAULT_TOKEN_COUNTER.overheadFor(hint);
 
+      const startedAt = Date.now();
       yield* logger.info("Compacting history to preserve context...", {
+        agentId: agent.id,
+        conversationId,
         messageCount: currentMessages.length,
+        tokensBefore,
         maxTokens: contextWindowTokens,
+        prunesFirst: reduceToolResults !== undefined,
+        cacheAligned: cacheAlignment !== undefined,
       });
 
       // Lossless pre-pass before the lossy summary: a compact.tools plugin prunes stale tool
@@ -1013,7 +1023,17 @@ export const Summarizer = {
       if (messagesToSummarize.length === 0) {
         // Nothing was old enough to summarize. If the lossless pre-pass still reclaimed space,
         // return that as the outcome rather than discarding it and reporting no change.
-        if (workingMessages !== currentMessages) {
+        const prunedOnly = workingMessages !== currentMessages;
+        yield* logger.info("Compaction summary skipped", {
+          agentId: agent.id,
+          conversationId,
+          reason: prunedOnly
+            ? "nothing old enough to summarize after pruning"
+            : "nothing old enough to summarize",
+          messageCount: workingMessages.length,
+          durationMs: Date.now() - startedAt,
+        });
+        if (prunedOnly) {
           const tokensAfter =
             DEFAULT_TOKEN_COUNTER.countMessages(workingMessages, hint) +
             DEFAULT_TOKEN_COUNTER.overheadFor(hint);
@@ -1027,10 +1047,15 @@ export const Summarizer = {
         tokensBefore,
       });
 
-      yield* logger.debug("Summarizing messages from conversation", {
+      yield* logger.info("Summarizing messages from conversation", {
+        agentId: agent.id,
+        conversationId,
         totalMessages: currentMessages.length,
         messagesToSummarize: messagesToSummarize.length,
         recentKept: sanitizedRecentMessages.length,
+        pinnedKept: pinnedMessages.length,
+        hasPriorSummary: priorSummary !== undefined,
+        memoryPass: allowMemoryExtraction,
       });
 
       // Durable, user-stated facts and lessons in the messages about to be condensed are
@@ -1100,11 +1125,14 @@ export const Summarizer = {
         DEFAULT_TOKEN_COUNTER.overheadFor(hint);
 
       yield* logger.info("Context compacted successfully", {
+        agentId: agent.id,
+        conversationId,
         originalMessages: currentMessages.length,
         compactedMessages: compactedMessages.length,
         originalTokens: tokensBefore,
         compactedTokens: tokensAfter,
         tokensSaved: tokensBefore - tokensAfter,
+        durationMs: Date.now() - startedAt,
       });
 
       // Persist before it enters context. From here on this summary is folded into
@@ -1180,7 +1208,8 @@ export const Summarizer = {
         yield* logger.warn(warning, { agentId: agent.id });
       }
 
-      yield* logger.debug("Starting background context summarization", {
+      yield* logger.info("Starting background context summarization", {
+        agentId: agent.id,
         messageCount: messagesToSummarize.length,
         conversationId,
         summarizerProvider: summarizerModelConfig.provider,
@@ -1234,11 +1263,13 @@ export const Summarizer = {
                       ?.hitRate ?? 0) > 0,
                 });
         if (blocker !== undefined) {
-          yield* logger.debug("Compaction summary uses the stand-alone summarizer", {
+          yield* logger.info("Compaction summary uses the stand-alone summarizer", {
+            agentId: agent.id,
             conversationId,
             reason: blocker,
           });
         } else {
+          const alignedStartedAt = Date.now();
           const aligned = yield* requestAlignedSummary({
             alignment: cacheAligned.alignment,
             agent,
@@ -1250,18 +1281,24 @@ export const Summarizer = {
             const accepted = yield* acceptSummary(aligned).pipe(Effect.result);
             if (accepted._tag === "Success") {
               yield* logger.info("Compaction summary reused the conversation's request prefix", {
+                agentId: agent.id,
                 conversationId,
+                durationMs: Date.now() - alignedStartedAt,
               });
               return accepted.success;
             }
             yield* logger.info("Cache-aligned compaction summary fell back to the summarizer", {
+              agentId: agent.id,
               conversationId,
               reason: `summary-${accepted.failure.reason}`,
+              durationMs: Date.now() - alignedStartedAt,
             });
           } else {
             yield* logger.info("Cache-aligned compaction summary fell back to the summarizer", {
+              agentId: agent.id,
               conversationId,
               reason: aligned.reason,
+              durationMs: Date.now() - alignedStartedAt,
             });
           }
         }
@@ -1286,7 +1323,18 @@ export const Summarizer = {
       const summarizerMetadata = yield* Effect.tryPromise({
         try: () => getModelsDevMetadata(summarizerHint.modelId, summarizerModelConfig.provider),
         catch: () => new Error("Failed to fetch summarizer model metadata"),
-      }).pipe(Effect.catch(() => Effect.succeed(undefined)));
+      }).pipe(
+        Effect.catch(() =>
+          logger
+            .debug("Summarizer model metadata unavailable; sizing chunks without it", {
+              agentId: agent.id,
+              conversationId,
+              summarizerProvider: summarizerModelConfig.provider,
+              summarizerModel: summarizerHint.modelId,
+            })
+            .pipe(Effect.as(undefined)),
+        ),
+      );
 
       const summarizerWindow = resolveEffectiveContextWindow({
         provider: summarizerModelConfig.provider,
@@ -1306,6 +1354,8 @@ export const Summarizer = {
       const chunks = chunkForSummarizer(messagesToSummarize, inputBudget, summarizerHint);
       if (chunks.length > 1) {
         yield* logger.info("Folding an oversized transcript for the summarizer", {
+          agentId: agent.id,
+          conversationId,
           chunks: chunks.length,
           inputBudget,
           summarizerWindow,
@@ -1314,7 +1364,18 @@ export const Summarizer = {
       }
 
       let runningSummary = priorSummary;
-      for (const chunk of chunks) {
+      for (const [chunkIndex, chunk] of chunks.entries()) {
+        const chunkLog = {
+          agentId: agent.id,
+          conversationId,
+          chunk: chunkIndex + 1,
+          chunkCount: chunks.length,
+          messageCount: chunk.length,
+          mergesIntoSummary: runningSummary !== undefined,
+          summarizerModel: `${summarizerModelConfig.provider}/${summarizerHint.modelId}`,
+        };
+        yield* logger.info("Summarizer chunk started", chunkLog);
+        const chunkStartedAt = Date.now();
         const chunkSummary = yield* Summarizer.summarizeChunk(
           chunk,
           summarizer,
@@ -1322,7 +1383,21 @@ export const Summarizer = {
           runRecursive,
           runningSummary,
           recordedState,
+        ).pipe(
+          Effect.tapError((error) =>
+            logger.warn("Summarizer chunk failed", {
+              ...chunkLog,
+              durationMs: Date.now() - chunkStartedAt,
+              errorType: error instanceof SummaryRejectedError ? error.reason : "summarizer_error",
+              errorCategory: telemetryErrorCategory(error),
+            }),
+          ),
         );
+        yield* logger.info("Summarizer chunk finished", {
+          ...chunkLog,
+          durationMs: Date.now() - chunkStartedAt,
+          summaryChars: chunkSummary.content.length,
+        });
         runningSummary = chunkSummary;
       }
 

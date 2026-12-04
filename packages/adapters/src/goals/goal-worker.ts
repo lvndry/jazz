@@ -45,11 +45,15 @@ import { RunStoreTag } from "@jazz/core/interfaces/run-store";
 import { nextCycleBlockedBySpend } from "@jazz/core/spend/run-accounting";
 import type { Agent } from "@jazz/core/types";
 import type { ChatMessage } from "@jazz/core/types/message";
-import { toError } from "@jazz/core/utils/errors";
 import { currentProcessOwner, localOwnerStatus } from "@jazz/core/utils/process";
-import { Cause, Effect, Fiber } from "effect";
+import { Effect, Fiber } from "effect";
 import { withConversationTurn } from "@/adapters/history/conversation-lease";
 import { claimOwnerStatus, inFlight } from "@/adapters/runs/runs-in-flight";
+import {
+  causeLogFields,
+  errorLogFields,
+  refusedWriteReason,
+} from "@/adapters/runs/worker-log-fields";
 import {
   loadConversationOrNull,
   saveRunTranscript,
@@ -88,24 +92,34 @@ function endedRun(run: RunRecord | undefined): EndedRun | undefined {
 
 /**
  * Compare-and-set a goal, logging a refused write instead of failing the caller. A version
- * conflict means another writer moved the goal first and the next tick sees its state; an
- * invariant violation is a bug, and the log names it rather than leaving the goal silently
- * where it was.
+ * conflict means another writer moved the goal first and the next tick sees its state; a
+ * rejection at the expected version is an invariant violation or an I/O failure, and the log
+ * names it rather than leaving the goal silently where it was.
  */
 function writeGoal(goal: GoalRecord, next: GoalRecordInput, purpose: string) {
   return Effect.gen(function* () {
     const goals = yield* GoalStoreTag;
     const logger = yield* LoggerServiceTag;
-    yield* goals.compareAndSet(goal.goalId, goal.version, next).pipe(
-      Effect.catch((error) =>
-        logger.warn(`Could not update goal to ${purpose}`, {
-          goalId: goal.goalId,
-          from: goal.state.kind,
-          to: next.state.kind,
-          error: error.message,
-        }),
-      ),
-    );
+    const written = yield* goals.compareAndSet(goal.goalId, goal.version, next).pipe(Effect.result);
+    if (written._tag === "Success") {
+      yield* logger.debug("Goal updated", {
+        goalId: goal.goalId,
+        purpose,
+        from: goal.state.kind,
+        to: next.state.kind,
+        version: written.success.version,
+      });
+      return;
+    }
+    const stored = yield* goals.get(goal.goalId);
+    yield* logger.warn("Goal update refused", {
+      goalId: goal.goalId,
+      purpose,
+      from: goal.state.kind,
+      to: next.state.kind,
+      reason: refusedWriteReason(stored, goal.version),
+      ...errorLogFields(written.failure),
+    });
   });
 }
 
@@ -125,9 +139,11 @@ function saveGoalTranscript(
       messages,
     }).pipe(
       Effect.catch((error) =>
-        logger.warn("Could not save the goal transcript", {
+        logger.warn("Goal transcript not saved", {
           goalId: goal.goalId,
-          error: error.message,
+          conversationId: goal.conversationId,
+          messageCount: messages.length,
+          ...errorLogFields(error),
         }),
       ),
     );
@@ -206,13 +222,20 @@ function evaluateCycle(goal: GoalRecord, cycleMessages: readonly ChatMessage[]) 
       .pipe(Effect.result);
     const repairMs = Date.now() - startedAt;
     if (repaired._tag === "Failure") {
-      yield* logger.warn("Could not repair the goal cycle disposition", {
+      yield* logger.warn("Goal disposition repair failed", {
         goalId: goal.goalId,
-        error: toError(repaired.failure).message,
+        durationMs: repairMs,
+        ...errorLogFields(repaired.failure),
       });
       return { evaluation: first, repair: yield* repairSpend(agent, undefined, repairMs) };
     }
     const second = validateGoalEvaluation(repaired.success.content, goal.plan, cycleMessages);
+    yield* logger.info("Goal disposition repaired", {
+      goalId: goal.goalId,
+      valid: second.kind === "valid",
+      reportedByTool: reported !== undefined,
+      durationMs: repairMs,
+    });
     return {
       evaluation: second.kind === "valid" ? withRejection(second, first, reported) : first,
       repair: yield* repairSpend(agent, repaired.success.usage, repairMs),
@@ -255,13 +278,25 @@ export function finishCycle(
   return Effect.gen(function* () {
     const goals = yield* GoalStoreTag;
     const runs = yield* RunStoreTag;
+    const logger = yield* LoggerServiceTag;
     const goal = yield* goals.get(goalId);
     if (goal?.cycle?.runId !== runId) {
+      yield* logger.debug("Goal cycle settle skipped", {
+        goalId,
+        runId,
+        reason: goal === undefined ? "goal-missing" : "cycle-moved-on",
+      });
       return;
     }
     const run = yield* runs.get(runId);
     const ended = endedRun(run);
     if (ended === undefined) {
+      yield* logger.debug("Goal cycle settle skipped", {
+        goalId,
+        runId,
+        reason: "run-not-ended",
+        runState: run?.state.kind ?? null,
+      });
       return;
     }
     let settleGoal = goal;
@@ -276,8 +311,18 @@ export function finishCycle(
       ...(evaluation !== undefined ? { evaluation } : {}),
       ...(runCap !== undefined ? { cappedBy: runCap } : {}),
     });
+    yield* logger.info("Goal cycle settled", {
+      goalId,
+      runId,
+      run: ended.kind,
+      evaluation: evaluation?.kind ?? null,
+      disposition: evaluation?.kind === "valid" ? evaluation.evaluation.status : null,
+      cappedBy: runCap ?? null,
+      from: goal.state.kind,
+      to: next.state.kind,
+      cycles: next.usage.cycles,
+    });
     if (evaluation?.kind === "valid" && evaluation.evaluation.status === "blocked") {
-      const logger = yield* LoggerServiceTag;
       yield* logger.debug("Goal cycle reported blocked", {
         goalId: goal.goalId,
         blockerRounds: next.blockerStreak?.rounds,
@@ -297,32 +342,44 @@ export function settleParkedCycle(goalId: string, runId: string) {
   return Effect.gen(function* () {
     const goals = yield* GoalStoreTag;
     const runs = yield* RunStoreTag;
+    const logger = yield* LoggerServiceTag;
     const goal = yield* goals.get(goalId);
     const cycle = goal?.cycle;
     if (goal === undefined || cycle?.runId !== runId) {
+      yield* logger.debug("Goal parked cycle skipped", {
+        goalId,
+        runId,
+        reason: goal === undefined ? "goal-missing" : "cycle-moved-on",
+      });
       return;
     }
     const run = yield* runs.get(runId);
     if (run?.state.kind !== "input-required") {
+      yield* logger.debug("Goal parked cycle skipped", {
+        goalId,
+        runId,
+        reason: "run-not-parked",
+        runState: run?.state.kind ?? null,
+      });
       return;
     }
     const reason = run.state.pending.kind === "tool-approval" ? "approval" : "question";
     if (cycle.stopAfter === "cancel") {
+      yield* logger.info("Goal parked cycle canceled", { goalId, runId, pending: reason });
       yield* runs.transition(runId, { kind: "canceled", at: "parked" }).pipe(
         Effect.catch((error) =>
-          Effect.flatMap(LoggerServiceTag, (logger) =>
-            logger.warn("Could not cancel a canceled goal's parked run", {
-              goalId,
-              runId,
-              error: error.message,
-            }),
-          ),
+          logger.warn("Goal parked run not canceled", {
+            goalId,
+            runId,
+            ...errorLogFields(error),
+          }),
         ),
       );
       yield* finishCycle(goalId, runId, []);
       return;
     }
     if (cycle.stopAfter === "pause") {
+      yield* logger.info("Goal paused at its parked cycle", { goalId, runId, pending: reason });
       const { stopAfter: _stopAfter, ...openCycle } = cycle;
       yield* writeGoal(
         goal,
@@ -331,13 +388,22 @@ export function settleParkedCycle(goalId: string, runId: string) {
       );
       return;
     }
-    if (goal.state.kind === "active" || goal.state.kind === "awaiting-input") {
+    const alreadyWaiting = goal.state.kind === "awaiting-input" && goal.state.reason === reason;
+    if (goal.state.kind === "active" || (goal.state.kind === "awaiting-input" && !alreadyWaiting)) {
+      yield* logger.info("Goal cycle awaiting input", { goalId, runId, pending: reason });
       yield* writeGoal(
         goal,
         { ...asInput(goal), state: { kind: "awaiting-input", reason } },
         "wait for input",
       );
+      return;
     }
+    yield* logger.debug("Goal parked cycle skipped", {
+      goalId,
+      runId,
+      reason: alreadyWaiting ? "already-awaiting-input" : "goal-not-active",
+      state: goal.state.kind,
+    });
   });
 }
 
@@ -348,8 +414,10 @@ export function settleParkedCycle(goalId: string, runId: string) {
 function claimCycle(goal: GoalRecord) {
   return Effect.gen(function* () {
     const agents = yield* AgentServiceTag;
+    const logger = yield* LoggerServiceTag;
     const limit = reachedLimit(goal);
     if (limit !== undefined) {
+      yield* logger.info("Goal stopped at its cycle cap", { goalId: goal.goalId, limit });
       yield* writeGoal(
         goal,
         { ...asInput(goal), state: { kind: "budget-limited", limit } },
@@ -359,6 +427,11 @@ function claimCycle(goal: GoalRecord) {
     }
     const agent = yield* agents.getAgent(goal.agentId).pipe(Effect.result);
     if (agent._tag === "Failure") {
+      yield* logger.warn("Goal agent unavailable", {
+        goalId: goal.goalId,
+        agentId: goal.agentId,
+        ...errorLogFields(agent.failure),
+      });
       yield* writeGoal(
         goal,
         {
@@ -381,19 +454,39 @@ function claimCycle(goal: GoalRecord) {
       })
       .pipe(Effect.result);
     if (claimed._tag === "Failure") {
+      const stored = yield* goals.get(goal.goalId);
+      yield* logger.warn("Goal cycle claim refused", {
+        goalId: goal.goalId,
+        reason: refusedWriteReason(stored, goal.version),
+        ...errorLogFields(claimed.failure),
+      });
       return undefined;
     }
+    yield* logger.info("Goal cycle claimed", {
+      goalId: goal.goalId,
+      runId,
+      agentId: goal.agentId,
+      conversationId: goal.conversationId,
+      cycle: claimed.success.usage.cycles,
+      attended: goal.attendedBy !== undefined,
+    });
     return { goal: claimed.success, agent: agent.success, runId };
   });
 }
 
 function runCycle(goal: GoalRecord, agent: Agent, runId: string) {
   return Effect.gen(function* () {
+    const logger = yield* LoggerServiceTag;
     const fileSystemContext = yield* FileSystemContextServiceTag;
     const placed = yield* fileSystemContext
       .setCwd({ agentId: goal.agentId, conversationId: goal.conversationId }, goal.workingDirectory)
       .pipe(Effect.result);
     if (placed._tag === "Failure") {
+      yield* logger.warn("Goal working directory unavailable", {
+        goalId: goal.goalId,
+        runId,
+        ...errorLogFields(placed.failure),
+      });
       yield* writeGoal(
         goal,
         settleCycle(goal, {
@@ -411,6 +504,14 @@ function runCycle(goal: GoalRecord, agent: Agent, runId: string) {
       goal.conversationId,
       Effect.gen(function* () {
         const prior = yield* loadConversationOrNull(goal.agentId, goal.conversationId);
+        yield* logger.info("Goal cycle run started", {
+          goalId: goal.goalId,
+          runId,
+          agentId: goal.agentId,
+          conversationId: goal.conversationId,
+          priorMessages: prior?.messages.length ?? 0,
+        });
+        const runStartedAt = Date.now();
         const outcome = yield* runToOutcome(
           AgentRunner.run({
             agent,
@@ -426,7 +527,15 @@ function runCycle(goal: GoalRecord, agent: Agent, runId: string) {
             conversationHistory: [...(prior?.messages ?? [])],
           }),
         );
-        if (outcome.kind === "finished" && outcome.response.interrupted === true) {
+        const interrupted = outcome.kind === "finished" && outcome.response.interrupted === true;
+        yield* logger.info("Goal cycle run ended", {
+          goalId: goal.goalId,
+          runId,
+          outcome: outcome.kind,
+          interrupted,
+          durationMs: Date.now() - runStartedAt,
+        });
+        if (interrupted) {
           yield* settleInterruptedCycle(
             goal,
             runId,
@@ -439,6 +548,13 @@ function runCycle(goal: GoalRecord, agent: Agent, runId: string) {
         yield* settleRunOutcome(goal, runId, outcome, { saveOnto: prior });
         return "settled" as const;
       }),
+      {
+        onBusy: logger.info("Goal cycle waiting for its conversation", {
+          goalId: goal.goalId,
+          runId,
+          conversationId: goal.conversationId,
+        }),
+      },
     );
   });
 }
@@ -468,14 +584,19 @@ function settleInterruptedCycle(
     if (transcript !== "chat-owned" && messages.length > 0) {
       yield* saveGoalTranscript(goal, transcript.saveOnto, messages);
     }
+    const logger = yield* LoggerServiceTag;
     const current = yield* goals.get(goal.goalId);
     const cycle = current?.cycle;
     if (current === undefined || cycle?.runId !== runId) {
+      yield* logger.debug("Goal interrupted cycle skipped", {
+        goalId: goal.goalId,
+        runId,
+        reason: current === undefined ? "goal-missing" : "cycle-moved-on",
+      });
       return;
     }
     const run = yield* runs.get(runId);
-    const logger = yield* LoggerServiceTag;
-    yield* logger.debug("Settling an interrupted goal cycle", {
+    yield* logger.info("Goal cycle interrupted", {
       goalId: goal.goalId,
       runId,
       cancelCause: cause,
@@ -510,6 +631,17 @@ export function claimChatGoalTurn(goalId: string) {
     const goals = yield* GoalStoreTag;
     const goal = yield* goals.get(goalId);
     if (goal === undefined || goal.state.kind !== "active" || goal.cycle !== undefined) {
+      const logger = yield* LoggerServiceTag;
+      yield* logger.debug("Goal chat turn not claimed", {
+        goalId,
+        reason:
+          goal === undefined
+            ? "goal-missing"
+            : goal.state.kind !== "active"
+              ? "not-active"
+              : "cycle-in-flight",
+        state: goal?.state.kind ?? null,
+      });
       return undefined;
     }
     const claim = yield* claimCycle(goal);
@@ -557,17 +689,31 @@ export function settleChatGoalTurn(
  * in any other state only loses the stale mark.
  */
 function releaseAbandonedAttendance(goal: GoalRecord) {
-  const released = withoutAttendance(goal);
-  if (goal.state.kind !== "active") {
-    return writeGoal(goal, released, "forget a chat that stopped attending it");
-  }
-  return writeGoal(
-    goal,
-    goal.cycle === undefined
-      ? { ...released, state: { kind: "paused" } }
-      : { ...released, state: { kind: "stopping" }, cycle: { ...goal.cycle, stopAfter: "pause" } },
-    "pause a goal whose chat stopped",
-  );
+  return Effect.gen(function* () {
+    const logger = yield* LoggerServiceTag;
+    const released = withoutAttendance(goal);
+    yield* logger.info("Goal released by its stopped chat", {
+      goalId: goal.goalId,
+      state: goal.state.kind,
+      pausing: goal.state.kind === "active",
+      cycleOpen: goal.cycle !== undefined,
+    });
+    if (goal.state.kind !== "active") {
+      yield* writeGoal(goal, released, "forget a chat that stopped attending it");
+      return;
+    }
+    yield* writeGoal(
+      goal,
+      goal.cycle === undefined
+        ? { ...released, state: { kind: "paused" } }
+        : {
+            ...released,
+            state: { kind: "stopping" },
+            cycle: { ...goal.cycle, stopAfter: "pause" },
+          },
+      "pause a goal whose chat stopped",
+    );
+  });
 }
 
 function settleRunOutcome(
@@ -607,57 +753,73 @@ function settleRunOutcome(
  * cancel already requested on it is applied.
  */
 function settleUnverifiableCycle(goal: GoalRecord) {
-  return writeGoal(
-    goal,
-    settleCycle(goal, {
-      run: { kind: "missing" },
-      unchecked:
-        "Jazz cannot tell whether the process running this cycle is still working (it ran on another host, or its process cannot be inspected); check for side effects before continuing.",
-    }),
-    "stop a cycle whose owner cannot be verified",
-  );
+  return Effect.gen(function* () {
+    const logger = yield* LoggerServiceTag;
+    yield* logger.warn("Goal cycle owner unverifiable", {
+      goalId: goal.goalId,
+      runId: goal.cycle?.runId ?? null,
+    });
+    yield* writeGoal(
+      goal,
+      settleCycle(goal, {
+        run: { kind: "missing" },
+        unchecked:
+          "Jazz cannot tell whether the process running this cycle is still working (it ran on another host, or its process cannot be inspected); check for side effects before continuing.",
+      }),
+      "stop a cycle whose owner cannot be verified",
+    );
+  });
 }
 
 function settleDeadWorkingRun(goal: GoalRecord, run: RunRecord) {
   return Effect.gen(function* () {
     const runs = yield* RunStoreTag;
+    const logger = yield* LoggerServiceTag;
     if (run.state.kind !== "working") {
       return;
     }
     const recovery = run.state.recovery;
     if (recovery !== undefined) {
+      yield* logger.info("Goal resumed run reparked after its process stopped", {
+        goalId: goal.goalId,
+        runId: run.runId,
+      });
       yield* runs.transition(run.runId, reparkedState(recovery));
       yield* settleParkedCycle(goal.goalId, run.runId);
       return;
     }
     const error = "the process running it stopped";
-    const logger = yield* LoggerServiceTag;
-    yield* logger.debug("Settling a goal cycle whose process stopped", {
+    yield* logger.info("Goal cycle process stopped", {
       goalId: goal.goalId,
       runId: run.runId,
       cancelCause: "shutdown",
     });
-    yield* runs
-      .transition(run.runId, { kind: "failed", cause: "interrupted", error })
-      .pipe(Effect.catch(() => Effect.void));
+    yield* runs.transition(run.runId, { kind: "failed", cause: "interrupted", error }).pipe(
+      Effect.catch((transitionError) =>
+        logger.warn("Goal run not marked interrupted", {
+          goalId: goal.goalId,
+          runId: run.runId,
+          ...errorLogFields(transitionError),
+        }),
+      ),
+    );
     yield* finishCycle(goal.goalId, run.runId, []);
   });
 }
 
 /**
- * Whether a spend cap holds the goal's next cycle back. The goal stays active and its next
- * cycle starts on the first tick after the cap clears (a new day or month, or a raised
+ * The spend cap that holds the goal's next cycle back, if any. The goal stays active and its
+ * next cycle starts on the first tick after the cap clears (a new day or month, or a raised
  * cap); the notify targets hear about it once per cap and window.
  */
 function spendBlocksNextCycle(goal: GoalRecord) {
   return Effect.gen(function* () {
     const appConfig = yield* (yield* AgentConfigServiceTag).appConfig;
-    const blocked = yield* nextCycleBlockedBySpend({
+    return yield* nextCycleBlockedBySpend({
       agentId: goal.agentId,
       origin: { source: "goal", name: goalName(goal) },
       appConfig,
     });
-    return blocked !== undefined;
   });
 }
 
@@ -679,26 +841,57 @@ export function runDueGoals(options: { readonly startNew?: boolean } = {}) {
         if (goal.attendedBy !== undefined) {
           if (localOwnerStatus(goal.attendedBy) === "gone") {
             yield* releaseAbandonedAttendance(goal);
+            return;
           }
+          yield* logger.debug("Goal skipped", { goalId: goal.goalId, reason: "attended" });
           return;
         }
         const cycle = goal.cycle;
         if (cycle === undefined) {
-          if (goal.state.kind !== "active" || options.startNew === false) {
+          if (goal.state.kind !== "active") {
+            yield* logger.debug("Goal skipped", {
+              goalId: goal.goalId,
+              reason: "not-active",
+              state: goal.state.kind,
+            });
             return;
           }
-          if (yield* spendBlocksNextCycle(goal)) {
+          if (options.startNew === false) {
+            yield* logger.debug("Goal skipped", { goalId: goal.goalId, reason: "daemon-paused" });
+            return;
+          }
+          const spendBlock = yield* spendBlocksNextCycle(goal);
+          if (spendBlock !== undefined) {
+            yield* logger.debug("Goal skipped", {
+              goalId: goal.goalId,
+              reason: "spend-cap",
+              capState: spendBlock.check.kind,
+              capScope: spendBlock.check.scope.kind,
+              capPeriod: spendBlock.check.period,
+              capMeasure: spendBlock.check.measure,
+            });
             return;
           }
           const claim = yield* claimCycle(goal);
           if (claim !== undefined) {
+            const claimedAt = Date.now();
             started.push(
               yield* inFlight(claim.runId, runCycle(claim.goal, claim.agent, claim.runId)).pipe(
+                Effect.tap((result) =>
+                  logger.info("Goal cycle finished", {
+                    goalId: goal.goalId,
+                    runId: claim.runId,
+                    result,
+                    durationMs: Date.now() - claimedAt,
+                  }),
+                ),
                 Effect.asVoid,
                 Effect.catchCause((cause) =>
-                  logger.warn("Goal cycle failed to settle", {
+                  logger.error("Goal cycle failed to settle", {
                     goalId: goal.goalId,
-                    error: Cause.pretty(cause),
+                    runId: claim.runId,
+                    durationMs: Date.now() - claimedAt,
+                    ...causeLogFields(cause),
                   }),
                 ),
                 Effect.forkDetach,
@@ -709,6 +902,11 @@ export function runDueGoals(options: { readonly startNew?: boolean } = {}) {
         }
         const cycleOwner = claimOwnerStatus(cycle.owner, cycle.runId);
         if (cycleOwner === "alive") {
+          yield* logger.debug("Goal skipped", {
+            goalId: goal.goalId,
+            runId: cycle.runId,
+            reason: "cycle-in-flight",
+          });
           return;
         }
         if (cycleOwner === "unverifiable") {
@@ -723,9 +921,22 @@ export function runDueGoals(options: { readonly startNew?: boolean } = {}) {
               cause: "error",
               error: "the process that submitted it stopped before it started",
             })
-            .pipe(Effect.catch(() => Effect.void));
+            .pipe(
+              Effect.catch((error) =>
+                logger.warn("Goal run not marked failed", {
+                  goalId: goal.goalId,
+                  runId: run.runId,
+                  ...errorLogFields(error),
+                }),
+              ),
+            );
         }
         if (run === undefined || run.state.kind === "submitted") {
+          yield* logger.info("Goal cycle never started", {
+            goalId: goal.goalId,
+            runId: cycle.runId,
+            runState: run?.state.kind ?? "missing",
+          });
           yield* finishCycle(goal.goalId, cycle.runId, []);
           return;
         }
@@ -735,6 +946,12 @@ export function runDueGoals(options: { readonly startNew?: boolean } = {}) {
             yield* settleDeadWorkingRun(goal, run);
           } else if (runOwner === "unverifiable") {
             yield* settleUnverifiableCycle(goal);
+          } else {
+            yield* logger.debug("Goal skipped", {
+              goalId: goal.goalId,
+              runId: cycle.runId,
+              reason: "run-in-flight",
+            });
           }
           return;
         }
@@ -742,6 +959,11 @@ export function runDueGoals(options: { readonly startNew?: boolean } = {}) {
           yield* settleParkedCycle(goal.goalId, cycle.runId);
           return;
         }
+        yield* logger.debug("Goal cycle settling from its run record", {
+          goalId: goal.goalId,
+          runId: cycle.runId,
+          runState: run.state.kind,
+        });
         const prior = yield* loadConversationOrNull(goal.agentId, goal.conversationId);
         yield* finishCycle(
           goal.goalId,
@@ -750,10 +972,15 @@ export function runDueGoals(options: { readonly startNew?: boolean } = {}) {
         );
       }).pipe(
         Effect.catchCause((cause) =>
-          logger.warn("Goal tick failed", { goalId: goal.goalId, error: Cause.pretty(cause) }),
+          logger.error("Goal tick failed", { goalId: goal.goalId, ...causeLogFields(cause) }),
         ),
       );
     }
+    yield* logger.debug("Goal tick", {
+      candidates: candidates.length,
+      started: started.length,
+      startNew: options.startNew !== false,
+    });
     return started;
   });
 }
@@ -773,6 +1000,14 @@ export function resumeGoalRun(options: ResumeRunOptions) {
     const goal = candidates.find((candidate) => candidate.cycle?.runId === options.runId);
     if (goal === undefined) {
       return undefined;
+    }
+    const logger = yield* LoggerServiceTag;
+    if (goal.state.kind === "paused" || goal.state.kind === "stopping") {
+      yield* logger.info("Goal run answer refused", {
+        goalId: goal.goalId,
+        runId: options.runId,
+        reason: goal.state.kind,
+      });
     }
     if (goal.state.kind === "paused") {
       return {
@@ -798,11 +1033,24 @@ export function resumeGoalRun(options: ResumeRunOptions) {
       })
       .pipe(Effect.result);
     if (working._tag === "Failure") {
+      const stored = yield* goals.get(goal.goalId);
+      yield* logger.warn("Goal run answer refused", {
+        goalId: goal.goalId,
+        runId: options.runId,
+        reason: refusedWriteReason(stored, goal.version),
+        ...errorLogFields(working.failure),
+      });
       return {
         kind: "blocked",
         reason: `Goal ${goal.goalId} changed while answering; check /goal list and retry.`,
       } as const;
     }
+    yield* logger.info("Goal parked run resumed", {
+      goalId: goal.goalId,
+      runId: options.runId,
+      from: goal.state.kind,
+    });
+    const resumedAt = Date.now();
     const outcome = yield* withConversationTurn(
       goal.agentId,
       goal.conversationId,
@@ -812,11 +1060,24 @@ export function resumeGoalRun(options: ResumeRunOptions) {
           options.runId,
           Effect.gen(function* () {
             const settled = yield* runToOutcome(resumeRun({ ...options, startedBy: "goal" }));
+            yield* logger.info("Goal resumed run ended", {
+              goalId: goal.goalId,
+              runId: options.runId,
+              outcome: settled.kind,
+              durationMs: Date.now() - resumedAt,
+            });
             yield* settleRunOutcome(working.success, options.runId, settled, { saveOnto: prior });
             return settled;
           }),
         );
       }),
+      {
+        onBusy: logger.info("Goal resumed run waiting for its conversation", {
+          goalId: goal.goalId,
+          runId: options.runId,
+          conversationId: goal.conversationId,
+        }),
+      },
     );
     return { kind: "resumed", owner: { goalId: goal.goalId }, outcome } as const;
   });

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { MCPJSONSchema } from "@/core/types/mcp";
+import { processLog } from "@/core/utils/process-log";
 
 /**
  * Convert MCP JSON Schema to Zod schema
@@ -366,9 +367,10 @@ export function convertMCPSchemaToZod(mcpSchema: unknown, toolName?: string): z.
   if (schema.$ref) {
     // $ref is not fully supported - would need a schema registry to resolve
     // Return unknown to allow any value
-    console.warn(
-      `[MCP Schema Converter] $ref not supported: ${schema.$ref}${toolName ? ` (tool: ${toolName})` : ""}`,
-    );
+    processLog("warn", "MCP schema $ref not supported; accepting any value", {
+      ref: schema.$ref,
+      ...(toolName !== undefined ? { toolName } : {}),
+    });
     return z.unknown();
   }
 

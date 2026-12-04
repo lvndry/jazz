@@ -553,14 +553,14 @@ export class ToolExecutor {
         }
         const args = parsedArguments.args;
 
-        yield* logger.logToolCall(name, args);
-
         // Look up tool metadata for UI hints
         const registry = yield* ToolRegistryTag;
         const toolMeta = yield* registry
           .getTool(name)
           .pipe(Effect.catch(() => Effect.succeed(undefined)));
         telemetryToolName = toolMeta?.name ?? "unknown";
+
+        yield* logger.logToolCall(toolMeta?.name, args);
         const isLongRunning = toolMeta?.longRunning === true;
 
         // Hidden tools are refused in executeTool unless allowHiddenExecute is set.
@@ -1158,6 +1158,7 @@ export class ToolExecutor {
           agentId,
           conversationId,
           toolCallId: toolCall.id,
+          toolName: telemetryToolName,
           errorType: telemetryErrorCategory(error),
         });
 

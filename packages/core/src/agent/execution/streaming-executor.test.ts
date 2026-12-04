@@ -9,7 +9,7 @@ import { GoalStoreTag } from "../../interfaces/goal-store";
 import { JobQueueServiceTag } from "../../interfaces/job-queue-service";
 import type { LLMService } from "../../interfaces/llm";
 import { LLMServiceTag } from "../../interfaces/llm";
-import { LoggerServiceTag } from "../../interfaces/logger";
+import { LoggerServiceTag, type LoggerService } from "../../interfaces/logger";
 import { MCPServerManagerTag } from "../../interfaces/mcp-server";
 import { MemoryServiceTag } from "../../interfaces/memory-service";
 import { OccupancyServiceTag } from "../../interfaces/occupancy";
@@ -27,6 +27,7 @@ import type { RecursiveRunner } from "../context/summarizer";
 import { createAgentRunMetrics } from "../metrics/agent-run-metrics";
 import { createRetryWasteTally, SUBSTANTIAL_STREAMED_CHARS } from "../metrics/failed-attempts";
 import { createSubagentSupervisor } from "../subagents/supervisor";
+import { recordingLogger } from "../test-logger";
 import type { AgentRunContext, AgentRunnerOptions, AgentResponse } from "../types";
 import { executeWithStreaming } from "./streaming-executor";
 import { ToolExecutor } from "./tool-executor";
@@ -643,8 +644,11 @@ function makeStreamingHarness(input: {
   readonly maxRetries?: number;
   readonly maxDurationMs?: number;
   readonly onRetryAnnounced?: () => void;
+  readonly logger?: LoggerService;
+  readonly userText?: string;
 }) {
   const interrupt: { current: (() => void) | null } = { current: null };
+  const userText = input.userText ?? "hello";
   const events: StreamEvent[] = [];
   const renderer = {
     handleEvent: (event: StreamEvent) => Effect.sync(() => void events.push(event)),
@@ -669,12 +673,12 @@ function makeStreamingHarness(input: {
     createdAt: new Date(),
     updatedAt: new Date(),
   } as any;
-  const options: AgentRunnerOptions = { conversationId: "conv-1", agent, userInput: "hello" };
+  const options: AgentRunnerOptions = { conversationId: "conv-1", agent, userInput: userText };
   const runContext: AgentRunContext = {
     actualConversationId: "conv-1",
     context: { agentId: "agent-1", conversationId: "conv-1", unrestrictedTools: true },
     tools: [],
-    messages: [{ role: "user", content: "hello" }],
+    messages: [{ role: "user", content: userText }],
     runMetrics: createAgentRunMetrics({
       agent,
       conversationId: "conv-1",
@@ -699,7 +703,7 @@ function makeStreamingHarness(input: {
     maxRetries: input.maxRetries ?? 1,
   };
   const layer = Layer.mergeAll(
-    Layer.succeed(LoggerServiceTag, mockLogger),
+    Layer.succeed(LoggerServiceTag, input.logger ?? mockLogger),
     Layer.succeed(PresentationServiceTag, presentationService),
     Layer.succeed(LLMServiceTag, input.llmService),
     Layer.succeed(ToolRegistryTag, mockToolRegistry),
@@ -1026,6 +1030,39 @@ describe("executeWithStreaming retries", () => {
 
     expect(result.content).toBe("from the fallback");
     expect(fallbackAttempts).toBe(1);
+  });
+
+  it("logs failed attempts by number and category, never the provider's text or the user's", async () => {
+    const providerText = new LLMRequestError({
+      provider: "openai",
+      message: "Invalid value in messages[0]: PRIVATE-PROVIDER-ECHO",
+      statusCode: 503,
+      retryAfterMs: 0,
+    });
+    const { logger, entries } = recordingLogger();
+    const harness = makeStreamingHarness({
+      maxRetries: 5,
+      logger,
+      userText: "PRIVATE-USER-TEXT",
+      llmService: scriptedLLMService(
+        () => failingStream(providerText),
+        () => Effect.succeed(completeResponse("from the fallback")),
+      ),
+    });
+
+    await harness.run();
+
+    const attempts = entries.filter((entry) => entry.message === "Model attempt failed");
+    expect(attempts.length).toBeGreaterThan(0);
+    expect(attempts.every((entry) => entry.level === "warn")).toBe(true);
+    expect(attempts.map((entry) => entry.meta?.["attempt"])).toEqual(
+      attempts.map((_, index) => index + 1),
+    );
+    const requestError = entries.find((entry) => entry.message === "LLM request error");
+    expect(requestError?.meta?.["statusCode"]).toBe(503);
+    const logged = JSON.stringify(entries);
+    expect(logged).not.toContain("PRIVATE-PROVIDER-ECHO");
+    expect(logged).not.toContain("PRIVATE-USER-TEXT");
   });
 
   it("falls back after a single idle stall instead of streaming the same request again", async () => {

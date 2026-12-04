@@ -165,6 +165,14 @@ export function requestAlignedSummary(
 
     const summaryCacheScope: PromptCacheScope = { ...cacheScope, emit: undefined };
     yield* observePromptCache(summaryCacheScope, tools, messages);
+    yield* logger.info("Cache-aligned compaction summary requested", {
+      agentId: agent.id,
+      conversationId: cacheScope.runMetrics.conversationId,
+      provider: cacheScope.provider,
+      model: cacheScope.model,
+      messageCount: messages.length,
+      timeoutSeconds: LLM_TIMEOUT_SECONDS,
+    });
     const startedAt = Date.now();
     const attempt = yield* llmService
       .createChatCompletion(
@@ -194,8 +202,10 @@ export function requestAlignedSummary(
         false,
       );
       yield* logger.warn("Cache-aligned compaction summary request failed", {
+        agentId: agent.id,
         conversationId: cacheScope.runMetrics.conversationId,
         errorCategory: telemetryErrorCategory(attempt.failure),
+        durationMs: Date.now() - startedAt,
       });
       return { kind: "fallback", reason: "request-failed" } as const;
     }

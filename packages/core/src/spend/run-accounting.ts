@@ -21,11 +21,12 @@ import type { RunCost } from "@/core/agent/metrics/agent-run-metrics";
 import { isRunParkRequested } from "@/core/agent/run/park-signal";
 import { capLifted, parkedRunWaitingItem } from "@/core/daemon/attention";
 import { daemonStatePath, readDaemonStateFile } from "@/core/daemon/daemon-state";
+import { logWhenProvided } from "@/core/interfaces/logger";
 import type { NotifyEvent } from "@/core/notify/events";
 import { enqueueNotification, notifyTargets } from "@/core/notify/outbox";
 import type { AppConfig } from "@/core/types/config";
 import { GenerationInterruptedError } from "@/core/types/errors";
-import { toError } from "@/core/utils/errors";
+import { errorLogFields, toError } from "@/core/utils/errors";
 import { getJazzHomeDirectory } from "@/core/utils/paths";
 import {
   type BlockingCap,
@@ -94,7 +95,14 @@ function shouldAccount(input: RunAccountingInput): boolean {
 function reportAccountingError(what: string, error: unknown): Effect.Effect<void> {
   return Effect.sync(() => {
     process.stderr.write(`[jazz] Could not ${what}: ${toError(error).message}\n`);
-  });
+  }).pipe(
+    Effect.andThen(
+      logWhenProvided("warn", "Spend accounting step failed", {
+        operation: what,
+        ...errorLogFields(error),
+      }),
+    ),
+  );
 }
 
 /** Tell the notify targets once per cap and window that a run was refused. */
@@ -149,6 +157,15 @@ function resolveAgentName(input: RunAccountingInput): Effect.Effect<string | und
 export function guardRunStart(input: RunAccountingInput): Effect.Effect<CapCheck, Error> {
   return Effect.gen(function* () {
     if (!shouldAccount(input) || input.origin.source === "resume") {
+      yield* logWhenProvided("debug", "Spend cap check skipped", {
+        agentId: input.agentId,
+        source: input.origin.source,
+        reason: input.internal
+          ? "internal_run"
+          : input.origin.source === "resume"
+            ? "resumed_run"
+            : "recorded_by_parent",
+      });
       return { kind: "clear" } as const;
     }
     const agentName = yield* resolveAgentName(input);
@@ -168,13 +185,40 @@ export function guardRunStart(input: RunAccountingInput): Effect.Effect<CapCheck
     ).pipe(
       Effect.catch((error) =>
         reportAccountingError("read the spend ledger", error).pipe(
+          Effect.andThen(
+            logWhenProvided("warn", "Spend cap check failed open", {
+              agentId: input.agentId,
+              source: input.origin.source,
+              reason: "ledger_unreadable",
+            }),
+          ),
           Effect.as<CapCheck>({ kind: "clear" }),
         ),
       ),
     );
-    if (check.kind === "clear" || !input.unattended) {
+    const capFields = {
+      agentId: input.agentId,
+      source: input.origin.source,
+      unattended: input.unattended,
+      reserved: input.unattended && input.reservationId !== undefined,
+      machineCapLifted: options.machineCapLifted,
+    };
+    if (check.kind === "clear") {
+      yield* logWhenProvided("debug", "Spend cap check clear", capFields);
       return check;
     }
+    const blockingFields = {
+      ...capFields,
+      check: check.kind,
+      scope: check.scope.kind,
+      period: check.period,
+      measure: check.measure,
+    };
+    if (!input.unattended) {
+      yield* logWhenProvided("info", "Spend cap reached; attended run proceeds", blockingFields);
+      return check;
+    }
+    yield* logWhenProvided("info", "Spend cap blocked unattended run", blockingFields);
     yield* notifyCap(input, check);
     return yield* Effect.fail(new SpendCapReachedError(check));
   });
@@ -247,8 +291,8 @@ export function runStopNotification(
 
 /**
  * Record a finished run's cost in the ledger and queue the notification its end calls for.
- * Never fails: an accounting error is reported on stderr, since failing a run that already
- * spent the money would only lose its answer too.
+ * Never fails: an accounting error is reported on stderr and in the log, since failing a run that
+ * already spent the money would only lose its answer too.
  */
 export function settleRunAccounting(
   input: RunAccountingInput,
@@ -274,6 +318,14 @@ export function settleRunAccounting(
       input.home,
     ).pipe(Effect.catch((error) => reportAccountingError("record a run's spend", error)));
     const notification = runStopNotification(input, exit);
+    yield* logWhenProvided("debug", "Run spend settled", {
+      runId,
+      agentId: input.agentId,
+      source: input.origin.source,
+      tokens: spend.totalTokens,
+      costKnown: priced && !spend.costIncomplete,
+      notification: notification?.event.kind ?? "none",
+    });
     if (notification !== undefined) {
       yield* enqueueNotification(notifyTargets(input.appConfig), notification.event, {
         dedupeKey: notification.dedupeKey,
@@ -325,7 +377,13 @@ export function nextCycleBlockedBySpend(
   return guardRunStart({ ...input, internal: false, freeLocalModel: false, unattended: true }).pipe(
     Effect.as(undefined),
     Effect.catch((error) =>
-      Effect.succeed(error instanceof SpendCapReachedError ? error : undefined),
+      error instanceof SpendCapReachedError
+        ? Effect.succeed(error)
+        : logWhenProvided("warn", "Between-cycle spend check failed open", {
+            agentId: input.agentId,
+            source: input.origin.source,
+            ...errorLogFields(error),
+          }).pipe(Effect.as(undefined)),
     ),
   );
 }
