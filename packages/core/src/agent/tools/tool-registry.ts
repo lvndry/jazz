@@ -30,6 +30,7 @@ import type {
   ToolExecutionResult,
 } from "@/core/types/tools";
 import { toError } from "@/core/utils/errors";
+import { errorDiagnostics, logToolDiagnostic, toolLogFields } from "./tool-diagnostics";
 import { toolKnownSecrets } from "./tool-secrets";
 import {
   ASK_USER_SECRET_TOOL_NAME,
@@ -55,7 +56,12 @@ function truncateForSummary(description: string): string {
 /** What a call carrying this run's typed-secret placeholders may do. */
 type UserSecretGate =
   | { readonly kind: "run"; readonly args: Record<string, unknown> }
-  | { readonly kind: "refused"; readonly error: string };
+  | {
+      readonly kind: "refused";
+      readonly reason: "secret_not_loaded" | "secret_in_unaccepted_argument";
+      readonly placeholderCount: number;
+      readonly error: string;
+    };
 
 /**
  * Put this run's typed secrets into `args` for a tool that accepts them, or refuse the call.
@@ -80,6 +86,8 @@ function gateUserSecrets(
     const placeholders = unheld.map(redactionPlaceholder).join(", ");
     return {
       kind: "refused",
+      reason: "secret_not_loaded",
+      placeholderCount: unheld.length,
       error:
         `${tool.name} was not run: ${placeholders} is not loaded in this run, so it would reach the tool as literal text. ` +
         `If it is saved (${LIST_SAVED_SECRETS_TOOL_NAME} shows what is), load it with ${USE_SAVED_SECRET_TOOL_NAME}; ` +
@@ -97,6 +105,8 @@ function gateUserSecrets(
       : `Pass it to ${acceptingTools().join(", ")}.`;
     return {
       kind: "refused",
+      reason: "secret_in_unaccepted_argument",
+      placeholderCount: plan.names.length,
       error: `${tool.name} was not run: ${placeholders} stands for a secret the person typed. ${remedy}`,
     };
   }
@@ -443,6 +453,14 @@ class DefaultToolRegistry implements ToolRegistry {
       const secretGate = gateUserSecrets(tool, args, context, () =>
         registry.userSecretAcceptingToolNames(),
       );
+      if (secretGate.kind === "refused") {
+        yield* logToolDiagnostic("info", "Tool call refused: typed secret placement", {
+          toolName: tool.name,
+          ...toolLogFields(context),
+          reason: secretGate.reason,
+          placeholderCount: secretGate.placeholderCount,
+        });
+      }
       const execution: Effect.Effect<ToolExecutionResult, Error, ToolRequirements> =
         secretGate.kind === "refused"
           ? Effect.succeed({ success: false, result: null, error: secretGate.error })
@@ -457,15 +475,27 @@ class DefaultToolRegistry implements ToolRegistry {
 
         // Extract error message from the Cause: check typed failure first, then defects
         const failureOpt = Cause.findErrorOption(cause);
-        let errorMessage: string;
+        let errorMessage = "Unknown error";
+        let failureKind: "error" | "defect" | "interrupt" = "interrupt";
+        let raised: unknown;
         if (Option.isSome(failureOpt)) {
-          const failure = failureOpt.value;
-          errorMessage = toError(failure).message;
+          raised = failureOpt.value;
+          failureKind = "error";
+          errorMessage = toError(raised).message;
         } else {
           const firstDefect = cause.reasons.find(Cause.isDieReason);
-          errorMessage =
-            firstDefect !== undefined ? toError(firstDefect.defect).message : "Unknown error";
+          if (firstDefect !== undefined) {
+            raised = firstDefect.defect;
+            failureKind = "defect";
+            errorMessage = toError(raised).message;
+          }
         }
+        yield* logToolDiagnostic("warn", "Tool execution raised instead of returning a result", {
+          toolName: tool.name,
+          ...toolLogFields(context),
+          failureKind,
+          ...errorDiagnostics(raised),
+        });
 
         unredacted = {
           success: false,

@@ -5,9 +5,9 @@ import { ReminderServiceTag } from "@/core/interfaces/reminder-service";
 import type { Tool } from "@/core/interfaces/tool-registry";
 import type { ToolExecutionResult } from "@/core/types/tools";
 import { describeDelivery } from "@/core/utils/delivery";
-import { toError } from "@/core/utils/errors";
 import { isClockDependentWhen } from "@/core/utils/time";
 import { defineTool, makeZodValidator } from "./base-tool";
+import { caughtToolFailure } from "./tool-diagnostics";
 import { resolveToolZone, TIME_ZONE_PARAMETER_DESCRIPTION } from "./user-zone";
 
 type ReminderToolDeps = ReminderService | FileSystem.FileSystem;
@@ -86,15 +86,7 @@ export function createAddReminderTool(): Tool<ReminderToolDeps> {
               : {}),
           },
         } satisfies ToolExecutionResult;
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.succeed({
-            success: false,
-            result: null,
-            error: toError(error).message,
-          } satisfies ToolExecutionResult),
-        ),
-      ),
+      }).pipe(Effect.catch((error) => caughtToolFailure("add_reminder", context, error))),
     createSummary: (result) => {
       if (!result.success) {
         return undefined;
@@ -136,15 +128,7 @@ export function createListRemindersTool(): Tool<ReminderToolDeps> {
             })),
           },
         } satisfies ToolExecutionResult;
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.succeed({
-            success: false,
-            result: null,
-            error: toError(error).message,
-          } satisfies ToolExecutionResult),
-        ),
-      ),
+      }).pipe(Effect.catch((error) => caughtToolFailure("list_reminders", context, error))),
     createSummary: (result) => {
       if (!result.success) {
         return undefined;
@@ -183,15 +167,7 @@ export function createCancelReminderTool(): Tool<ReminderToolDeps> {
           result: outcome.success ? { message: outcome.message } : null,
           ...(outcome.success ? {} : { error: outcome.message }),
         } satisfies ToolExecutionResult;
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.succeed({
-            success: false,
-            result: null,
-            error: toError(error).message,
-          } satisfies ToolExecutionResult),
-        ),
-      ),
+      }).pipe(Effect.catch((error) => caughtToolFailure("cancel_reminder", context, error))),
     createSummary: (result) => {
       if (!result.success) {
         return undefined;

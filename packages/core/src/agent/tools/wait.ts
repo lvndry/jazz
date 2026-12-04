@@ -30,7 +30,15 @@ import {
 } from "./base-tool";
 import { tailForModel } from "./capped-output";
 import { buildKeyFromContext } from "./context-utils";
-import { denylistBlockedError, runShellCommand } from "./shell";
+import { logBatchCancel } from "./job-queue";
+import { denylistBlockedError, logDenylistRefusal, runShellCommand } from "./shell";
+import {
+  caughtToolFailure,
+  errorDiagnostics,
+  logToolDiagnostic,
+  toolLogFields,
+  type ToolLogFields,
+} from "./tool-diagnostics";
 import { toolKnownSecrets } from "./tool-secrets";
 
 export type WaitToolDeps =
@@ -54,9 +62,11 @@ function runFirstCheck(
   command: string,
   workingDir: string,
   timeoutMs: number,
+  logFields: ToolLogFields,
 ): Effect.Effect<FirstCheck> {
   return Effect.gen(function* () {
     const known = yield* toolKnownSecrets();
+    const startedAt = Date.now();
     return yield* runShellCommand({
       command,
       workingDir,
@@ -64,11 +74,26 @@ function runFirstCheck(
       env: createSanitizedEnv({}, []),
       redact: known,
     }).pipe(
+      Effect.tap((attempt) =>
+        logToolDiagnostic("info", "wait_for first check finished", {
+          ...logFields,
+          exitCode: attempt.exitCode,
+          timedOut: attempt.timedOut,
+          timeoutMs,
+          durationMs: Date.now() - startedAt,
+        }),
+      ),
       Effect.map((attempt) => ({
         exitCode: attempt.exitCode,
         output: tailForModel(attempt.stdout.trim() || attempt.stderr.trim()),
       })),
-      Effect.catch((error) => Effect.succeed({ exitCode: -1, output: toError(error).message })),
+      Effect.catch((error) =>
+        logToolDiagnostic("warn", "wait_for first check failed to run", {
+          ...logFields,
+          durationMs: Date.now() - startedAt,
+          ...errorDiagnostics(error),
+        }).pipe(Effect.as({ exitCode: -1, output: toError(error).message })),
+      ),
     );
   });
 }
@@ -161,21 +186,14 @@ function createCancelWaitForTool(): Tool<WaitToolDeps> {
       Effect.gen(function* () {
         const jobQueueService = yield* JobQueueServiceTag;
         const outcome = yield* jobQueueService.cancelBatch(context.agentId, args.batchId);
+        yield* logBatchCancel("cancel_wait_for", context, args.batchId, outcome.success);
 
         return {
           success: outcome.success,
           result: outcome.success ? { message: outcome.message } : null,
           ...(outcome.success ? {} : { error: outcome.message }),
         } satisfies ToolExecutionResult;
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.succeed({
-            success: false,
-            result: null,
-            error: toError(error).message,
-          } satisfies ToolExecutionResult),
-        ),
-      ),
+      }).pipe(Effect.catch((error) => caughtToolFailure("cancel_wait_for", context, error))),
     createSummary: (result) => {
       if (!result.success) {
         return undefined;
@@ -211,10 +229,12 @@ export function createWaitTools(): WaitTools {
     approvalMessage: (args, context) => {
       const blocked = denylistBlockedError(args.command, context);
       if (blocked) {
-        return Effect.succeed({
-          skipApproval: true as const,
-          toolResult: { success: false, result: null, error: blocked } as const,
-        });
+        return logDenylistRefusal("wait_for", "approval", args.command, context).pipe(
+          Effect.as({
+            skipApproval: true as const,
+            toolResult: { success: false, result: null, error: blocked } as const,
+          }),
+        );
       }
 
       const intervalMs = args.intervalMs ?? WAIT_FOR_DEFAULT_INTERVAL_MS;
@@ -235,10 +255,17 @@ The command runs repeatedly and unattended, in the background, until it succeeds
       Effect.gen(function* () {
         const blocked = denylistBlockedError(args.command, context);
         if (blocked) {
+          yield* logDenylistRefusal("wait_for", "execution", args.command, context);
           return { success: false, result: null, error: blocked } satisfies ToolExecutionResult;
         }
 
+        const logFields = toolLogFields(context);
         if (context.conversationId === undefined) {
+          yield* logToolDiagnostic("info", "wait_for finished", {
+            ...logFields,
+            status: "not_scheduled",
+            reason: "no_conversation",
+          });
           return {
             success: false,
             result: null,
@@ -261,8 +288,10 @@ The command runs repeatedly and unattended, in the background, until it succeeds
           args.command,
           workingDir,
           Math.min(WAIT_FOR_FIRST_CHECK_TIMEOUT_MS, timeoutMs),
+          logFields,
         );
         if (firstCheck.exitCode === 0) {
+          yield* logToolDiagnostic("info", "wait_for finished", { ...logFields, status: "holds" });
           return {
             success: true,
             result: { status: "holds", output: firstCheck.output },
@@ -271,6 +300,12 @@ The command runs repeatedly and unattended, in the background, until it succeeds
 
         const remainingTimeoutMs = timeoutMs - (Date.now() - firstCheckStartedAt);
         if (remainingTimeoutMs <= 0) {
+          yield* logToolDiagnostic("info", "wait_for finished", {
+            ...logFields,
+            status: "not_scheduled",
+            reason: "timeout_spent_on_first_check",
+            timeoutMs,
+          });
           return {
             success: false,
             result: { firstCheck },
@@ -286,6 +321,11 @@ The command runs repeatedly and unattended, in the background, until it succeeds
         );
 
         if (!outcome.success) {
+          yield* logToolDiagnostic("info", "wait_for finished", {
+            ...logFields,
+            status: "not_scheduled",
+            reason: "queue_refused",
+          });
           return {
             success: false,
             result: null,
@@ -294,6 +334,14 @@ The command runs repeatedly and unattended, in the background, until it succeeds
         }
 
         const worker = yield* spawnJobWorker(context.agentId);
+        yield* logToolDiagnostic(worker.spawned ? "info" : "warn", "wait_for finished", {
+          ...logFields,
+          status: "watching",
+          batchId: outcome.batch.id,
+          intervalMs,
+          remainingTimeoutMs,
+          workerSpawned: worker.spawned,
+        });
 
         return {
           success: true,
@@ -311,15 +359,7 @@ The command runs repeatedly and unattended, in the background, until it succeeds
                 }),
           },
         } satisfies ToolExecutionResult;
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.succeed({
-            success: false,
-            result: null,
-            error: toError(error).message,
-          } satisfies ToolExecutionResult),
-        ),
-      ),
+      }).pipe(Effect.catch((error) => caughtToolFailure("wait_for", context, error))),
     createSummary: (result) => {
       if (!result.success) {
         return undefined;

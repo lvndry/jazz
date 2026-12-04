@@ -520,6 +520,41 @@ Current tool list: [tool inventory](../tools/index.md).
 
 ---
 
+## Reading tool calls in the logs
+
+Tool lines carry `agentId`, `conversationId` and `toolCallId` where the call has them, so
+every line for one call can be found by its `toolCallId`. They never carry arguments, paths,
+command text, output or error messages: an error is reported as `errorCategory`, plus
+`errorTag` and `errorCode` (such as `ENOENT`) when it has them.
+
+| Log line                                                                   | Means                                                                                                            |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `Tool call operation`                                                      | The fixed-choice arguments a call ran with, such as `operation: { command: "delete" }`                           |
+| `Tool arguments rejected`                                                  | The arguments failed the tool's schema, with `issueCount`; the handler did not run                               |
+| `Tool handler raised an error`                                             | A tool caught an unexpected error and returned it to the model as a failed result                                |
+| `Tool execution raised instead of returning a result`                      | The handler failed or threw; `failureKind` is `error`, `defect` or `interrupt`                                   |
+| `Tool call refused: typed secret placement`                                | A typed-secret placeholder was not loaded, or sat in an argument that does not take secrets                      |
+| `manage_scratchpad finished`, `view_scratchpad finished`                   | The scratchpad `command` and whether it succeeded, or what a view found (`outcome: "not_found"`)                 |
+| `manage_memory finished`, `manage_memory rejected a quote`                 | The memory `command`, review queueing and quote checks                                                           |
+| `Command risk decided without the classifier`                              | `execute_command` risk set by a `deterministic` rule, a policy `plugin`, or the `length_limit`                   |
+| `Command risk classifier`                                                  | The classifier's `riskLevel`, model and `durationMs`; `failed closed` means it errored and the call is high-risk |
+| `Command refused by the denylist`                                          | A shell, background-job or `wait_for` command matched the denylist `rule`, at `approval` or `execution`          |
+| `Command executed`                                                         | `exitCode`, `timedOut`, `durationMs`, and whether write confinement or an escalation applied                     |
+| `Command failed to run`                                                    | The shell could not start the command; no exit code exists                                                       |
+| `Background job batch enqueued`                                            | `batchId`, job count and caps; a warning when `workerSpawned` is false and nothing will run without a daemon     |
+| `Background job batch cancel`                                              | A cancel request and whether it found a cancellable batch                                                        |
+| `wait_for first check finished`, `wait_for finished`                       | The first check's exit code, then `status`: `holds`, `watching` or `not_scheduled` with a `reason`               |
+| `Spawning sub-agent`, `Sub-agent run ended`                                | The child's `subagentId` and `childConversationId`, then its duration, cost and `stoppedAt` cap                  |
+| `Sub-agent run failed`, `Sub-agent not started`                            | A child failed or was stopped, or the run's budget was spent before it could start                               |
+| `Context summarization skipped`                                            | `summarize_context` did nothing, with a `reason`                                                                 |
+| `rm finished`                                                              | What an approved `rm` did: `removed`, a refusal, or a failure                                                    |
+| `Web search provider failed`                                               | One provider in the fallback chain failed, with its `reason` and cooldown                                        |
+| `MCP tool reported an error`, `MCP tool not run: server connection failed` | An MCP call the server answered with an error, or one that never reached the server                              |
+| `Skill loaded`                                                             | `load_skill` loaded the named skill                                                                              |
+| `Todo list unreadable; starting from an empty list`                        | The saved todo list could not be read or parsed and was replaced by an empty one                                 |
+
+---
+
 ## Related
 
 - [Agent loop](./run-lifecycle.md): where the tool phase sits

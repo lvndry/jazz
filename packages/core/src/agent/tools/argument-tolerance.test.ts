@@ -1,9 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import { Effect } from "effect";
 import { z } from "zod";
-import { LoggerServiceTag, type LoggerService } from "@/core/interfaces/logger";
+import { LoggerServiceTag } from "@/core/interfaces/logger";
 import { ToolRegistryTag } from "@/core/interfaces/tool-registry";
 import type { ToolExecutionContext } from "@/core/types";
+import { recordingLogger } from "../test-logger";
 import { relaxToolArguments, type ArgumentRelaxationReason } from "./argument-tolerance";
 import { defineTool, makeZodValidator } from "./base-tool";
 import { registerAllTools } from "./register-tools";
@@ -193,20 +194,7 @@ describe("wrong types and required fields still fail", () => {
 describe("defineTool", () => {
   const parameters = z.object({ query: z.string(), filter: z.string().optional() }).strict();
 
-  function recordingLogger(entries: Array<Record<string, unknown> | undefined>): LoggerService {
-    const logger = new Proxy({} as LoggerService, {
-      get: (_target, property) =>
-        property === "debug"
-          ? (_message: string, meta?: Record<string, unknown>) =>
-              Effect.sync(() => {
-                entries.push(meta);
-              })
-          : () => Effect.void,
-    });
-    return logger;
-  }
-
-  it("hands the handler the relaxed arguments and logs field and reason without values", async () => {
+  it("hands the handler the relaxed arguments and logs declared fields and reasons without values", async () => {
     const received: Array<Record<string, unknown>> = [];
     const tool = defineTool<never, z.infer<typeof parameters>>({
       name: "synthetic_search",
@@ -219,19 +207,19 @@ describe("defineTool", () => {
           return { success: true, result: null };
         }),
     });
-    const entries: Array<Record<string, unknown> | undefined> = [];
+    const { logger, entries } = recordingLogger();
     const outcome = await Effect.runPromise(
       tool
-        .execute({ query: "secret-looking-value", filter: "", extra: 1 }, {
+        .execute({ query: "secret-looking-value", filter: "", model_invented_key: 1 }, {
           agentId: "agent",
         } as ToolExecutionContext)
-        .pipe(Effect.provideService(LoggerServiceTag, recordingLogger(entries))),
+        .pipe(Effect.provideService(LoggerServiceTag, logger)),
     );
     expect(outcome.success).toBe(true);
     expect(received).toEqual([{ query: "secret-looking-value" }]);
-    expect(entries).toEqual([
-      { tool: "synthetic_search", field: "filter", reason: "empty_optional" },
-      { tool: "synthetic_search", field: "extra", reason: "unknown_field" },
+    expect(entries.filter((entry) => entry.level === "debug").map((entry) => entry.meta)).toEqual([
+      { toolName: "synthetic_search", agentId: "agent", field: "filter", reason: "empty_optional" },
+      { toolName: "synthetic_search", agentId: "agent", reason: "unknown_field" },
     ]);
   });
 

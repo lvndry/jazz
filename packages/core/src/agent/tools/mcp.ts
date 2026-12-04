@@ -19,6 +19,7 @@ import type {
 import { convertMCPSchemaToZod, unwrapMCPJsonSchema } from "@/core/utils/mcp-schema-converter";
 import { safeStringify, toPascalCase } from "@/core/utils/string";
 import { defineApprovalTool, defineTool, type ToolValidatorResult } from "./base-tool";
+import { errorDiagnostics, toolLogFields } from "./tool-diagnostics";
 
 /**
  * MCP Tool Dependencies - all services needed for MCP tool operations
@@ -206,17 +207,23 @@ function executeMCPTool(
   serverConfig: MCPServerConfig,
   toolName: string,
   args: Record<string, unknown>,
+  context: ToolExecutionContext,
 ): Effect.Effect<ToolExecutionResult, Error, MCPToolDependencies> {
   return Effect.gen(function* () {
     const mcpManager = yield* MCPServerManagerTag;
     const logger = yield* LoggerServiceTag;
 
     const serverName = serverConfig.name;
+    const logFields = toolLogFields(context);
 
-    yield* logger.debug("MCP tool execution started", { argumentCount: Object.keys(args).length });
+    yield* logger.debug("MCP tool execution started", {
+      ...logFields,
+      argumentCount: Object.keys(args).length,
+    });
 
     const connectionFailure = yield* ensureConnected(serverConfig);
     if (connectionFailure !== undefined) {
+      yield* logger.warn("MCP tool not run: server connection failed", { ...logFields });
       return connectionFailure;
     }
 
@@ -247,19 +254,29 @@ function executeMCPTool(
       );
     };
 
+    const startedAt = Date.now();
     const callResult = yield* Effect.result(
       mcpManager.callTool(serverName, toolName, args, reportProgress),
     );
 
     if (callResult._tag === "Failure") {
       const error = callResult.failure;
-      yield* logger.error("MCP tool execution failed", { errorType: "mcp_call_failed" });
+      yield* logger.error("MCP tool execution failed", {
+        ...logFields,
+        errorType: "mcp_call_failed",
+        durationMs: Date.now() - startedAt,
+        ...errorDiagnostics(error),
+      });
       return { success: false, result: null, error: error.reason };
     }
 
     const result = callResult.success;
 
     if (result.isError === true) {
+      yield* logger.info("MCP tool reported an error", {
+        ...logFields,
+        durationMs: Date.now() - startedAt,
+      });
       const content = result.content;
       return {
         success: false,
@@ -320,7 +337,8 @@ function adaptMCPToolToJazz(
         hidden: false,
         riskLevel,
         validate: passThroughMCPArguments,
-        handler: (args: Record<string, unknown>) => executeMCPTool(serverConfig, mcpToolName, args),
+        handler: (args: Record<string, unknown>, context) =>
+          executeMCPTool(serverConfig, mcpToolName, args, context),
       }),
     ];
   }
@@ -349,7 +367,8 @@ function adaptMCPToolToJazz(
           `Arguments: ${previewArguments(args)}`,
         ].join("\n"),
       ),
-    handler: (args: Record<string, unknown>) => executeMCPTool(serverConfig, mcpToolName, args),
+    handler: (args: Record<string, unknown>, context) =>
+      executeMCPTool(serverConfig, mcpToolName, args, context),
   });
 
   return pair.all();

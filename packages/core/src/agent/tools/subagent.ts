@@ -43,6 +43,7 @@ import { createSubagentWorkDigest, type SubagentWorkDigest } from "../subagents/
 import type { AgentResponse } from "../types";
 import { defineTool, makeZodValidator } from "./base-tool";
 import { childRunAuthority } from "./child-run-authority";
+import { errorDiagnostics, logToolDiagnostic, toolLogFields } from "./tool-diagnostics";
 
 // ─── Constants ───────────────────────────────────────────────────────
 
@@ -394,12 +395,6 @@ function runSubagent(args: SpawnSubagentArgs, context: ToolExecutionContext, run
   return Effect.gen(function* () {
     const logger = yield* LoggerServiceTag;
     const presentation = yield* PresentationServiceTag;
-    yield* logger.info("Spawning sub-agent", {
-      task: args.task.substring(0, 200),
-      persona: args.persona,
-      parentAgentId: parentAgent.id,
-    });
-
     const taskPreview = args.task.length > 80 ? `...${args.task.slice(-77)}` : args.task;
     const startedAt = Date.now();
 
@@ -431,6 +426,19 @@ function runSubagent(args: SpawnSubagentArgs, context: ToolExecutionContext, run
       createdAt: new Date(),
       updatedAt: new Date(),
     };
+    const childConversationId = generateConversationId("subagent");
+    yield* logger.info("Spawning sub-agent", {
+      ...toolLogFields(context),
+      parentAgentId: parentAgent.id,
+      subagentId: subAgent.id,
+      childConversationId,
+      persona: args.persona,
+      depth: currentDepth + 1,
+      taskChars: args.task.length,
+      modelOverride: args.model !== undefined,
+      structuredResult: args.resultSchema !== undefined,
+      background: hooks !== undefined,
+    });
 
     const wrappedTask = `[SUB-AGENT TASK]
 You are a sub-agent performing a delegated task for a parent agent. This is a ONE-SHOT task.
@@ -469,7 +477,7 @@ ${args.task}${args.resultSchema ? structuredCompletionInstructions(args.resultSc
     const response = yield* AgentRunner.runRecursive({
       agent: subAgent,
       userInput: wrappedTask,
-      conversationId: generateConversationId("subagent"),
+      conversationId: childConversationId,
       ...(context.telemetryTraceParent && {
         telemetryParent: {
           ...context.telemetryTraceParent,
@@ -607,6 +615,7 @@ ${args.task}${args.resultSchema ? structuredCompletionInstructions(args.resultSc
 
     let result = response.content;
     const stoppedAt = subagentStopReason(response);
+    let producedNoAnswer = false;
     if (stoppedAt !== undefined) {
       const parts: string[] = [];
       for (const msg of response.messages ?? []) {
@@ -621,11 +630,23 @@ ${args.task}${args.resultSchema ? structuredCompletionInstructions(args.resultSc
     } else {
       const verdict = judgeAnswer(response);
       if (verdict.kind === "failed") {
+        producedNoAnswer = true;
         result = `[Sub-agent produced no answer: ${verdict.message}]`;
       }
     }
 
     const durationMs = Date.now() - startedAt;
+    yield* logger.info("Sub-agent run ended", {
+      ...toolLogFields(context),
+      parentAgentId: parentAgent.id,
+      subagentId: subAgent.id,
+      childConversationId,
+      durationMs,
+      ...(stoppedAt !== undefined ? { stoppedAt } : {}),
+      producedNoAnswer,
+      ...(response.costUSD !== undefined ? { costUSD: response.costUSD } : {}),
+      costKnown: !childCostUnknown,
+    });
     yield* presentation.collapseEphemeralRegion(regionId, subagentLabel, {
       status: "completed",
       durationMs,
@@ -699,9 +720,12 @@ ${args.task}${args.resultSchema ? structuredCompletionInstructions(args.resultSc
     }
 
     yield* logger.info("Sub-agent completed", {
+      ...toolLogFields(context),
       parentAgentId: parentAgent.id,
+      subagentId: subAgent.id,
       persona: args.persona,
       responseLength: (result || "").length,
+      durationMs,
     });
 
     return {
@@ -862,11 +886,17 @@ function childWork(
     const remainingBudget = context.remainingRunBudget?.() ?? {};
     const exhausted = exhaustedBudget(remainingBudget);
     if (exhausted !== undefined) {
-      return Effect.succeed<ToolExecutionResult>({
-        success: false,
-        result: null,
-        error: `No ${exhausted} was left in the run's budget when this sub-agent's turn to start came.`,
-      });
+      return logToolDiagnostic("info", "Sub-agent not started", {
+        ...toolLogFields(context),
+        reason: "run_budget_exhausted",
+        exhaustedBudget: exhausted,
+      }).pipe(
+        Effect.as<ToolExecutionResult>({
+          success: false,
+          result: null,
+          error: `No ${exhausted} was left in the run's budget when this sub-agent's turn to start came.`,
+        }),
+      );
     }
     return runSubagent(args, context, {
       ...run,
@@ -874,15 +904,22 @@ function childWork(
       workDigest,
     });
   }).pipe(
-    Effect.catchCause((cause) =>
-      Effect.succeed<ToolExecutionResult>({
-        success: false,
-        result: null,
-        error: Cause.hasInterruptsOnly(cause)
-          ? "The sub-agent was stopped."
-          : `${toError(Cause.squash(cause)).message}\n${workDigest.describe()}`,
-      }),
-    ),
+    Effect.catchCause((cause) => {
+      const interrupted = Cause.hasInterruptsOnly(cause);
+      return logToolDiagnostic(interrupted ? "info" : "warn", "Sub-agent run failed", {
+        ...toolLogFields(context),
+        interrupted,
+        ...(interrupted ? {} : errorDiagnostics(Cause.squash(cause))),
+      }).pipe(
+        Effect.as<ToolExecutionResult>({
+          success: false,
+          result: null,
+          error: interrupted
+            ? "The sub-agent was stopped."
+            : `${toError(Cause.squash(cause)).message}\n${workDigest.describe()}`,
+        }),
+      );
+    }),
   );
 }
 
@@ -1217,6 +1254,10 @@ export function createSubagentTools(): Tool<ToolRequirements>[] {
           const [firstMessage, ...laterMessages] = conversationMessages ?? [];
 
           if (!parentAgent) {
+            yield* logger.error("Context summarization skipped", {
+              ...toolLogFields(context),
+              reason: "no_parent_agent",
+            });
             return {
               success: false,
               result: null,
@@ -1226,6 +1267,10 @@ export function createSubagentTools(): Tool<ToolRequirements>[] {
           }
 
           if (!conversationMessages || firstMessage === undefined) {
+            yield* logger.info("Context summarization skipped", {
+              ...toolLogFields(context),
+              reason: "no_history",
+            });
             return {
               success: true,
               result: "No conversation history to summarize.",
@@ -1233,6 +1278,7 @@ export function createSubagentTools(): Tool<ToolRequirements>[] {
           }
 
           yield* logger.info("Starting context summarization", {
+            ...toolLogFields(context),
             messageCount: conversationMessages.length,
             parentAgentId: parentAgent.id,
           });
@@ -1242,7 +1288,17 @@ export function createSubagentTools(): Tool<ToolRequirements>[] {
             try: () =>
               getModelsDevMetadata(parentAgent.config.llm.model, parentAgent.config.llm.provider),
             catch: () => new Error("Failed to fetch model metadata"),
-          }).pipe(Effect.catch(() => Effect.succeed(undefined)));
+          }).pipe(
+            Effect.catch(() =>
+              logger
+                .warn("Model metadata unavailable; sizing the summary from config", {
+                  ...toolLogFields(context),
+                  provider: parentAgent.config.llm.provider,
+                  model: parentAgent.config.llm.model,
+                })
+                .pipe(Effect.as(undefined)),
+            ),
+          );
 
           const contextWindowMaxTokens = resolveEffectiveContextWindow({
             provider: parentAgent.config.llm.provider,
@@ -1276,6 +1332,11 @@ export function createSubagentTools(): Tool<ToolRequirements>[] {
           );
 
           if (outcome === undefined) {
+            yield* logger.info("Context summarization skipped", {
+              ...toolLogFields(context),
+              reason: "too_little_history",
+              messageCount: conversationMessages.length,
+            });
             return {
               success: true,
               result:
@@ -1290,9 +1351,11 @@ export function createSubagentTools(): Tool<ToolRequirements>[] {
 
           const tokensSaved = outcome.tokensBefore - outcome.tokensAfter;
           yield* logger.info("Context summarization completed", {
+            ...toolLogFields(context),
             originalMessageCount: conversationMessages.length,
             compactedMessageCount: outcome.messages.length,
             tokensSaved,
+            appliedToRun: context.compactConversation !== undefined,
           });
 
           return {

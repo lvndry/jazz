@@ -7,11 +7,13 @@ import { FileSystemContextServiceTag, type FileSystemContextService } from "../.
 import { LoggerServiceTag, type LoggerService } from "../../interfaces/logger";
 import { TerminalServiceTag, type TerminalService } from "../../interfaces/terminal";
 import type { Agent, ToolExecutionContext, ToolExecutionResult } from "../../types";
+import { recordingLogger } from "../test-logger";
 import { spawnOutputTruncationNotice } from "./capped-output";
 import {
   createShellCommandTools,
   denylistBlockedError,
   EXECUTE_COMMAND_OUTPUT_CAP_BYTES,
+  logDenylistRefusal,
   matchForbiddenCommand,
 } from "./shell";
 import { createToolRegistryLayer } from "./tool-registry";
@@ -240,6 +242,31 @@ describe("Shell Tools", () => {
     expect(elsewhere).not.toContain("!");
     expect(elsewhere).toContain("give the user the exact command");
     expect(denylistBlockedError("ls", {})).toBeNull();
+  });
+
+  it("logs a denylist refusal with the matching rule and never the command", async () => {
+    const { logger, entries } = recordingLogger();
+    const command = "sudo cat /Users/someone/private-notes.txt";
+    await Effect.runPromise(
+      logDenylistRefusal("execute_command", "approval", command, {
+        agentId: "agent-1",
+        toolCallId: "call-1",
+      }).pipe(Effect.provideService(LoggerServiceTag, logger)),
+    );
+    expect(entries).toEqual([
+      {
+        level: "info",
+        message: "Command refused by the denylist",
+        meta: {
+          toolName: "execute_command",
+          agentId: "agent-1",
+          toolCallId: "call-1",
+          phase: "approval",
+          rule: matchForbiddenCommand(command)?.reason,
+        },
+      },
+    ]);
+    expect(JSON.stringify(entries)).not.toContain("private-notes");
   });
 
   it("should block forbidden commands before the approval prompt", async () => {

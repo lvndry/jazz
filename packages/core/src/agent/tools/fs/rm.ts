@@ -11,8 +11,20 @@ import {
   type ApprovalToolPair,
 } from "../base-tool";
 import { buildKeyFromContext } from "../context-utils";
+import { errorDiagnostics, logToolDiagnostic, toolLogFields } from "../tool-diagnostics";
 import { describeFootprint, measureFootprint } from "./footprint";
 import { jazzStateApproval } from "./jazz-state-approval";
+
+/** What one approved `rm` call did, as its log line reports it. */
+type RmOutcome =
+  | "removed"
+  | "absent_with_force"
+  | "pin_denied"
+  | "refused_critical_path"
+  | "directory_without_recursive"
+  | "target_changed_after_approval"
+  | "error_ignored_with_force"
+  | "failed";
 
 /**
  * Remove files or directories tool
@@ -67,14 +79,24 @@ export function createRmTools(): ApprovalToolPair<RmDeps> {
         const fs = yield* FileSystem.FileSystem;
         const shell = yield* FileSystemContextServiceTag;
         const target = yield* shell.resolvePath(buildKeyFromContext(context), args.path);
+        const logOutcome = (outcome: RmOutcome, detail: Record<string, unknown> = {}) =>
+          logToolDiagnostic("info", "rm finished", {
+            ...toolLogFields(context),
+            outcome,
+            recursive: args.recursive === true,
+            force: args.force === true,
+            ...detail,
+          });
         const pin = yield* pinWriteTargets(context, [target]);
         if (pin.denied !== undefined) {
+          yield* logOutcome("pin_denied");
           return pin.denied;
         }
 
         try {
           // Basic safeguards: do not allow deleting root or home dir directly
           if (target === "/" || target === process.env["HOME"]) {
+            yield* logOutcome("refused_critical_path");
             return {
               success: false,
               result: null,
@@ -91,10 +113,12 @@ export function createRmTools(): ApprovalToolPair<RmDeps> {
             );
 
           if (st === null) {
+            yield* logOutcome("absent_with_force");
             return { success: true, result: `Removed: ${target}` };
           }
 
           if (st.type === "Directory" && args.recursive !== true) {
+            yield* logOutcome("directory_without_recursive");
             return {
               success: false,
               result: null,
@@ -104,15 +128,20 @@ export function createRmTools(): ApprovalToolPair<RmDeps> {
 
           const swapped = yield* pin.recheck();
           if (swapped !== undefined) {
+            yield* logOutcome("target_changed_after_approval");
             return swapped;
           }
           yield* fs.remove(pin.paths[0] ?? target, {
             recursive: args.recursive === true,
             force: args.force === true,
           });
+          yield* logOutcome("removed", { targetType: st.type });
 
           return { success: true, result: `Removed: ${target}` };
         } catch (error) {
+          yield* logOutcome(args.force ? "error_ignored_with_force" : "failed", {
+            ...errorDiagnostics(error),
+          });
           if (args.force) {
             return {
               success: true,
