@@ -52,7 +52,7 @@ import { getJazzHomeDirectory } from "@jazz/core/utils/paths";
 import { getJazzSchedulerInvocation } from "@jazz/core/utils/runtime";
 import { markInterruptedRuns } from "@jazz/core/workflows/run-history";
 import { SchedulerServiceTag } from "@jazz/core/workflows/scheduler-service";
-import { announceWaiting, daemonGate } from "@jazz/daemon/attention";
+import { announceWaiting, daemonGateOrOpen } from "@jazz/daemon/attention";
 import { cacheCredentialResolver } from "@jazz/daemon/credential-cache";
 import {
   clearDaemonStatus,
@@ -509,9 +509,7 @@ export function daemonCommand(options: DaemonCommandOptions) {
         // run waiting on the user is told the moment it happens.
         void run(
           Effect.gen(function* () {
-            const gate = yield* daemonGate().pipe(
-              Effect.catch(() => Effect.succeed({ kind: "open" } as const)),
-            );
+            const gate = yield* daemonGateOrOpen("tick");
             const startNew = gate.kind === "open";
             yield* Effect.all(
               [
