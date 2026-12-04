@@ -235,6 +235,38 @@ another name in the permanent set, the error is `permanent`, is not retried, and
 as a rejected request. Any other rejection arrives as a status code and follows the table
 above.
 
+## Diagnostic log lines
+
+Every request leaves enough in the conversation log to tell a slow model from a dead server
+without a debugger. No line carries prompt, completion or reasoning text, a URL path or query,
+or a provider's error body.
+
+| Log line                                    | Level | When                                    | Fields                                                                                                                                              |
+| ------------------------------------------- | ----- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LLM stream started`                        | info  | Before `streamText`                     | `provider`, `model`, `endpointHost` (local servers), `messageCount`, `toolCount`, `reasoning`, `setupMs`, `idleBudgetMs`, `firstContentBudgetMs`    |
+| `LLM HTTP response`                         | debug | Each HTTP attempt answered 2xx          | `host`, `method`, `status`, `headersMs`                                                                                                             |
+| `LLM HTTP error status`                     | warn  | Each HTTP attempt answered 4xx or 5xx   | `host`, `method`, `status`, `headersMs`, `retryAfterSeconds`                                                                                        |
+| `LLM HTTP request failed before response`   | warn  | Connection refused, reset, DNS failure  | `host`, `method`, `elapsedMs`, `errorName`, `errorCode`                                                                                             |
+| `LLM stream first content part`             | debug | The model's prefill ended               | stream progress (below)                                                                                                                             |
+| `LLM stream finished`                       | info  | The stream completed                    | stream progress, `finishReason`, `inputTokens`, `outputTokens`, `cacheReadTokens`, `reasoningTokens`, or `usageMissing`                             |
+| `LLM stream failed`                         | warn  | The stream threw                        | stream progress, `reason` (`idle_timeout`, `provider_error`, `validation_error`), and for `idle_timeout` the `timer` that fired with its `budgetMs` |
+| `LLM stream aborted`                        | info  | The request's signal aborted the stream | stream progress                                                                                                                                     |
+| `LLM stream abandoned by consumer`          | info  | Esc, `--timeout`, or SIGTERM mid-stream | stream progress                                                                                                                                     |
+| `LLM request failed`                        | error | After the stream or call failed         | `provider`, `model`, `mode`, `endpointHost`, `elapsedMs`, `errorType`, `statusCode`, `errorChain`                                                   |
+| `Model listing unavailable; continuing ...` | warn  | Capability lookup failed or timed out   | `provider`, `model`, `reason` (`timeout`, `listing_failed`), `budgetMs`, `elapsedMs`                                                                |
+| `Local model server probe failed`           | warn  | `/props`, `/models`, `/api/show`, `/ps` | `probe`, `host`, `reason` (`http_status`, `timeout`, `request_failed`), `status`, `elapsedMs`                                                       |
+
+Stream progress is `provider`, `model`, `elapsedMs`, `partsReceived`, `firstPartMs` (any part,
+proof the server answered), `firstContentMs` (the end of prefill), `textChars`,
+`reasoningChars` and `toolCallCount`.
+
+`timer` names which stream idle watchdog fired: `first_content` is the prefill wait
+(`firstContentBudgetMs`), `between_parts` is the gap allowed once output flows
+(`idleBudgetMs`). A `first_content` failure with `partsReceived: 0` means the server accepted
+the request and never sent a byte; with parts but no `firstContentMs`, it sent only bookkeeping.
+The AI SDK retries 5xx and 429 answers itself, so each retry is one `LLM HTTP error status`
+line before the final outcome.
+
 ---
 
 ## Adding a provider

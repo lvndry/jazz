@@ -910,11 +910,41 @@ export function summarize(conversation: Conversation): ConversationSummary {
   };
 }
 
+/**
+ * Write a conversation-storage log line through the logger when one is provided. Storage runs
+ * from commands and tests that have no logger layer, so a missing one is not an error.
+ */
+export function logConversationEvent(
+  level: "debug" | "info" | "warn" | "error",
+  message: string,
+  meta: Record<string, unknown>,
+): Effect.Effect<void> {
+  return Effect.flatMap(Effect.serviceOption(LoggerServiceTag), (logger) =>
+    Option.match(logger, {
+      onNone: () => Effect.void,
+      onSome: (service) => service[level](message, meta),
+    }),
+  );
+}
+
+/**
+ * The log's text, or null when there is none. A log that exists but cannot be read is also null,
+ * so it is logged: a writer then sees an empty history and its save fails the revision check.
+ */
 function readLogContent(
   fs: FileSystem.FileSystem,
   logPath: string,
 ): Effect.Effect<string | null, never> {
-  return fs.readFileString(logPath).pipe(Effect.catch(() => Effect.succeed(null)));
+  return fs.readFileString(logPath).pipe(
+    Effect.catch((error) =>
+      error.reason._tag === "NotFound"
+        ? Effect.succeed(null)
+        : logConversationEvent("warn", "Conversation log unreadable; treating it as empty", {
+            logFile: path.basename(logPath),
+            reason: error.reason._tag,
+          }).pipe(Effect.as(null)),
+    ),
+  );
 }
 
 /**
@@ -976,17 +1006,25 @@ function logToolCallRepair(
   conversationId: string,
   repair: ToolCallIdentityRepair,
 ): Effect.Effect<void> {
-  return Effect.flatMap(Effect.serviceOption(LoggerServiceTag), (logger) =>
-    Option.match(logger, {
-      onNone: () => Effect.void,
-      onSome: (service) =>
-        service.warn("Repaired tool calls with an empty id or name while loading a conversation", {
-          conversationId,
-          repairedCalls: repair.repairedCalls,
-          pairedResults: repair.pairedResults,
-        }),
-    }),
+  return logConversationEvent(
+    "warn",
+    "Repaired tool calls with an empty id or name while loading a conversation",
+    {
+      conversationId,
+      repairedCalls: repair.repairedCalls,
+      pairedResults: repair.pairedResults,
+    },
   );
+}
+
+function countRecordLines(content: string): number {
+  let count = 0;
+  for (const line of content.split("\n")) {
+    if (line.trim().length > 0) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 /** Reads a whole conversation log and folds it into a conversation. */
@@ -1003,6 +1041,15 @@ export function readConversationLog(
       return null;
     }
     const events = parseConversationLog(content);
+    const skippedLines = countRecordLines(content) - events.length;
+    if (skippedLines > 0) {
+      yield* logConversationEvent("warn", "Conversation log lines skipped while loading", {
+        agentId,
+        conversationId,
+        skippedLines,
+        readEvents: events.length,
+      });
+    }
     yield* requireReadableLogVersion(events, logPath);
     let repair: ToolCallIdentityRepair | undefined;
     const conversation = reduceConversationLog(events, (found) => {
@@ -1261,6 +1308,14 @@ export class ConversationChangedError extends Error {
   }
 }
 
+/** A save whose UI transcript breaks the schema or repeats an entry id; nothing is written. */
+export class InvalidConversationTranscriptError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "InvalidConversationTranscriptError";
+  }
+}
+
 /** Entries are immutable source facts, so unchanged entries need no repeat serialization. */
 const uiEntryFingerprints = new WeakMap<ConversationUiEntry, string>();
 const validatedUiEntries = new WeakSet<ConversationUiEntry>();
@@ -1513,6 +1568,7 @@ function loadAppendState(
     yield* requireReadableLogVersion(parseConversationLog(read), logPath);
     let content = migratePresentationLog(read) ?? read;
     content = migrateLegacyTitles(content) ?? content;
+    const migrated = content !== read;
     const collapsed = collapseSupersededUiEvents(content);
     if (collapsed !== null) {
       content = collapsed;
@@ -1521,6 +1577,17 @@ function loadAppendState(
       yield* writeFileStringAtomic(logPath, content, {
         mode: stateFileMode(),
       });
+      yield* logConversationEvent(
+        migrated ? "info" : "debug",
+        "Conversation log rewritten while loading",
+        {
+          logFile: path.basename(logPath),
+          migrated,
+          collapsedUiEvents: collapsed !== null,
+          bytesBefore: Buffer.byteLength(read),
+          bytesAfter: Buffer.byteLength(content),
+        },
+      );
     }
 
     // A crash can leave the last line half-written; the next append has to start on a
@@ -1748,8 +1815,17 @@ export function recordConversationTranscript(
           if (!parsed.success) {
             const issue = parsed.error.issues[0];
             const where = issue?.path.join(".") ?? "";
+            yield* logConversationEvent("warn", "Conversation save rejected: invalid UI entry", {
+              agentId: input.agentId,
+              conversationId: input.conversationId,
+              reason: "invalid_ui_entry",
+              entryKind: entry.content?.kind ?? "unknown",
+              schemaPath: where,
+              issueCode: issue?.code ?? "unknown",
+              uiEntryCount: input.uiTranscript.length,
+            });
             return yield* Effect.fail(
-              new Error(
+              new InvalidConversationTranscriptError(
                 `Invalid ${entry.content?.kind ?? "unknown"} entry ${entry.id} in conversation history: ` +
                   `${where.length > 0 ? `${where}: ` : ""}${issue?.message ?? "does not match the schema"}`,
               ),
@@ -1757,8 +1833,17 @@ export function recordConversationTranscript(
           }
         }
         if (ids.has(entry.id)) {
+          yield* logConversationEvent("warn", "Conversation save rejected: duplicate UI entry id", {
+            agentId: input.agentId,
+            conversationId: input.conversationId,
+            reason: "duplicate_ui_entry_id",
+            entryKind: entry.content?.kind ?? "unknown",
+            uiEntryCount: input.uiTranscript.length,
+          });
           return yield* Effect.fail(
-            new Error(`Conversation history has a duplicate entry id ${entry.id}`),
+            new InvalidConversationTranscriptError(
+              `Conversation history has a duplicate entry id ${entry.id}`,
+            ),
           );
         }
         ids.add(entry.id);
@@ -1775,10 +1860,20 @@ export function recordConversationTranscript(
     const savedRevision =
       loaded.state === null ? EMPTY_CONVERSATION_REVISION : pathRevision(loaded.state.tree);
     if (!sameRevision(input.basedOn, savedRevision)) {
+      yield* logConversationEvent("warn", "Conversation save conflict: log changed since read", {
+        agentId: input.agentId,
+        conversationId: input.conversationId,
+        reason: "revision_mismatch",
+        basedOnMessageCount: input.basedOn.messageCount,
+        savedMessageCount: savedRevision.messageCount,
+        sameLength: input.basedOn.messageCount === savedRevision.messageCount,
+        logState: loaded.state === null ? "absent" : "present",
+      });
       return yield* Effect.fail(new ConversationChangedError(input.conversationId));
     }
 
     let state = loaded.state;
+    const createsLog = state === null;
     const chunks: string[] = [];
     if (loaded.needsLeadingNewline) {
       chunks.push("\n");
@@ -1864,9 +1959,18 @@ export function recordConversationTranscript(
     }
 
     if (chunks.length > 0) {
+      const appended = chunks.join("");
       yield* fs
-        .writeFileString(logPath, chunks.join(""), { flag: "a", mode: stateFileMode() })
+        .writeFileString(logPath, appended, { flag: "a", mode: stateFileMode() })
         .pipe(Effect.mapError(toError));
+      yield* logConversationEvent("debug", "Conversation log appended", {
+        agentId: input.agentId,
+        conversationId: input.conversationId,
+        createsLog,
+        appendedRecords: chunks.length,
+        appendedBytes: Buffer.byteLength(appended),
+        messageCount: messages.length,
+      });
     }
 
     plan.ids.forEach((id, index) => {

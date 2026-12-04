@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { llmFetch } from "./llm-fetch";
+import { createLlmFetch, llmFetch, type LlmFetchLogSink } from "./llm-fetch";
 
 const originalFetch = globalThis.fetch;
 
@@ -26,5 +26,83 @@ describe("llmFetch", () => {
     expect(seen?.method).toBe("POST");
     expect(seen?.body).toBe("{}");
     expect(seen?.signal).toBe(controller.signal);
+  });
+});
+
+interface RecordedLine {
+  readonly level: "debug" | "warn";
+  readonly message: string;
+  readonly meta: Record<string, unknown>;
+}
+
+function recordingSink(): { sink: LlmFetchLogSink; lines: RecordedLine[] } {
+  const lines: RecordedLine[] = [];
+  return {
+    lines,
+    sink: {
+      debug: (message, meta) => lines.push({ level: "debug", message, meta }),
+      warn: (message, meta) => lines.push({ level: "warn", message, meta }),
+    },
+  };
+}
+
+describe("createLlmFetch logging", () => {
+  it("logs an error status with the host only, never the path, query, credentials or body", async () => {
+    globalThis.fetch = (async () =>
+      new Response("upstream body that may echo the prompt", {
+        status: 502,
+        headers: { "retry-after": "3" },
+      })) as unknown as typeof fetch;
+    const { sink, lines } = recordingSink();
+
+    await createLlmFetch(sink)("https://user:hunter2@vllm.internal:8000/v1/chat?key=secret-value", {
+      method: "post",
+    });
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.level).toBe("warn");
+    expect(lines[0]?.meta).toMatchObject({
+      host: "vllm.internal:8000",
+      method: "POST",
+      status: 502,
+      retryAfterSeconds: 3,
+    });
+    const serialized = JSON.stringify(lines);
+    expect(serialized).not.toContain("secret-value");
+    expect(serialized).not.toContain("hunter2");
+    expect(serialized).not.toContain("/v1/chat");
+    expect(serialized).not.toContain("upstream body");
+  });
+
+  it("logs a network failure with its code and without its message", async () => {
+    globalThis.fetch = (async () => {
+      throw Object.assign(new Error("connect ECONNREFUSED https://llm.test/v1?token=abc"), {
+        code: "ECONNREFUSED",
+      });
+    }) as unknown as typeof fetch;
+    const { sink, lines } = recordingSink();
+
+    await expect(createLlmFetch(sink)("https://llm.test/v1?token=abc")).rejects.toThrow();
+
+    expect(lines[0]?.message).toBe("LLM HTTP request failed before response");
+    expect(lines[0]?.meta).toMatchObject({ host: "llm.test", errorCode: "ECONNREFUSED" });
+    expect(JSON.stringify(lines)).not.toContain("token=abc");
+  });
+
+  it("logs a caller abort at debug rather than as a failure", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    globalThis.fetch = (async () => {
+      throw new DOMException("aborted", "AbortError");
+    }) as unknown as typeof fetch;
+    const { sink, lines } = recordingSink();
+
+    await expect(
+      createLlmFetch(sink)("https://llm.test/v1", { signal: controller.signal }),
+    ).rejects.toThrow();
+
+    expect(lines.map((line) => [line.level, line.message])).toEqual([
+      ["debug", "LLM HTTP request aborted before response"],
+    ]);
   });
 });

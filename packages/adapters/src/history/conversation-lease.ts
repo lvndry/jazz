@@ -13,7 +13,7 @@
  */
 import { acquireFileLock } from "@jazz/core/utils/file-lock";
 import { Duration, Effect, type Scope } from "effect";
-import { conversationTurnLockPath } from "./conversation-log";
+import { conversationTurnLockPath, logConversationEvent } from "./conversation-log";
 
 /** Pause between attempts while another turn holds the conversation. */
 const LEASE_RETRY_MS = 500;
@@ -51,6 +51,7 @@ export function holdConversationTurn(
   options: ConversationTurnOptions = {},
 ): Effect.Effect<void, ConversationBusyError, Scope.Scope> {
   const lockPath = conversationTurnLockPath(agentId, conversationId, options.historyDirectory);
+  const ids = { agentId, conversationId };
   // One attempt, never a wait: the acquisition is uninterruptible, so the waiting happens in
   // the sleep between attempts, where an interrupt can land without stranding a lock.
   const attempt = Effect.acquireRelease(
@@ -58,25 +59,61 @@ export function holdConversationTurn(
       try: () => acquireFileLock(lockPath, { maxWaitMs: 0, timeoutError: () => new LeaseHeld() }),
       catch: (error) => error,
     }).pipe(
+      Effect.map((release) => ({ release, acquiredAt: Date.now() })),
       Effect.catch((error) =>
-        error instanceof LeaseHeld ? Effect.succeed(null) : Effect.die(error),
+        error instanceof LeaseHeld
+          ? Effect.succeed(null)
+          : logConversationEvent("error", "Conversation turn lease failed", {
+              ...ids,
+              reason: "lock_error",
+              errorName: error instanceof Error ? error.name : typeof error,
+            }).pipe(Effect.andThen(Effect.die(error))),
       ),
     ),
-    (release) => (release === null ? Effect.void : Effect.promise(() => release())),
+    (held) =>
+      held === null
+        ? Effect.void
+        : Effect.promise(() => held.release()).pipe(
+            Effect.andThen(
+              logConversationEvent("debug", "Conversation turn lease released", {
+                ...ids,
+                heldMs: Date.now() - held.acquiredAt,
+              }),
+            ),
+          ),
   );
   return Effect.gen(function* () {
     const startedAt = Date.now();
     let announced = false;
+    let attempts = 0;
     for (;;) {
+      attempts += 1;
       if ((yield* attempt) !== null) {
+        yield* logConversationEvent(
+          announced ? "info" : "debug",
+          "Conversation turn lease acquired",
+          { ...ids, attempts, waitedMs: Date.now() - startedAt },
+        );
         return;
       }
       const waitedMs = Date.now() - startedAt;
       if (options.maxWaitMs !== undefined && waitedMs >= options.maxWaitMs) {
+        yield* logConversationEvent("warn", "Conversation turn lease wait gave up", {
+          ...ids,
+          reason: "max_wait_exceeded",
+          attempts,
+          waitedMs,
+          maxWaitMs: options.maxWaitMs,
+        });
         return yield* Effect.fail(new ConversationBusyError(conversationId, waitedMs));
       }
       if (!announced) {
         announced = true;
+        yield* logConversationEvent("info", "Conversation turn waiting: held by another turn", {
+          ...ids,
+          retryMs: LEASE_RETRY_MS,
+          ...(options.maxWaitMs === undefined ? {} : { maxWaitMs: options.maxWaitMs }),
+        });
         if (options.onBusy !== undefined) {
           yield* options.onBusy;
         }
