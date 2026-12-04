@@ -83,7 +83,11 @@ import {
 import { extractRunProgress } from "../context/run-progress";
 import { Summarizer, type AutoCompaction, type RecursiveRunner } from "../context/summarizer";
 import { hydrateTokenCalibration, saveTokenCalibration } from "../context/token-calibration-state";
-import { clearToolResults, toolResultsProtectFromIndex } from "../context/tool-result-clearing";
+import {
+  clearToolResults,
+  newlyClearedIds,
+  toolResultsProtectFromIndex,
+} from "../context/tool-result-clearing";
 import { persistLargeToolResults, writeToolResult } from "../context/tool-result-offload";
 import {
   closeUnansweredToolCalls,
@@ -1993,12 +1997,38 @@ function runIteration(
             currentTokens: before,
             budgetTokens: runContextWindowManager.contextBudgetTokens,
           });
+      const clearedBy = advisedClear?.answered ? "plugin" : "deterministic";
+      if (cleared.clearedCount === 0) {
+        yield* logger.info("Tool result clear skipped", {
+          agentId: agent.id,
+          conversationId: actualConversationId,
+          reason: "no eligible result outside the protected window",
+          clearedBy,
+          currentTokens: before,
+          budgetTokens: runContextWindowManager.contextBudgetTokens,
+          protectedFromIndex,
+          messageCount: state.currentMessages.length,
+        });
+      }
       if (cleared.clearedCount > 0) {
         toolResultsCleared = true;
+        const newlyClearedToolCallIds = newlyClearedIds(state.currentMessages, cleared.messages);
         state.currentMessages = [
           state.currentMessages[0],
           ...cleared.messages.slice(1),
         ] as typeof state.currentMessages;
+        yield* logger.info("Tool results cleared", {
+          agentId: agent.id,
+          conversationId: actualConversationId,
+          clearedBy,
+          clearedCount: cleared.clearedCount,
+          clearedToolCallIds: newlyClearedToolCallIds,
+          retrievableCount: newlyClearedToolCallIds.filter((toolCallId) =>
+            retrievableIds.has(toolCallId),
+          ).length,
+          protectedFromIndex,
+          messageCount: state.currentMessages.length,
+        });
         const reclaimed =
           before - runContextWindowManager.totalRequestTokens(state.currentMessages);
         yield* logContextRung(logger, {

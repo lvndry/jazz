@@ -4,8 +4,10 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Effect } from "effect";
 import { writeToolResult } from "@/core/agent/context/tool-result-offload";
+import { LoggerServiceTag, type LoggerService } from "@/core/interfaces/logger";
 import type { ToolExecutionResult } from "@/core/types/tools";
 import { formatToolResultForContext } from "@/core/utils/tool-result-formatter";
+import { recordingLogger, silentLogger } from "../test-logger";
 import {
   createContextInfoTool,
   createGetTimeTool,
@@ -13,12 +15,21 @@ import {
   RETRIEVE_PAGE_CHARS,
 } from "./context";
 
-function retrieve(args: Record<string, unknown>): Promise<ToolExecutionResult> {
+function retrieve(
+  args: Record<string, unknown>,
+  logger: LoggerService = silentLogger,
+): Promise<ToolExecutionResult> {
   return Effect.runPromise(
-    createRetrieveToolResultTool().execute(args, {
-      agentId: "agent-1",
-      conversationId: "conv-1",
-    }) as Effect.Effect<ToolExecutionResult, never, never>,
+    createRetrieveToolResultTool()
+      .execute(args, {
+        agentId: "agent-1",
+        conversationId: "conv-1",
+      })
+      .pipe(Effect.provideService(LoggerServiceTag, logger)) as Effect.Effect<
+      ToolExecutionResult,
+      never,
+      never
+    >,
   );
 }
 
@@ -132,6 +143,19 @@ describe("retrieve_tool_result", () => {
     expect(outcome.success).toBe(false);
     expect(outcome.error).toContain('No offloaded result for tool_call_id "call_1"');
     expect(outcome.error).toContain("Re-run the original tool");
+  });
+
+  it("logs a miss with its reason and the id only when the id is well-formed", async () => {
+    const { logger, entries } = recordingLogger();
+    await retrieve({ tool_call_id: "call_never_stored" }, logger);
+    await retrieve({ tool_call_id: "../../etc/passwd" }, logger);
+    const misses = entries.filter((entry) => entry.message === "Offloaded tool result not found");
+    expect(misses.map((entry) => entry.meta?.["reason"])).toEqual([
+      "not stored",
+      "malformed tool_call_id",
+    ]);
+    expect(misses[0]?.meta?.["toolCallId"]).toBe("call_never_stored");
+    expect(JSON.stringify(misses[1])).not.toContain("passwd");
   });
 
   it("pages a long body, each page fitting one tool result, until the end", async () => {

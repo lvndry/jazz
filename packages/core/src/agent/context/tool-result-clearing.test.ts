@@ -4,6 +4,7 @@ import {
   clearToolResults,
   PROTECTED_TOOL_CYCLES,
   toolResultsProtectFromIndex,
+  newlyClearedIds,
 } from "./tool-result-clearing";
 
 const modelHint = { provider: "openai", modelId: "gpt-4o" };
@@ -217,5 +218,17 @@ describe("clearToolResults", () => {
     });
     expect(outcome.clearedCount).toBe(0);
     expect(outcome.messages).toBe(tiny);
+  });
+});
+
+describe("newlyClearedIds", () => {
+  it("names only results stubbed by this pass, not ones already stubbed before it", () => {
+    const stub = (callId: string) =>
+      ({ role: "tool", tool_call_id: callId, content: "[stub]", cleared: true }) as ChatMessage;
+    const verbatim = (callId: string) =>
+      ({ role: "tool", tool_call_id: callId, content: "body" }) as ChatMessage;
+    const before = [stub("call_old"), verbatim("call_new"), verbatim("call_live")];
+    const after = [stub("call_old"), stub("call_new"), verbatim("call_live")];
+    expect(newlyClearedIds(before, after)).toEqual(["call_new"]);
   });
 });
