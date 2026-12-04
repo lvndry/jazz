@@ -337,6 +337,28 @@ Two details worth noting:
 | `Agent provided final response`                | Loop exiting normally                                                                                |
 | `Missing tool results for some tool calls`     | Bug: please open an issue with the log                                                               |
 
+### Run lifecycle lines
+
+Every line carries `agentId` and `conversationId`, so `grep` on either follows one conversation. Internal runs (the compaction summarizer, memory passes) log the same lifecycle with `internal: true`.
+
+| Log line                                               | Means                                                                                                     |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `Agent run starting`                                   | A run began: `persona`, `internal`, the served `model`, `serverModelLookup`, and the run's caps           |
+| `Using model context window`                           | The window the run compacts against and `contextWindowSource`, where that number came from                |
+| `Model attempt failed`                                 | One model call failed: `attempt`, `reason`, `mode`, `durationMs`, `retriesRemaining`                      |
+| `LLM request error`                                    | The provider's error as `errorType`, `errorCategory` and `statusCode`; its text stays out of the log      |
+| `Streaming failed, falling back to non-streaming mode` | The step's remaining attempts are plain requests                                                          |
+| `Streamed response did not settle; using a fallback`   | The stream ended without its final response; `fallback` names what the step used instead                  |
+| `Context overflow recovered`                           | After a too-long rejection, `recovery` says whether the history was `compacted` or `trimmed`              |
+| `Context overflow not recoverable`                     | Nothing could be removed; the provider's rejection ends the run                                           |
+| `Checkpoint save failed; continuing the run`           | The per-iteration transcript save failed (`errorCategory`); a crash now loses the turn since the last one |
+| `Tool calls withheld behind a goal proposal`           | A goal was proposed; `withheldCount` sibling calls were answered without running                          |
+| `Run loop stopped`                                     | The loop ended without an answer: `stopReason`, and whether one more request asks for the answer          |
+| `Finalizing agent run`                                 | Every run's end: outcome flags, `iterationsUsed`, tokens and `durationMs`                                 |
+| `Sub-agent queued` / `Queued sub-agent started`        | A child waited for a free slot; `waitedMs` is how long                                                    |
+| `Cancelling a sub-agent`                               | A child was cancelled: `cancelCause` is `user` or `parent`                                                |
+| `Sub-agent stopped with its run`                       | A child still working when its run or conversation ended                                                  |
+
 ---
 
 ## Related

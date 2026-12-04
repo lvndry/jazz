@@ -606,9 +606,19 @@ function initializeAgentRun(
       ? personaServiceOption.value
       : undefined;
     const resolvedPersona = resolvedPersonaService
-      ? yield* resolvedPersonaService
-          .getPersonaByIdentifier(persona)
-          .pipe(Effect.catch(() => Effect.succeed(null)))
+      ? yield* resolvedPersonaService.getPersonaByIdentifier(persona).pipe(
+          Effect.catch((error) =>
+            Effect.gen(function* () {
+              const logger = yield* LoggerServiceTag;
+              yield* logger.warn("Persona lookup failed; running without its tool profile", {
+                agentId: agent.id,
+                conversationId: actualConversationId,
+                errorCategory: telemetryErrorCategory(error),
+              });
+              return null;
+            }),
+          ),
+        )
       : null;
     const toolProfile = resolvedPersona?.toolProfile;
     // Attended terminal runs are unlimited by default (a person can `continue`); unattended
@@ -627,6 +637,7 @@ function initializeAgentRun(
     const resolvedMaxDurationMs = resolvePositiveCap(
       options.maxDurationMs ?? appConfig.maxDurationMs,
     );
+    const servedModel = servedLlamaCppModel ?? servedVllmModel ?? servedSglangModel;
 
     const runMetrics = createAgentRunMetrics({
       agent,
@@ -645,6 +656,33 @@ function initializeAgentRun(
     // Level 1: List all available skills (metadata only)
     const relevantSkills = yield* skillService.listSkills();
     const logger = yield* LoggerServiceTag;
+    yield* logger.info("Agent run starting", {
+      agentId: agent.id,
+      conversationId: actualConversationId,
+      runId: runMetrics.runId,
+      ...(options.telemetryParent !== undefined
+        ? { parentRunId: options.telemetryParent.parentRunId }
+        : {}),
+      persona,
+      internal: options.internal === true,
+      resume: options.isResume === true,
+      attended,
+      provider,
+      model,
+      ...(model !== agent.config.llm.model ? { configuredModel: agent.config.llm.model } : {}),
+      serverModelLookup:
+        servedModel === undefined
+          ? "not applicable"
+          : servedModel.modelId !== undefined || servedModel.contextWindow !== undefined
+            ? "resolved"
+            : "unavailable",
+      ...(serverContextWindow !== undefined ? { serverContextWindow } : {}),
+      historyMessages: history.length,
+      maxIterations: Number.isFinite(resolvedMaxIterations) ? resolvedMaxIterations : "unlimited",
+      ...(resolvedMaxCostUSD !== undefined ? { maxCostUSD: resolvedMaxCostUSD } : {}),
+      ...(resolvedMaxTokens !== undefined ? { maxTokens: resolvedMaxTokens } : {}),
+      ...(resolvedMaxDurationMs !== undefined ? { maxDurationMs: resolvedMaxDurationMs } : {}),
+    });
     yield* logger.debug("Skills discovered", { count: relevantSkills.length });
 
     // One plugin session owns every hook/provider registration for this run. It remains alive
@@ -727,16 +765,33 @@ function initializeAgentRun(
 
     // Registered per run rather than globally, because whether it exists at all depends on
     // the config: an agent with no peers never sees the tool.
-    yield* registerPeerTools().pipe(Effect.catch(() => Effect.void));
-    yield* registerBrowserAdoptionTools().pipe(Effect.catch(() => Effect.void));
+    yield* registerPeerTools().pipe(
+      Effect.catch((error) =>
+        logger.warn("Peer tools failed to register; running without them", {
+          agentId: agent.id,
+          conversationId: actualConversationId,
+          errorCategory: telemetryErrorCategory(error),
+        }),
+      ),
+    );
+    yield* registerBrowserAdoptionTools().pipe(
+      Effect.catch((error) =>
+        logger.warn("Browser adoption tools failed to register; running without them", {
+          agentId: agent.id,
+          conversationId: actualConversationId,
+          errorCategory: telemetryErrorCategory(error),
+        }),
+      ),
+    );
 
     // Register MCP tools for this agent if needed (only connects to relevant servers)
     // This happens before validation so MCP tools are available
     const connectedMCPServers = yield* registerMCPToolsForAgent(agentToolNames).pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {
-          const logger = yield* LoggerServiceTag;
           yield* logger.warn("Failed to register MCP tools for agent", {
+            agentId: agent.id,
+            conversationId: actualConversationId,
             errorCategory: telemetryErrorCategory(error),
           });
           // Continue even if MCP registration fails - tools might not be needed

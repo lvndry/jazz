@@ -48,6 +48,7 @@ import {
   recordFailedAttempt,
   recordAttemptRetried,
   recordFirstTokenLatency,
+  telemetryErrorCategory,
 } from "../metrics/agent-run-metrics";
 import { isSubstantialOutput, type AttemptMode } from "../metrics/failed-attempts";
 import type { AgentResponse, AgentRunContext, AgentRunnerOptions } from "../types";
@@ -61,6 +62,13 @@ import { withNonStreamingAttemptTimeout } from "./model-step-timeout";
 const RUN_FINISHED_NOTIFICATION_TTL_MS = 5 * 60 * 1_000;
 
 const DEFERRED_RESPONSE_TIMEOUT = Duration.seconds(15);
+
+/** The provider's HTTP status for a log line; the provider's error text stays out of the log. */
+function llmErrorStatus(error: unknown): { readonly statusCode?: number } {
+  return error instanceof LLMRequestError && error.statusCode !== undefined
+    ? { statusCode: error.statusCode }
+    : {};
+}
 
 /**
  * Transient streaming failures in one step before its remaining attempts switch to a plain
@@ -272,7 +280,8 @@ export function executeWithStreaming(
                       provider,
                       model: agent.config.llm.model,
                       errorType: error._tag,
-                      message: error.message,
+                      errorCategory: telemetryErrorCategory(error),
+                      ...llmErrorStatus(error),
                       recoverable: event.recoverable,
                       agentId: agent.id,
                       conversationId: actualConversationId,
@@ -301,15 +310,24 @@ export function executeWithStreaming(
             const fromRef = yield* Ref.get(completionRef);
             const completion = yield* streamingResult.response.pipe(
               Effect.timeout(DEFERRED_RESPONSE_TIMEOUT),
-              Effect.catch(() =>
-                fromRef
-                  ? Effect.succeed(fromRef)
-                  : Effect.gen(function* () {
-                      yield* streamingResult.cancel;
-                      return yield* llmService
-                        .createChatCompletion(provider, llmOptions)
-                        .pipe(withNonStreamingAttemptTimeout(agent.name));
-                    }),
+              Effect.catch((error) =>
+                Effect.gen(function* () {
+                  yield* logger.warn("Streamed response did not settle; using a fallback", {
+                    provider,
+                    model: agent.config.llm.model,
+                    fallback: fromRef ? "completion from stream events" : "non-streaming request",
+                    errorCategory: telemetryErrorCategory(error),
+                    agentId: agent.id,
+                    conversationId: actualConversationId,
+                  });
+                  if (fromRef) {
+                    return fromRef;
+                  }
+                  yield* streamingResult.cancel;
+                  return yield* llmService
+                    .createChatCompletion(provider, llmOptions)
+                    .pipe(withNonStreamingAttemptTimeout(agent.name));
+                }),
               ),
             );
             const accepted = yield* validateCompletion(
@@ -336,7 +354,8 @@ export function executeWithStreaming(
                     provider,
                     model: agent.config.llm.model,
                     errorType: error._tag,
-                    message: error.message,
+                    errorCategory: telemetryErrorCategory(error),
+                    ...llmErrorStatus(error),
                     agentId: agent.id,
                     conversationId: actualConversationId,
                   });
@@ -385,7 +404,7 @@ export function executeWithStreaming(
                 },
                 false,
               );
-              yield* logger.debug("Model attempt failed", {
+              yield* logger.warn("Model attempt failed", {
                 attempt: record.index,
                 reason: record.reason,
                 mode,
@@ -467,7 +486,9 @@ export function executeWithStreaming(
                               provider,
                               model: agent.config.llm.model,
                               errorType: error._tag,
-                              message: error.message,
+                              errorCategory: telemetryErrorCategory(error),
+                              ...llmErrorStatus(error),
+                              streamingFailures: count,
                               agentId: agent.id,
                               conversationId: actualConversationId,
                             })

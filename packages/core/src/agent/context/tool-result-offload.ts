@@ -14,7 +14,8 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import * as nodeFs from "node:fs/promises";
 import * as path from "node:path";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
+import { LoggerServiceTag } from "@/core/interfaces/logger";
 import type { ChatMessage } from "@/core/types/message";
 import type { UntrustedProvenance } from "@/core/types/tools";
 import { getWorkStateDirectory } from "@/core/utils/paths";
@@ -186,6 +187,7 @@ export function persistLargeToolResults(
 
   return Effect.gen(function* () {
     const retrievable = new Set<string>();
+    let failedWrites = 0;
     for (const message of messages) {
       if (message.role !== "tool") {
         continue;
@@ -209,6 +211,19 @@ export function persistLargeToolResults(
       );
       if (wrote) {
         retrievable.add(toolCallId);
+      } else {
+        failedWrites += 1;
+      }
+    }
+    if (failedWrites > 0) {
+      const logger = yield* Effect.serviceOption(LoggerServiceTag);
+      if (Option.isSome(logger)) {
+        yield* logger.value.warn("Tool results could not be saved for retrieval", {
+          agentId: options.agentId,
+          conversationId: options.conversationId,
+          failedWrites,
+          savedCount: retrievable.size,
+        });
       }
     }
     return retrievable;
