@@ -19,7 +19,9 @@
  * decide how to put the events on screen.
  */
 
+import { basename } from "node:path";
 import { crashReportPathFromStderr } from "@jazz/core/utils/crash-report";
+import { type BridgeLogger, bridgeLog, errorFields, newRunId, safeErrorText } from "./bridge-log";
 import { bridgeRunEnv, type ChatSandbox, sandboxCommand } from "./chat-sandbox";
 import type { ChatZone } from "./timezone-store";
 import { runSpendFromEvent, spendFields, type RunSpend } from "./usage-store";
@@ -132,6 +134,10 @@ export interface JazzRunOptions {
   readonly runTimeoutMs: number;
   readonly conversation: ConversationSource;
   readonly prompt: string;
+  /** Names the run in the bridge log; one is minted when absent. */
+  readonly runId?: string;
+  /** Lines about this run go here, already naming the conversation. */
+  readonly log?: BridgeLogger;
 }
 
 export interface JazzRunHandlers {
@@ -187,6 +193,31 @@ const KILL_GRACE_MS = 15_000;
 
 /** How many stderr lines to keep for the log when a run produces no envelope. */
 const STDERR_TAIL_LINES = 50;
+
+/**
+ * Events that mean the model itself has started answering. The gap between spawn and the
+ * first of these is model latency (a cold load, a full queue) rather than Jazz's own startup.
+ */
+const MODEL_OUTPUT_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "text_start",
+  "text_chunk",
+  "thinking_start",
+  "thinking_chunk",
+  "tool_call",
+  "tools_detected",
+]);
+
+/** Why the bridge ended a run itself, when it did. */
+type RunStopReason = "timeout" | "cancel";
+
+/**
+ * The stderr lines worth keeping for a crash: plain lines only. Event lines carry the
+ * model's text and the person's tool arguments, so they are never kept.
+ */
+function isDiagnosticStderrLine(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed.length > 0 && !trimmed.startsWith("{");
+}
 
 /**
  * The command line of a turn. Carries no message text: the prompt and any
@@ -251,7 +282,7 @@ export async function writeStdinFrame(
     await child.stdin.write(`${JSON.stringify(frame)}\n`);
     await child.stdin.flush();
   } catch (error) {
-    console.error(`Failed to write the Jazz run's input: ${String(error)}`);
+    bridgeLog.warn("run input write failed", errorFields(error));
   }
 }
 
@@ -367,32 +398,71 @@ export function userSecretResponseLine(requestId: string, answer: SecretAnswer) 
  * shape that only handed back a promise could never unblock its own run.
  */
 export function startJazzRun(options: JazzRunOptions, handlers: JazzRunHandlers = {}): JazzRun {
+  const log = (options.log ?? bridgeLog).child({ runId: options.runId ?? newRunId() });
+  const spawnedAt = Date.now();
+  const killAfterMs = options.runTimeoutMs + KILL_GRACE_MS;
   const child = Bun.spawn(sandboxCommand(options.sandbox, buildJazzRunArgs(options)), {
     stdout: "pipe",
     stderr: "pipe",
     stdin: "pipe",
     env: bridgeRunEnv(options.sandbox, process.env, options.surface),
   });
+  log.info("run spawned", {
+    pid: child.pid,
+    uid: options.sandbox.uid,
+    isolated: options.sandbox.isolated,
+    conversation: options.conversation.kind,
+    approvalPolicy: options.approvalPolicy,
+    timeoutMs: options.runTimeoutMs,
+    killAfterMs,
+  });
 
   let cancelled = false;
+  let stoppedBy: RunStopReason | undefined;
   let lastSpend: RunSpend | undefined;
+  let eventCount = 0;
+  let firstEventMs: number | undefined;
+  let firstOutputMs: number | undefined;
+  let stdinWriteCount = 0;
+  let stdinFailureCount = 0;
   const deliveredMessageIds = new Set<string>();
-  const killTimer = createKillTimer(() => child.kill(), options.runTimeoutMs + KILL_GRACE_MS);
+  const killTimer = createKillTimer(() => {
+    stoppedBy = "timeout";
+    log.warn("run killed after timeout", {
+      killAfterMs,
+      elapsedMs: Date.now() - spawnedAt,
+      events: eventCount,
+      firstEventMs,
+      firstOutputMs,
+    });
+    child.kill();
+  }, killAfterMs);
   /** Prompts the run is parked on, by id; the kill timer is paused while any are open. */
   const waitingOnHuman = new Set<string>();
+  const waitForHuman = (kind: string, id: string): void => {
+    waitingOnHuman.add(id);
+    killTimer.pause();
+    log.info("run waiting on person", { kind, open: waitingOnHuman.size });
+  };
   const humanAnswered = (id: string): void => {
     waitingOnHuman.delete(id);
     if (waitingOnHuman.size === 0) {
       killTimer.resume();
     }
+    log.info("run resumed by person", { open: waitingOnHuman.size });
   };
 
   const stderrTail: string[] = [];
+  let crashReportPath: string | undefined;
   const stderrDone = streamLines(child.stderr, (rawLine) => {
     // The last lines, not the first: a crash is at the end of the stream.
-    stderrTail.push(rawLine);
-    if (stderrTail.length > STDERR_TAIL_LINES) {
-      stderrTail.shift();
+    if (isDiagnosticStderrLine(rawLine)) {
+      crashReportPath = crashReportPathFromStderr([rawLine.trim()]) ?? crashReportPath;
+      // The home is named after the chat, which can be a phone number.
+      stderrTail.push(safeErrorText(rawLine.trim().split(options.sandbox.home).join("<home>")));
+      if (stderrTail.length > STDERR_TAIL_LINES) {
+        stderrTail.shift();
+      }
     }
     const trimmed = rawLine.trim();
     if (!trimmed.startsWith("{")) {
@@ -408,26 +478,34 @@ export function startJazzRun(options: JazzRunOptions, handlers: JazzRunHandlers 
     if (typeof event.type !== "string") {
       return;
     }
+    eventCount += 1;
+    if (firstEventMs === undefined) {
+      firstEventMs = Date.now() - spawnedAt;
+      log.info("run first event", { firstEventMs, eventType: event.type });
+    }
+    if (firstOutputMs === undefined && MODEL_OUTPUT_EVENT_TYPES.has(event.type)) {
+      firstOutputMs = Date.now() - spawnedAt;
+      log.info("run first model output", { firstOutputMs, eventType: event.type });
+    }
+    log.debug("run event", { eventType: event.type, events: eventCount });
     lastSpend = runSpendFromEvent(event) ?? lastSpend;
     if (event.type === "user_message_delivered") {
       for (const id of event.ids ?? []) {
         deliveredMessageIds.add(id);
       }
+      log.info("mid-turn messages taken by run", { messageIds: event.ids ?? [] });
     }
     handlers.onEvent?.(event);
     if (event.type === "approval_required" && event.toolCallId) {
-      waitingOnHuman.add(event.toolCallId);
-      killTimer.pause();
+      waitForHuman("approval", event.toolCallId);
       handlers.onApprovalRequired?.(event);
     }
     if (event.type === "user_input_required" && event.requestId) {
-      waitingOnHuman.add(event.requestId);
-      killTimer.pause();
+      waitForHuman("question", event.requestId);
       handlers.onUserInputRequired?.(event);
     }
     if (event.type === "user_secret_required" && event.requestId) {
-      waitingOnHuman.add(event.requestId);
-      killTimer.pause();
+      waitForHuman("secret", event.requestId);
       handlers.onUserSecretRequired?.(event);
     }
   });
@@ -441,18 +519,39 @@ export function startJazzRun(options: JazzRunOptions, handlers: JazzRunHandlers 
    * a caller answers before it has landed.
    */
   let stdinWrites: Promise<void> = Promise.resolve();
-  const writeStdin = (payload: unknown): Promise<void> => {
+  /** `kind` names the write in the log; the payload itself (a message, a secret) never is. */
+  const writeStdin = (kind: string, payload: unknown): Promise<void> => {
     stdinWrites = stdinWrites.then(async () => {
       try {
         await child.stdin.write(`${JSON.stringify(payload)}\n`);
         await child.stdin.flush();
+        stdinWriteCount += 1;
+        log.debug("run stdin written", { kind });
       } catch (error) {
-        console.error(`Failed to write to the Jazz run's stdin: ${String(error)}`);
+        stdinFailureCount += 1;
+        log.warn("run stdin write failed", {
+          kind,
+          exited: child.exitCode !== null,
+          ...errorFields(error),
+        });
       }
     });
     return stdinWrites;
   };
-  void writeStdin(stdinFrame(options));
+  void writeStdin("input", stdinFrame(options));
+
+  /**
+   * Release the bridge's end of the run's stdin once the run is gone. Nothing reads it any
+   * more, and a long-lived bridge would otherwise hold one pipe per finished run until GC.
+   */
+  const closeStdin = async (): Promise<void> => {
+    try {
+      await child.stdin.end();
+      log.debug("run stdin closed", { writes: stdinWriteCount });
+    } catch (error) {
+      log.debug("run stdin already closed", { writes: stdinWriteCount, ...errorFields(error) });
+    }
+  };
 
   const result = (async (): Promise<JazzEnvelope> => {
     const [stdout, , exitCode] = await Promise.all([
@@ -461,17 +560,31 @@ export function startJazzRun(options: JazzRunOptions, handlers: JazzRunHandlers 
       child.exited,
     ]);
     killTimer.stop();
+    // Chained, not awaited: a write still settling must never hold up the answer.
+    void stdinWrites.then(closeStdin);
 
     const envelope = parseEnvelope(stdout);
+    const exitFields = {
+      exitCode,
+      signal: child.signalCode ?? undefined,
+      stoppedBy,
+      durationMs: Date.now() - spawnedAt,
+      events: eventCount,
+      firstEventMs,
+      firstOutputMs,
+      stdinWrites: stdinWriteCount,
+      stdinFailures: stdinFailureCount,
+      envelope: envelope === undefined ? "missing" : envelope.ok ? "ok" : "error",
+    };
     if (envelope === undefined) {
-      const crashReportPath = crashReportPathFromStderr(stderrTail);
-      console.error(
-        `Jazz produced no JSON envelope (exit ${exitCode}${
-          crashReportPath === undefined ? "" : `, crash report ${crashReportPath}`
-        }). stderr:\n${stderrTail.join("\n")}`,
-      );
+      log.error("run produced no envelope", {
+        ...exitFields,
+        ...(crashReportPath === undefined ? {} : { crashReport: basename(crashReportPath) }),
+        stderrTail,
+      });
       return { ok: false, error: "Jazz did not return a response.", ...spendFields(lastSpend) };
     }
+    log.info("run exited", exitFields);
     return envelope;
   })();
 
@@ -481,24 +594,30 @@ export function startJazzRun(options: JazzRunOptions, handlers: JazzRunHandlers 
     lastSpend: () => lastSpend,
     approve: async (decisions) => {
       for (const { toolCallId, approved } of decisions) {
-        await writeStdin({ type: "approval_decision", toolCallId, approved });
+        await writeStdin("approval_decision", { type: "approval_decision", toolCallId, approved });
         humanAnswered(toolCallId);
       }
     },
     answerQuestion: async (requestId, response) => {
-      await writeStdin({ type: "user_input_response", requestId, response });
+      await writeStdin("user_input_response", { type: "user_input_response", requestId, response });
       humanAnswered(requestId);
     },
     answerSecret: async (requestId, answer) => {
-      await writeStdin(userSecretResponseLine(requestId, answer));
+      await writeStdin("user_secret_response", userSecretResponseLine(requestId, answer));
       humanAnswered(requestId);
     },
     sendMessage: async (id, text) => {
-      await writeStdin({ type: "user_message", id, text });
+      await writeStdin("user_message", { type: "user_message", id, text });
+      log.info("mid-turn message forwarded", { messageId: id, chars: text.length });
     },
     delivered: (id) => deliveredMessageIds.has(id),
     cancel: () => {
       cancelled = true;
+      stoppedBy ??= "cancel";
+      log.info("run cancel requested", {
+        elapsedMs: Date.now() - spawnedAt,
+        exited: child.exitCode !== null,
+      });
       child.kill();
     },
   };

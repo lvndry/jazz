@@ -25,6 +25,7 @@ import {
   describeApprovalMode,
   setApprovalMode,
 } from "./approval-mode-store";
+import { bridgeLog } from "./bridge-log";
 import { type ChatSandbox, sandboxOwnership } from "./chat-sandbox";
 import { listPersonaNames } from "./personas";
 import { listModelsForProvider } from "./provider-models";
@@ -709,9 +710,9 @@ export function createCommands(context: CommandContext): Commands {
           // The picker listed this provider's models. If the provider changed while they were
           // looked up (another topic ran /model), this model belongs to a provider no longer set.
           if (context.ensureAgent(chatId, sandbox).config.llm.provider !== provider) {
-            console.log(
-              `[commands] ${chatId}: model picked for ${provider}, provider changed since`,
-            );
+            bridgeLog
+              .forChat(chatId)
+              .info("model pick expired, provider changed since", { provider });
             return "expired";
           }
           const updated = updateAgent(chatId, sandbox, (fresh) => {

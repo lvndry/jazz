@@ -16,6 +16,7 @@
  */
 
 import type { DeliveryOutcome } from "@jazz/core/utils/delivery";
+import { bridgeLog, errorFields } from "./bridge-log";
 import {
   chatIsolationEnabled,
   ensureChatSandbox,
@@ -73,30 +74,55 @@ export interface ReminderDelivery<Scope> {
  */
 export async function deliverDueReminders<Scope>(options: ReminderDelivery<Scope>): Promise<void> {
   const now = Date.now();
-  for (const target of sweepTargets(options.dataDir)) {
+  const targets = sweepTargets(options.dataDir);
+  let notOurs = 0;
+  let delivered = 0;
+  let failed = 0;
+  for (const target of targets) {
     for (const agentId of target.agentIds) {
       // Checked before anything is claimed: another bridge sharing this data directory owns the
       // reminders this one cannot address, and they are left for it.
       const scope = options.decodeScope(agentId);
       if (scope === undefined) {
+        notOurs += 1;
         continue;
       }
       const claimed = await claimDueReminders(target.home, agentId, now, target.ownership);
+      const log =
+        typeof scope === "string" || typeof scope === "number"
+          ? bridgeLog.forChat(scope)
+          : bridgeLog;
       for (const reminder of claimed) {
+        const lateMs = now - reminder.fireAt;
         let outcome: DeliveryOutcome;
         try {
-          await options.deliver(scope, reminder.text, now - reminder.fireAt > DELAYED_THRESHOLD_MS);
+          await options.deliver(scope, reminder.text, lateMs > DELAYED_THRESHOLD_MS);
           outcome = { delivered: true };
+          delivered += 1;
+          log.info("reminder delivered", { reminderId: reminder.id, lateMs });
         } catch (error) {
           outcome = { delivered: false, error: String(error), retryable: true };
+          failed += 1;
+          log.warn("reminder delivery failed, will retry", {
+            reminderId: reminder.id,
+            lateMs,
+            ...errorFields(error),
+          });
         }
         await settleReminder(target.home, agentId, reminder.id, outcome, target.ownership).catch(
           (error: unknown) =>
-            console.error(`Reminder ${reminder.id} could not be settled: ${String(error)}`),
+            log.error("reminder settle failed", { reminderId: reminder.id, ...errorFields(error) }),
         );
       }
     }
   }
+  bridgeLog.debug("reminder sweep done", {
+    homes: targets.length,
+    notOurs,
+    delivered,
+    failed,
+    durationMs: Date.now() - now,
+  });
 }
 
 let sweepRunning = false;
@@ -137,6 +163,7 @@ function reminderBody(reminderText: string, late: boolean): RichText {
 /** One sweep: deliver what is due now. Exported for tests; the bridge uses the interval. */
 export async function sweepRemindersOnce(options: ReminderSweepOptions): Promise<void> {
   if (sweepRunning) {
+    bridgeLog.debug("reminder sweep skipped, previous one still running");
     return;
   }
   sweepRunning = true;
@@ -154,12 +181,13 @@ export async function sweepRemindersOnce(options: ReminderSweepOptions): Promise
 
 export function startReminderSweep(options: ReminderSweepOptions): void {
   const sweep = (): void => {
-    void sweepRemindersOnce(options).catch((error) =>
-      console.error(`Reminder sweep failed: ${String(error)}`),
+    void sweepRemindersOnce(options).catch((error: unknown) =>
+      bridgeLog.error("reminder sweep failed", errorFields(error)),
     );
   };
   // Deliver anything that came due while the bridge was down before waiting out
   // a first interval.
+  bridgeLog.info("reminder sweep started", { intervalMs: REMINDER_SWEEP_MS });
   sweep();
   setInterval(sweep, REMINDER_SWEEP_MS);
 }

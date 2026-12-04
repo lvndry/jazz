@@ -61,7 +61,7 @@ context is the repo root (already wired):
 
 ```sh
 docker compose up -d --build
-docker compose logs -f          # expect "Polling Telegram for updates…"
+docker compose logs -f          # expect "msg":"polling Telegram for updates"
 ```
 
 Message your bot: it shows a "typing…" indicator, then the agent's reply.
@@ -383,6 +383,14 @@ happens rather than when it finishes, so a run that times out still leaves a
 trace. Each line carries elapsed time, token deltas are collapsed into one line
 per stream with a character count and duration, and the last line is the outcome
 with the number of model rounds. The newest 200 runs per bridge are kept.
+
+**Bridge log:** the bridge itself writes one JSON object per line to
+`docker compose logs`: each run's spawn, time to first event and first model
+output, exit code and duration, timeout kills, mid-turn messages, rate limits
+and poll backoff. Conversations appear as a `chat` hash, never a chat id;
+`jazz-chat <chat_id>` prints a chat's hash, and `runId` matches the run log's
+first line. `JAZZ_BOT_LOG_LEVEL=debug` adds per-event lines. The lines are listed
+in [Troubleshooting](../../docs/troubleshooting.md#a-chat-bridges-own-log).
 
 Anything needing a human is also sent to the bridge's own chat via `notify.sh`,
 because a cron failure that only appends to a logfile is invisible: a

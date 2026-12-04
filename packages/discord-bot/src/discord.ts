@@ -7,6 +7,7 @@
  */
 
 import { backoffDelay } from "@jazz/bot-shared/backoff";
+import { bridgeLog, errorFields, safeErrorText } from "@jazz/bot-shared/bridge-log";
 
 export const DISCORD_API_BASE = "https://discord.com/api/v10";
 export const DISCORD_USER_AGENT = "DiscordBot (https://github.com/lvndry/jazz, 1.0)";
@@ -201,6 +202,31 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** A REST path with its snowflakes folded, so one route greps as one line. */
+const SNOWFLAKE_IN_PATH = /\/\d{5,}/g;
+
+export function routeOf(path: string): string {
+  return path.replace(SNOWFLAKE_IN_PATH, "/:id");
+}
+
+/** Discord's own error code and message: they name the failure and never echo message text. */
+function discordErrorFields(payload: unknown): Record<string, unknown> {
+  const body = payload as { code?: unknown; message?: unknown } | undefined;
+  return {
+    ...(typeof body?.code === "number" ? { discordCode: body.code } : {}),
+    ...(typeof body?.message === "string" ? { discordMessage: safeErrorText(body.message) } : {}),
+  };
+}
+
+/** The same fields from a response read as text. */
+function discordErrorFieldsFromText(payload: string): Record<string, unknown> {
+  try {
+    return discordErrorFields(JSON.parse(payload));
+  } catch {
+    return {};
+  }
+}
+
 export async function discordRequest(
   token: string,
   method: string,
@@ -223,6 +249,7 @@ export async function discordRequest(
       init.body = JSON.stringify(body);
     }
 
+    const route = routeOf(path);
     let response: Response;
     try {
       response = await fetch(`${DISCORD_API_BASE}${path}`, {
@@ -231,7 +258,16 @@ export async function discordRequest(
       });
     } catch (error) {
       lastError = error;
-      if (!RETRY_SAFE_METHODS.has(method)) {
+      const retrying = RETRY_SAFE_METHODS.has(method);
+      bridgeLog.warn("discord request failed before a response", {
+        method,
+        route,
+        attempt: attempt + 1,
+        maxAttempts: REST_MAX_RETRIES,
+        retrying,
+        ...errorFields(error),
+      });
+      if (!retrying) {
         break;
       }
       await sleep(1000 * (attempt + 1));
@@ -240,8 +276,16 @@ export async function discordRequest(
 
     if (response.status === 429) {
       const payload = (await response.json().catch(() => undefined)) as
-        { retry_after?: number } | undefined;
+        { retry_after?: number; global?: boolean } | undefined;
       const retryAfter = payload?.retry_after ?? 1;
+      bridgeLog.warn("discord rate limit, retrying", {
+        method,
+        route,
+        attempt: attempt + 1,
+        maxAttempts: REST_MAX_RETRIES,
+        retryAfterMs: Math.ceil(retryAfter * 1000),
+        global: payload?.global === true,
+      });
       await sleep(Math.ceil(retryAfter * 1000) + 50);
       continue;
     }
@@ -252,14 +296,22 @@ export async function discordRequest(
 
     const payload: unknown = await response.json().catch(() => undefined);
     if (!response.ok) {
-      console.error(
-        `Discord ${method} ${path} failed: ${response.status} ${JSON.stringify(payload)}`,
-      );
+      bridgeLog.warn("discord request refused", {
+        method,
+        route,
+        status: response.status,
+        ...discordErrorFields(payload),
+      });
       return payload;
     }
     return payload;
   }
-  console.error(`Discord ${method} ${path} failed after retries: ${String(lastError)}`);
+  bridgeLog.error("discord request gave up", {
+    method,
+    route: routeOf(path),
+    maxAttempts: REST_MAX_RETRIES,
+    ...(lastError === undefined ? { reason: "rate-limited" } : errorFields(lastError)),
+  });
   return undefined;
 }
 
@@ -382,7 +434,10 @@ export async function interactionCallback(
   );
   if (!response.ok && response.status !== 204) {
     const payload = await response.text().catch(() => "");
-    console.error(`Discord interaction callback failed: ${response.status} ${payload}`);
+    bridgeLog.warn("discord interaction callback refused", {
+      status: response.status,
+      ...discordErrorFieldsFromText(payload),
+    });
   }
 }
 
@@ -402,7 +457,10 @@ export async function editOriginalInteraction(
   );
   if (!response.ok) {
     const payload = await response.text().catch(() => "");
-    console.error(`Discord interaction edit failed: ${response.status} ${payload}`);
+    bridgeLog.warn("discord interaction edit refused", {
+      status: response.status,
+      ...discordErrorFieldsFromText(payload),
+    });
   }
 }
 
@@ -420,7 +478,7 @@ export async function deleteOriginalInteraction(
     },
   );
   if (!response.ok && response.status !== 404) {
-    console.error(`Discord interaction delete failed: ${response.status}`);
+    bridgeLog.warn("discord interaction delete refused", { status: response.status });
   }
 }
 
@@ -440,7 +498,7 @@ export async function ephemeralFollowup(
     },
   );
   if (!response.ok) {
-    console.error(`Discord followup failed: ${response.status}`);
+    bridgeLog.warn("discord follow-up refused", { status: response.status });
   }
 }
 
@@ -566,7 +624,7 @@ export function connectGateway(token: string, handlers: GatewayHandlers): { stop
 
   function onHeartbeatInterval(): void {
     if (!heartbeatAcked) {
-      console.warn("Discord gateway heartbeat not acknowledged — reconnecting");
+      bridgeLog.warn("gateway heartbeat not acknowledged, reconnecting");
       socket?.close(4000, "zombied");
       return;
     }
@@ -626,6 +684,7 @@ export function connectGateway(token: string, handlers: GatewayHandlers): { stop
       }
       const userId = ready.user?.id;
       const applicationId = ready.application?.id ?? userId;
+      bridgeLog.info("gateway session ready", { resumable: resumeUrl !== undefined });
       if (typeof userId === "string" && typeof applicationId === "string") {
         handlers.onHealthy?.();
         handlers.onReady({
@@ -638,7 +697,7 @@ export function connectGateway(token: string, handlers: GatewayHandlers): { stop
     }
     if (eventName === "RESUMED") {
       handlers.onHealthy?.();
-      console.log("Discord gateway session resumed");
+      bridgeLog.info("gateway session resumed", { lastSequence });
       return;
     }
     if (eventName === "MESSAGE_CREATE") {
@@ -687,10 +746,12 @@ export function connectGateway(token: string, handlers: GatewayHandlers): { stop
         sendHeartbeat();
         break;
       case OP_RECONNECT:
+        bridgeLog.info("gateway asked for a reconnect");
         socket?.close(4000, "reconnect");
         break;
       case OP_INVALID_SESSION: {
         const resumable = payload.d === true;
+        bridgeLog.warn("gateway session invalidated", { resumable });
         if (!resumable) {
           sessionId = undefined;
           lastSequence = null;
@@ -721,7 +782,7 @@ export function connectGateway(token: string, handlers: GatewayHandlers): { stop
       const remaining = info?.session_start_limit?.remaining;
       if (remaining === 0) {
         const wait = info?.session_start_limit?.reset_after ?? 5000;
-        console.warn(`Discord session start limit exhausted — waiting ${wait}ms`);
+        bridgeLog.warn("gateway session start limit exhausted, waiting", { waitMs: wait });
         await sleep(wait);
       }
       url =
@@ -729,6 +790,10 @@ export function connectGateway(token: string, handlers: GatewayHandlers): { stop
         "wss://gateway.discord.gg";
     }
 
+    bridgeLog.info("gateway connecting", {
+      resume: resumeUrl !== undefined && sessionId !== undefined,
+      attempt: reconnectAttempts + 1,
+    });
     const ws = new WebSocket(`${url}/?v=10&encoding=json`);
     socket = ws;
 
@@ -740,7 +805,10 @@ export function connectGateway(token: string, handlers: GatewayHandlers): { stop
       try {
         handlePayload(JSON.parse(raw) as GatewayPayload);
       } catch (error) {
-        console.error(`Failed to parse Discord gateway payload: ${String(error)}`);
+        bridgeLog.error("gateway payload handling failed", {
+          chars: raw.length,
+          ...errorFields(error),
+        });
       }
     });
 
@@ -752,20 +820,14 @@ export function connectGateway(token: string, handlers: GatewayHandlers): { stop
       if (FATAL_CLOSE_CODES.has(event.code)) {
         stopped = true;
         const why = FATAL_CLOSE_EXPLANATIONS[event.code] ?? event.reason;
-        console.error(
-          `Discord gateway closed with ${event.code}: ${why}. Not reconnecting; fix it and restart the bridge.`,
-        );
+        bridgeLog.error("gateway closed for good, fix it and restart the bridge", {
+          closeCode: event.code,
+          why: safeErrorText(why),
+        });
         handlers.onFatal?.(event.code, why);
         return;
       }
-      const delay = backoffDelay(reconnectAttempts, RECONNECT_BACKOFF);
-      reconnectAttempts += 1;
-      console.warn(
-        `Discord gateway closed (${event.code} ${event.reason}) — reconnecting in ${delay}ms`,
-      );
-      setTimeout(() => {
-        void open();
-      }, delay);
+      scheduleReconnect({ closeCode: event.code, closeReason: safeErrorText(event.reason) });
     });
 
     ws.addEventListener("error", () => {
@@ -773,7 +835,30 @@ export function connectGateway(token: string, handlers: GatewayHandlers): { stop
     });
   }
 
-  void open();
+  function scheduleReconnect(why: Record<string, unknown>): void {
+    const delay = backoffDelay(reconnectAttempts, RECONNECT_BACKOFF);
+    reconnectAttempts += 1;
+    bridgeLog.warn("gateway closed, reconnecting", {
+      ...why,
+      attempt: reconnectAttempts,
+      retryInMs: delay,
+    });
+    setTimeout(() => {
+      openSafely();
+    }, delay);
+  }
+
+  /** A connect that throws (a lookup failure, a bad URL) backs off like a close instead of dying. */
+  function openSafely(): void {
+    open().catch((error: unknown) => {
+      if (stopped) {
+        return;
+      }
+      scheduleReconnect({ reason: "connect-failed", ...errorFields(error) });
+    });
+  }
+
+  openSafely();
 
   return {
     stop: () => {

@@ -105,5 +105,6 @@ treated as an ordinary message.
 ## Finding a group's JID
 
 Group JIDs look like `120363043211234567@g.us`. The simplest way to get one is
-to run the bridge, send a message in the group, and read the line it logs about
-ignoring a message from a group that is not on the list.
+to run the bridge, send a message in the group, and read the `groupJid` field of
+the `messages from a chat not on the allowlist ignored` line it logs. A direct
+chat's JID is a phone number, so that line names it only by a `chat` hash.

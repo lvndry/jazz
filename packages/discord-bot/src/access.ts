@@ -8,6 +8,8 @@
  * chatter is ignored; a thread the bot started is a conversation.
  */
 
+import { bridgeLog } from "@jazz/bot-shared/bridge-log";
+
 export interface AccessConfig {
   readonly allowedUserIds: ReadonlySet<string>;
   readonly allowedChannelIds: ReadonlySet<string>;
@@ -47,7 +49,7 @@ export function parseSnowflakeList(raw: string): Set<string> {
     ids.add(id);
   }
   if (invalidCount > 0) {
-    console.warn(`Ignoring ${invalidCount} invalid Discord id(s) (expected snowflakes)`);
+    bridgeLog.warn("invalid Discord ids ignored, expected snowflakes", { invalidCount });
   }
   return ids;
 }

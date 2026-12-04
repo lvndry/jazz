@@ -14,6 +14,7 @@
  * point: these are promises about someone's money and someone's data.
  */
 
+import { bridgeLog } from "./bridge-log";
 import { compositionImagePath, readCompositionImage } from "./compositions";
 import type { JazzComposition, JazzSuccessEnvelope } from "./jazz-run";
 import {
@@ -230,10 +231,11 @@ export async function deliverComposition(
 ): Promise<void> {
   switch (delivery.kind) {
     case "nothing":
-      console.error(delivery.logMessage);
+      bridgeLog.forChat(chatId).warn("composition not delivered", { reason: delivery.logMessage });
       return;
     case "image":
       if (surface.sendFile === undefined) {
+        bridgeLog.forChat(chatId).info("composition image skipped, surface sends no files");
         return;
       }
       await surface.sendFile(chatId, delivery.file, delivery.caption);

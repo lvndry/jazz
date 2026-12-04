@@ -167,17 +167,21 @@ if ! deploy; then
 fi
 
 # Health gate — give it up to a minute to report healthy.
+HEALTH_CHECKS=12
+HEALTH_CHECK_INTERVAL_SECONDS=5
 attempt=0
-while [ "$attempt" -lt 12 ]; do
+status=none
+while [ "$attempt" -lt "$HEALTH_CHECKS" ]; do
   status=$(docker inspect -f '{{.State.Health.Status}}' "$PROJECT" 2>/dev/null || echo none)
   if [ "$status" = "healthy" ]; then
-    echo "$STAMP updated to ${LATEST} (healthy)"
+    echo "$STAMP updated to ${LATEST} (healthy after $((attempt + 1)) check(s))"
     exit 0
   fi
   attempt=$((attempt + 1))
-  sleep 5
+  echo "$STAMP health check ${attempt}/${HEALTH_CHECKS}: ${status}"
+  sleep "$HEALTH_CHECK_INTERVAL_SECONDS"
 done
 
-notify "auto-update: ${LATEST} did not become healthy — rolling back to ${PREV}"
+notify "auto-update: ${LATEST} did not become healthy (last status: ${status}) — rolling back to ${PREV}"
 rollback
 die "auto-update: rolled back to ${PREV}; ${LATEST} is unhealthy and needs a look"

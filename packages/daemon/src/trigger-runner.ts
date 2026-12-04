@@ -45,6 +45,7 @@ import {
   runClaimedWorkflow,
 } from "@jazz/core/workflows/catch-up";
 import { Cause, Effect, Exit } from "effect";
+import { causeFields, daemonLog, errorFields } from "@/daemon/daemon-log";
 import { runDueJobs } from "@/daemon/job-worker";
 import { runUnattendedTurn } from "@/daemon/unattended-resume";
 
@@ -104,6 +105,7 @@ function outcomeOfExit(exit: Exit.Exit<DeliveryOutcome, unknown>): DeliveryOutco
  */
 export function deliverWakeTrigger(agentId: string, trigger: WakeTriggerRecord) {
   return Effect.gen(function* () {
+    const startedAt = Date.now();
     const exit = yield* runUnattendedTurn({
       agentId,
       conversationId: trigger.conversationId,
@@ -112,7 +114,23 @@ export function deliverWakeTrigger(agentId: string, trigger: WakeTriggerRecord) 
       source: "wake trigger",
       sourceId: trigger.id,
     }).pipe(Effect.exit);
-    yield* settleWakeTrigger(wakeTriggerDirectory(), agentId, trigger.id, outcomeOfExit(exit));
+    const outcome = outcomeOfExit(exit);
+    const fields = {
+      agentId,
+      triggerId: trigger.id,
+      conversationId: trigger.conversationId,
+      durationMs: Date.now() - startedAt,
+    };
+    if (outcome.delivered) {
+      yield* daemonLog("info", "Wake trigger delivered", fields);
+    } else {
+      yield* daemonLog("warn", "Wake trigger not delivered", {
+        ...fields,
+        retryable: outcome.retryable,
+        ...(Exit.isFailure(exit) ? causeFields(exit.cause) : {}),
+      });
+    }
+    yield* settleWakeTrigger(wakeTriggerDirectory(), agentId, trigger.id, outcome);
   });
 }
 
@@ -139,6 +157,19 @@ export function deliverReminder(agentId: string, reminder: ReminderRecord) {
       desktop.delivered || handedOff
         ? { delivered: true }
         : { delivered: false, error: reminderUndeliverable(desktop.error), retryable: true };
+    const fields = { agentId, reminderId: reminder.id };
+    if (desktop.delivered) {
+      yield* daemonLog("info", "Reminder delivered", { ...fields, channel: "desktop" });
+    } else if (handedOff) {
+      yield* daemonLog("info", "Reminder delivered", { ...fields, channel: "notify-targets" });
+    } else {
+      yield* daemonLog("warn", "Reminder not delivered", {
+        ...fields,
+        reason: "no-desktop-no-target",
+        desktopError: desktop.error,
+        retryable: true,
+      });
+    }
     const settled = yield* settleReminder(reminderDirectory(), agentId, reminder.id, outcome);
     if (handedOff) {
       yield* drainNotifyOutbox();
@@ -157,12 +188,11 @@ function handReminderToTargets(agentId: string, reminder: ReminderRecord) {
       { excludeKinds: ["desktop"] },
     ).pipe(
       Effect.catch((error) =>
-        Effect.sync(() => {
-          process.stderr.write(
-            `[jazz] Could not queue a reminder notification: ${error.message}\n`,
-          );
-          return { queued: [] as readonly string[] };
-        }),
+        daemonLog("warn", "Reminder notification could not be queued", {
+          agentId,
+          reminderId: reminder.id,
+          ...errorFields(error),
+        }).pipe(Effect.as({ queued: [] as readonly string[] })),
       ),
     );
     return result.queued.length > 0;
@@ -178,7 +208,7 @@ const workInFlight = new Set<string>();
 export function forkOnce<R>(key: string, work: Effect.Effect<void, never, R>) {
   return Effect.suspend(() => {
     if (workInFlight.has(key)) {
-      return Effect.void;
+      return daemonLog("debug", "Daemon work still in flight; not started again", { key });
     }
     workInFlight.add(key);
     return work.pipe(
@@ -189,11 +219,17 @@ export function forkOnce<R>(key: string, work: Effect.Effect<void, never, R>) {
   });
 }
 
+/**
+ * Report failed daemon work on the daemon's own output, which `jazz daemon logs` shows, and as a
+ * structured line in the log.
+ */
 function reportFailure(work: string) {
   return (cause: Cause.Cause<unknown>) =>
     Effect.sync(() => {
       process.stderr.write(`jazz daemon ${work} failed: ${Cause.pretty(cause)}\n`);
-    });
+    }).pipe(
+      Effect.andThen(daemonLog("error", "Daemon work failed", { work, ...causeFields(cause) })),
+    );
 }
 
 let wakeTriggerOsScheduler: WakeTriggerOsScheduler | undefined;
@@ -295,6 +331,13 @@ export function runTick<R>(options: TickOptions, work: TickWork<R>) {
         ),
       );
       for (const claim of claims) {
+        yield* daemonLog("info", "Workflow run claimed", {
+          workflow: claim.record.workflowName,
+          workflowRunId: claim.record.id,
+          ...(claim.record.scheduleLabel !== undefined
+            ? { schedule: claim.record.scheduleLabel }
+            : {}),
+        });
         yield* forkOnce(
           `workflow:${claim.record.id}`,
           work.runWorkflow(claim).pipe(Effect.catchCause(reportFailure("workflow run"))),
@@ -308,6 +351,13 @@ export function runTick<R>(options: TickOptions, work: TickWork<R>) {
       Effect.catchCause((cause) => reportFailure("wake trigger claim")(cause).pipe(Effect.as([]))),
     );
     for (const { agentId, item } of wakeClaims) {
+      yield* daemonLog("info", "Wake trigger claimed", {
+        agentId,
+        triggerId: item.id,
+        conversationId: item.conversationId,
+        latenessMs: now - item.fireAt,
+        ...(item.delivery !== undefined ? { attempt: item.delivery.attempts } : {}),
+      });
       yield* forkOnce(
         `wake trigger:${agentId}:${item.id}`,
         work
@@ -321,7 +371,18 @@ export function runTick<R>(options: TickOptions, work: TickWork<R>) {
       .pipe(
         Effect.catchCause((cause) => reportFailure("reminder claim")(cause).pipe(Effect.as([]))),
       );
+    yield* daemonLog("debug", "Daemon tick claimed work", {
+      startNew,
+      wakeTriggers: wakeClaims.length,
+      reminders: reminderClaims.length,
+    });
     for (const { agentId, item } of reminderClaims) {
+      yield* daemonLog("info", "Reminder claimed", {
+        agentId,
+        reminderId: item.id,
+        latenessMs: now - item.fireAt,
+        ...(item.delivery !== undefined ? { attempt: item.delivery.attempts } : {}),
+      });
       yield* forkOnce(
         `reminder:${agentId}:${item.id}`,
         work.deliverReminder(agentId, item).pipe(Effect.catchCause(reportFailure("reminder"))),
@@ -339,6 +400,10 @@ export function runTick<R>(options: TickOptions, work: TickWork<R>) {
       work.compactSpendLedger.pipe(Effect.catchCause(reportFailure("spend ledger compaction"))),
     );
     if (!startNew) {
+      yield* daemonLog("debug", "Daemon paused; no new work started", {
+        reason: "paused",
+        skipped: ["workflows", "wake-triggers", "detached-jobs", "job-batches"],
+      });
       return;
     }
     yield* forkOnce(

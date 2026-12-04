@@ -19,6 +19,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { envFlag, envPositiveInt } from "@jazz/bot-shared/bridge-env";
+import { bridgeLog, chatRef, configureBridgeLog, errorFields } from "@jazz/bot-shared/bridge-log";
 import { createHealthState, startHealthOnlyServer } from "@jazz/bot-shared/health";
 import { defaultJazzBinary } from "@jazz/bot-shared/jazz-binary";
 import { closePrompt, promptLine } from "@jazz/bot-shared/prompt";
@@ -259,10 +260,12 @@ async function promptFrom(
 
   if (message.media !== undefined) {
     // Jazz ingests media by path, so the job here ends at "file on disk".
-    const path = await connection.saveMedia(message, join(jazzHome, MEDIA_DIR)).catch((error) => {
-      console.error(`Failed to download an attachment: ${String(error)}`);
-      return undefined;
-    });
+    const path = await connection
+      .saveMedia(message, join(jazzHome, MEDIA_DIR))
+      .catch((error: unknown) => {
+        bridgeLog.forChat(message.chatJid).warn("attachment download failed", errorFields(error));
+        return undefined;
+      });
     if (path !== undefined) {
       parts.push(path);
     }
@@ -313,7 +316,14 @@ export async function handleIncoming(
     // JID an operator needs in order to add it to the allow-list.
     if (loggedRejections.get(message.chatJid) === undefined) {
       loggedRejections.set(message.chatJid, true);
-      console.error(`Ignoring messages from ${message.chatJid}: ${decision.reason}`);
+      // A group's JID is what an operator adds to the allow-list, and it names no person.
+      // A direct chat's JID is a phone number, so it is logged only as a ref.
+      bridgeLog.warn("messages from a chat not on the allowlist ignored", {
+        reason: decision.reason,
+        ...(isDirectChatJid(message.chatJid)
+          ? { chat: chatRef(message.chatJid) }
+          : { groupJid: message.chatJid }),
+      });
     }
     return;
   }
@@ -334,6 +344,7 @@ export async function handleIncoming(
 export async function startBridge(): Promise<void> {
   const config = await loadConfig(process.stdin.isTTY === true);
   closePrompt();
+  configureBridgeLog({ bridge: "whatsapp", dataDir: config.jazzHome });
 
   /**
    * Where inbound messages go once everything is wired.
@@ -392,11 +403,13 @@ export async function startBridge(): Promise<void> {
     },
     onReady: (selfJid) => {
       warnIfOnlySelfAllowed(config, selfJid);
-      console.error(
-        `WhatsApp bridge ready as ${selfJid}. ${config.allowedNumbers.size} allowed ` +
-          `number(s), ${config.allowedGroups.size} allowed group(s); groups ` +
-          `${config.requireMentionInGroups ? "require" : "do not require"} a mention.`,
-      );
+      bridgeLog.info("WhatsApp bridge ready", {
+        allowedNumbers: config.allowedNumbers.size,
+        allowedGroups: config.allowedGroups.size,
+        requireMentionInGroups: config.requireMentionInGroups,
+        approvalPolicy: config.approvalPolicy,
+        runTimeoutMs: config.runTimeoutMs,
+      });
     },
     onLoggedOut: () => {
       console.error(
@@ -426,8 +439,8 @@ export async function startBridge(): Promise<void> {
   });
 
   deliver = (message) => {
-    void handleIncoming(config, runner, connection, message).catch((error) =>
-      console.error(`Failed to handle message ${message.id}: ${String(error)}`),
+    void handleIncoming(config, runner, connection, message).catch((error: unknown) =>
+      bridgeLog.forChat(message.chatJid).error("message handling failed", errorFields(error)),
     );
   };
 

@@ -17,6 +17,7 @@
  */
 
 import { envFlag } from "@jazz/bot-shared/bridge-env";
+import { bridgeLog, configureBridgeLog, errorFields } from "@jazz/bot-shared/bridge-log";
 import { ensureChatSandbox, SANDBOX_UMASK, sandboxOwnership } from "@jazz/bot-shared/chat-sandbox";
 import {
   compositionIdFromPath,
@@ -443,9 +444,11 @@ export async function dispatchMessage(
 
   const context = accessContextForMessage(bridge, message, meta, runtime.botUserId);
   if (!isSenderAllowed(bridge.config, context)) {
-    console.warn(
-      `Ignoring message from non-allowed user ${message.author.id} in ${message.channel_id}`,
-    );
+    bridgeLog.warn("message from a sender not on the allowlist ignored", {
+      deniedUserId: message.author.id,
+      deniedChannelId: message.channel_id,
+      isDm: context.isDm,
+    });
     return;
   }
   const stripped = stripBotMention(message.content, runtime.botUserId);
@@ -509,11 +512,12 @@ export async function dispatchMessage(
       privateChat: meta.type === CHANNEL_TYPE_DM,
     });
   } catch (error) {
-    console.error(`Handling failed for ${message.channel_id}: ${String(error)}`);
+    const log = bridgeLog.forChat(message.channel_id);
+    log.error("message handling failed", errorFields(error));
     await bridge.runner
       .send(message.channel_id, [plainLine("⚠️ Something went wrong handling your message.")])
-      .catch((replyError) =>
-        console.error(`Failed to notify ${message.channel_id}: ${String(replyError)}`),
+      .catch((replyError: unknown) =>
+        log.error("failure notice send failed", errorFields(replyError)),
       );
   }
 }
@@ -555,7 +559,9 @@ async function handleSuggestionClick(
   });
   void bridge.runner
     .handle({ chatId: channelId, senderId: userId, text: item.prompt, replyTo: messageId })
-    .catch((error: unknown) => console.error(`Suggestion follow-up failed: ${String(error)}`));
+    .catch((error: unknown) =>
+      bridgeLog.forChat(channelId).error("suggestion follow-up failed", errorFields(error)),
+    );
   return "answered";
 }
 
@@ -702,7 +708,7 @@ function startHealthServer(bridge: Bridge): void {
       return new Response("not found", { status: 404 });
     },
   });
-  console.log(`Health server listening on :${bridge.config.port}`);
+  bridgeLog.info("health server listening", { port: bridge.config.port });
 }
 
 /**
@@ -765,7 +771,9 @@ export function createBridge(
               question: turn.question,
               answer: turn.answer,
             });
-            console.log(`[cta] channel ${turn.chatId}: ${items.length} contextual suggestion(s)`);
+            bridgeLog.forChat(turn.chatId).info("contextual suggestions generated", {
+              count: items.length,
+            });
             // Keep the static follow-ups already attached when the model gave nothing.
             if (items.length === 0) {
               return;
@@ -803,6 +811,7 @@ export function createBridge(
 
 export function startBridge(): void {
   const config = loadConfig();
+  configureBridgeLog({ bridge: "discord", dataDir: config.jazzHome });
   // Everything this process and its agents write stays off-limits to anyone outside the
   // operator group — the data directory is shared with whoever else is on the host.
   process.umask(SANDBOX_UMASK);
@@ -817,10 +826,12 @@ export function startBridge(): void {
       reasoning: config.reasoning,
     })
   ) {
-    console.log(
-      `Seeded agent '${config.baseAgentId}' (${config.provider}/${config.model}, ` +
-        `reasoning=${config.reasoning}) into ${config.jazzHome}/agents`,
-    );
+    bridgeLog.info("seed agent written", {
+      agentId: config.baseAgentId,
+      provider: config.provider,
+      model: config.model,
+      reasoning: config.reasoning,
+    });
   }
   removeSuggestAgents(config.jazzHome, SUGGEST_AGENT_ID);
 
@@ -841,11 +852,15 @@ export function startBridge(): void {
     onReady(info) {
       runtime = { botUserId: info.userId, applicationId: info.applicationId };
       syncAgentDisplayName(config.jazzHome, config.baseAgentId, info.username);
-      console.log(
-        `Discord → Jazz bridge ready as @${info.username} (${info.userId}), policy="${config.approvalPolicy}"`,
-      );
+      bridgeLog.info("Discord bridge ready", {
+        botName: info.username,
+        botUserId: info.userId,
+        approvalPolicy: config.approvalPolicy,
+        runTimeoutMs: config.runTimeoutMs,
+      });
       void bulkOverwriteGlobalCommands(config.botToken, info.applicationId, SLASH_COMMANDS).catch(
-        (error) => console.error(`Failed to register global commands: ${String(error)}`),
+        (error: unknown) =>
+          bridgeLog.error("global command registration failed", errorFields(error)),
       );
     },
     onGuildCreate(guildId) {
@@ -858,19 +873,25 @@ export function startBridge(): void {
         applicationId,
         guildId,
         SLASH_COMMANDS,
-      ).catch((error) =>
-        console.error(`Failed to register guild commands for ${guildId}: ${String(error)}`),
+      ).catch((error: unknown) =>
+        bridgeLog.error("guild command registration failed", { guildId, ...errorFields(error) }),
       );
     },
     onMessage(message) {
       if (runtime === undefined) {
+        bridgeLog.debug("message before the gateway was ready dropped");
         return;
       }
-      void dispatchMessage(bridge, runtime, message);
+      dispatchMessage(bridge, runtime, message).catch((error: unknown) =>
+        bridgeLog.forChat(message.channel_id).error("message dispatch failed", errorFields(error)),
+      );
     },
     onInteraction(interaction) {
-      void dispatchInteraction(bridge, interaction).catch((error) =>
-        console.error(`Interaction handling failed: ${String(error)}`),
+      void dispatchInteraction(bridge, interaction).catch((error: unknown) =>
+        bridgeLog.error("interaction handling failed", {
+          interactionType: interaction.type,
+          ...errorFields(error),
+        }),
       );
     },
   });

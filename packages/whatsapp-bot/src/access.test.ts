@@ -79,6 +79,16 @@ describe("decideAccess", () => {
     ).toBe(false);
   });
 
+  test("a refused number's reason does not name it, since the reason is logged", () => {
+    const decision = decideAccess(config, {
+      chatJid: "15559876543@s.whatsapp.net",
+      senderJid: "15559876543@s.whatsapp.net",
+      addressesBot: true,
+    });
+    expect(decision.allowed).toBe(false);
+    expect(decision.allowed === false && decision.reason).not.toContain("15559876543");
+  });
+
   test("stays quiet in an allowed group until the bot is addressed", () => {
     const unaddressed = decideAccess(config, {
       chatJid: "120363042@g.us",

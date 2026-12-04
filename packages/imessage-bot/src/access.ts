@@ -55,7 +55,8 @@ export function decideAccess(config: AccessConfig, incoming: IncomingContext): A
   }
 
   if (!config.allowedHandles.has(sender)) {
-    return { allowed: false, reason: `handle ${sender} is not in IMESSAGE_ALLOWED_HANDLES` };
+    // The handle itself stays out: this reason is logged, and a stranger's number is theirs.
+    return { allowed: false, reason: "handle is not in IMESSAGE_ALLOWED_HANDLES" };
   }
   return { allowed: true };
 }

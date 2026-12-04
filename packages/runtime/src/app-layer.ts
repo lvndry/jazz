@@ -75,6 +75,7 @@ import { QuietPresentationServiceLayer } from "@jazz/core/presentation/quiet-pre
 import { SkillsLive } from "@jazz/core/skills/skill-service";
 import { InteractiveTerminalRequiredError, type JazzError } from "@jazz/core/types/errors";
 import { getCurrentCommandName } from "@jazz/core/utils/current-command";
+import { toError } from "@jazz/core/utils/errors";
 import { getJazzHomeDirectory } from "@jazz/core/utils/paths";
 import {
   killTrackedProcesses,
@@ -793,11 +794,28 @@ export function runCliEffect<R, E extends JazzError | Error>(
             Option.isSome(telemetry)
               ? telemetry.value.shutdown().pipe(
                   Effect.timeout(Duration.millis(TELEMETRY_SHUTDOWN_GRACE_MS)),
-                  Effect.catch(() => Effect.void),
+                  Effect.catch((error) =>
+                    Effect.sync(() =>
+                      logWarning("Telemetry shutdown did not finish; buffered data dropped", {
+                        graceMs: TELEMETRY_SHUTDOWN_GRACE_MS,
+                        errorName: toError(error).name,
+                        error: toError(error).message,
+                      }),
+                    ),
+                  ),
                 )
               : Effect.void,
             Option.isSome(mcpManager)
-              ? mcpManager.value.disconnectAllServers().pipe(Effect.catch(() => Effect.void))
+              ? mcpManager.value.disconnectAllServers().pipe(
+                  Effect.catch((error) =>
+                    Effect.sync(() =>
+                      logWarning("MCP servers did not disconnect cleanly at shutdown", {
+                        errorName: toError(error).name,
+                        error: toError(error).message,
+                      }),
+                    ),
+                  ),
+                )
               : Effect.void,
           ],
           { concurrency: "unbounded", discard: true },

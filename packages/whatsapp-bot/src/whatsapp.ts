@@ -15,6 +15,7 @@
 
 import { mkdirSync } from "node:fs";
 import { backoffDelay } from "@jazz/bot-shared/backoff";
+import { bridgeLog, errorFields } from "@jazz/bot-shared/bridge-log";
 import { inboundMediaFileName } from "@jazz/bot-shared/media-name";
 import type { OutgoingFile } from "@jazz/bot-shared/surface";
 import makeWASocket, {
@@ -259,13 +260,18 @@ export async function connect(options: ConnectionOptions): Promise<Connection> {
       markOnlineOnConnect: false,
     });
 
-    socket.ev.on("creds.update", () => void saveCreds());
+    socket.ev.on("creds.update", () => {
+      saveCreds().catch((error: unknown) =>
+        bridgeLog.error("WhatsApp credentials save failed", errorFields(error)),
+      );
+    });
 
     socket.ev.on("connection.update", (update) => {
       if (update.qr !== undefined && options.pairWithNumber === undefined) {
         options.onQr(update.qr);
       }
       if (update.connection === "open") {
+        bridgeLog.info("WhatsApp connected", { afterAttempts: reconnectAttempts });
         open = true;
         reconnectAttempts = 0;
         selfJid = socket?.user?.id;
@@ -276,15 +282,18 @@ export async function connect(options: ConnectionOptions): Promise<Connection> {
         const statusCode = (update.lastDisconnect?.error as { output?: { statusCode?: number } })
           ?.output?.statusCode;
         if (statusCode === DisconnectReason.loggedOut) {
+          bridgeLog.error("WhatsApp device unlinked", { statusCode });
           options.onLoggedOut();
           return;
         }
         if (!closed) {
           const delayMs = backoffDelay(reconnectAttempts, RECONNECT_BACKOFF);
           reconnectAttempts += 1;
-          console.error(
-            `WhatsApp disconnected (${String(statusCode)}); reconnecting in ${delayMs}ms.`,
-          );
+          bridgeLog.warn("WhatsApp disconnected, reconnecting", {
+            statusCode,
+            attempt: reconnectAttempts,
+            retryInMs: delayMs,
+          });
           setTimeout(start, delayMs);
         }
       }
@@ -294,6 +303,10 @@ export async function connect(options: ConnectionOptions): Promise<Connection> {
       // "append" is history being backfilled, not new traffic; answering it
       // would replay old conversations on every reconnect.
       if (upsert.type !== "notify") {
+        bridgeLog.debug("WhatsApp backfill skipped", {
+          upsertType: upsert.type,
+          count: upsert.messages.length,
+        });
         return;
       }
       for (const raw of upsert.messages) {

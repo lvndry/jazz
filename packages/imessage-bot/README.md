@@ -165,8 +165,10 @@ model that accepts them.
 
 The allow-list is the whole security model, and it is deny-by-default:
 
-- A message from an unlisted handle is logged and **never answered**: replying
-  would confirm to a stranger that something automated reads this number.
+- A message from an unlisted handle is logged, as a hash rather than the handle,
+  and **never answered**: replying would confirm to a stranger that something
+  automated reads this number. The bridge's log lines are listed in
+  [Troubleshooting](../../docs/troubleshooting.md#a-chat-bridges-own-log).
 - A group is admitted by its own rowid, never because a member is allowed.
   Everything the agent says in a group is read by everyone in it.
 - Per-conversation uid sandboxing (what the containerised bridges use) is a

@@ -33,6 +33,7 @@ import type { DeliveryOutcome } from "@jazz/core/utils/delivery";
 import { decodeStateFile, encodeStateFile } from "@jazz/core/utils/state-file";
 import { withLock } from "@jazz/core/utils/storage";
 import { Effect } from "effect";
+import { bridgeLog } from "./bridge-log";
 import { openDirectory, type Ownership, type PinnedDirectory } from "./sandbox-fs";
 
 const REMINDERS_DIRECTORY = "reminders";
@@ -65,9 +66,10 @@ function parseReminders(raw: string | undefined, fileName: string): ReminderFile
   if (decoded.status === "ok") {
     return { writable: true, reminders: decoded.content };
   }
-  console.error(
-    `[jazz] ${fileName} is left untouched: ${decoded.status === "newer" ? decoded.error.message : decoded.reason}`,
-  );
+  bridgeLog.warn("reminder file left untouched", {
+    status: decoded.status,
+    reason: decoded.status === "newer" ? decoded.error.message : decoded.reason,
+  });
   return { writable: false, reminders: [] };
 }
 

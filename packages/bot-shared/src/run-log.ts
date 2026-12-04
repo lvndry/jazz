@@ -12,6 +12,7 @@
 
 import { closeSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import { bridgeLog, errorFields } from "./bridge-log";
 import { openNestedDirectory, type PinnedDirectory } from "./sandbox-fs";
 
 /** Diagnostic fields that are safe to retain from an untrusted stream event. */
@@ -127,8 +128,9 @@ function pruneOldRuns(directory: PinnedDirectory): void {
     for (const name of files.slice(0, Math.max(0, files.length - RUNS_RETAINED))) {
       directory.remove(name);
     }
-  } catch {
+  } catch (error) {
     // Retention is housekeeping; failing to prune must not fail a run.
+    bridgeLog.warn("run log prune failed", errorFields(error));
   }
 }
 
@@ -145,6 +147,7 @@ export function createRunLog(
   dataDir: string,
   conversationKey: string,
   startedAt: Date = new Date(),
+  runId?: string,
 ): RunLog {
   // Colons are legal on the filesystems this runs on but awkward to type in a
   // shell, and this path exists to be opened by a human in a hurry.
@@ -164,8 +167,8 @@ export function createRunLog(
     } finally {
       directory.close();
     }
-  } catch {
-    console.error("Run log directory unavailable");
+  } catch (error) {
+    bridgeLog.warn("run log directory unavailable", { runId, ...errorFields(error) });
     return nullRunLog();
   }
 
@@ -177,14 +180,20 @@ export function createRunLog(
     }
     try {
       writeSync(descriptor, `${JSON.stringify(record)}\n`);
-    } catch {
+    } catch (error) {
       broken = true;
-      console.error("Run log disabled after write failure");
+      bridgeLog.warn("run log disabled after write failure", { runId, ...errorFields(error) });
     }
   };
 
   const startedMs = startedAt.getTime();
-  append({ at: startedAt.toISOString(), elapsedMs: 0, type: "run_start", conversationKey });
+  append({
+    at: startedAt.toISOString(),
+    elapsedMs: 0,
+    type: "run_start",
+    conversationKey,
+    ...(runId === undefined ? {} : { runId }),
+  });
 
   // The run of deltas currently being counted, flushed when anything else
   // happens so the file keeps the order the events arrived in.

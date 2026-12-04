@@ -30,6 +30,53 @@ Set `logging.level` to `debug` in `~/.jazz/config.json` to keep debug logging on
 `logging.format` to `json` for one object per line. `--verbose` only adds detail to
 `jazz agent list`; it does not change what is logged.
 
+### A chat bridge's own log
+
+The Telegram, Discord, iMessage, WhatsApp and Photon bridges write one JSON object per line to
+their output, which the service manager keeps (`docker compose logs`, `journalctl`,
+`jazz imessage logs`). Info and debug lines go to stdout, warnings and errors to stderr. Each line
+has `at`, `level`, `bridge` and `msg`, plus fields such as `runId`, `pid`, `uid`, `exitCode`,
+`durationMs`, `attempt` and `errorName`. Message text, prompts, answers, names, phone numbers and
+tokens are never logged.
+
+A conversation is named by `chat`, a 12-character keyed hash of its chat id, never by the id
+itself (on WhatsApp and iMessage that id is a phone number). The key is `chat-ref.key` in the
+bridge's data directory, so a ref stays the same across restarts. On Telegram and Discord,
+`jazz-chat <chat id>` prints the chat's ref. `runId` ties a bridge line to the conversation's
+run log in `logs/runs/`, whose first line carries the same `runId`.
+
+`JAZZ_BOT_LOG_LEVEL` sets the lowest level written: `debug`, `info` (default), `warn` or `error`.
+`debug` adds a line per stream event and per stdin write.
+
+| Message                                | Level | What it tells you                                                                                          |
+| -------------------------------------- | ----- | ---------------------------------------------------------------------------------------------------------- |
+| `run spawned`                          | info  | A `jazz run` started: `pid`, `uid`, `timeoutMs`, `killAfterMs`                                             |
+| `run first event`                      | info  | `firstEventMs`: how long before the run said anything                                                      |
+| `run first model output`               | info  | `firstOutputMs`: how long before the model answered. A large gap here is a cold model load or a full queue |
+| `run waiting on person`                | info  | The run is parked on an approval, question or secret; its kill timer is paused                             |
+| `mid-turn message forwarded`           | info  | A message sent during a run was written to its stdin (`messageId`, `chars`)                                |
+| `mid-turn messages taken by run`       | info  | The run confirmed reading those `messageIds`                                                               |
+| `run killed after timeout`             | warn  | The bridge killed a run that outlived its timeout; `events` 0 means it never produced output               |
+| `run exited`                           | info  | `exitCode`, `signal`, `stoppedBy` (`timeout`, `cancel`), `durationMs`, `events`, `stdinWrites`             |
+| `run produced no envelope`             | error | The run ended without an answer; `stderrTail` holds its last plain stderr lines                            |
+| `turn finished`                        | info  | `ok`, `rounds`, `tools`, and how many mid-turn messages were delivered, requeued or dropped                |
+| `turn waiting for a run slot`          | info  | `JAZZ_BOT_MAX_CONCURRENT_RUNS` runs were already going                                                     |
+| `mid-turn message dropped, queue full` | warn  | `JAZZ_BOT_MAX_QUEUED_MESSAGES` was reached                                                                 |
+| `turn refused by daily cost cap`       | warn  | `reason` is `reached` or `unpriced`                                                                        |
+| `sandbox provisioned`                  | info  | A conversation's uid and home were set up; `uidAllocated` is true the first time                           |
+| `chat isolation off`                   | info  | `reason` says why conversations share one uid                                                              |
+| `reminder delivered`                   | info  | `reminderId`, `lateMs`; a failed one logs `reminder delivery failed, will retry`                           |
+| `health turned unhealthy`              | warn  | The platform has not answered recently; `health recovered` follows when it does                            |
+| `telegram rate limit, retrying`        | warn  | `attempt`, `retryAfterMs`; `discord rate limit, retrying` is the Discord one                               |
+| `poll failed, backing off`             | warn  | Telegram polling failed; `attempt`, `retryInMs`                                                            |
+| `gateway closed, reconnecting`         | warn  | Discord: `closeCode`, `attempt`, `retryInMs`                                                               |
+| `WhatsApp disconnected, reconnecting`  | warn  | `statusCode`, `attempt`, `retryInMs`                                                                       |
+| `imsg watcher exited, restarting`      | warn  | `exitCode`, `attempt`, `retryInMs`                                                                         |
+| `shutdown drained`                     | info  | A stop waited for the runs it cancelled; `shutdown grace expired with turns still busy` if it gave up      |
+
+To follow one stuck conversation: find its `chat` ref, grep for it, and read the `run spawned`,
+`run first event` and `run exited` lines of its last `runId`.
+
 ## Crash reports
 
 When a Jazz process dies of an uncaught exception or an unhandled rejection (the daemon, a chat
