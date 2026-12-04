@@ -23,6 +23,7 @@ import {
   MEMORY_VIEW_MAX_LINES,
   MEMORY_VIEW_TRUNCATE_CHARS,
 } from "@jazz/core/constants/memory";
+import { LoggerServiceTag } from "@jazz/core/interfaces/logger";
 import type {
   MemoryEntryCredit,
   MemoryEntryOrigin,
@@ -59,7 +60,7 @@ import {
 } from "@jazz/core/utils/storage";
 import { findAllOccurrenceLineNumbers } from "@jazz/core/utils/string";
 import { resolveVirtualPath, type VirtualPathViolation } from "@jazz/core/utils/virtual-path";
-import { Effect, FileSystem, Layer } from "effect";
+import { Effect, FileSystem, Layer, Option } from "effect";
 import {
   moveClaimSentences,
   recordClaimSentences,
@@ -386,7 +387,38 @@ function quarantineProvenance(
 ): Effect.Effect<void, never> {
   const sidecarPath = path.join(scopeRoot, MEMORY_PROVENANCE_FILENAME);
   const quarantinedPath = `${sidecarPath}.corrupt-${Date.now()}`;
-  return fs.rename(sidecarPath, quarantinedPath).pipe(Effect.catch(() => Effect.void));
+  const scope = path.basename(scopeRoot);
+  return fs.rename(sidecarPath, quarantinedPath).pipe(
+    Effect.andThen(
+      logMemoryEvent("warn", "Memory provenance unreadable; moved aside and rebuilt", {
+        scope,
+        quarantinedFile: path.basename(quarantinedPath),
+      }),
+    ),
+    Effect.catch((error) =>
+      logMemoryEvent("warn", "Memory provenance quarantine failed", {
+        scope,
+        reason: error.reason._tag,
+      }),
+    ),
+  );
+}
+
+/**
+ * Write a memory-storage log line through the logger when one is provided; the memory store
+ * also runs from commands that have no logger layer.
+ */
+function logMemoryEvent(
+  level: "debug" | "warn",
+  message: string,
+  meta: Record<string, unknown>,
+): Effect.Effect<void> {
+  return Effect.flatMap(Effect.serviceOption(LoggerServiceTag), (logger) =>
+    Option.match(logger, {
+      onNone: () => Effect.void,
+      onSome: (service) => service[level](message, meta),
+    }),
+  );
 }
 
 /**
@@ -415,7 +447,15 @@ function writeScopeProvenance(
   return writeFileStringAtomic(
     path.join(scopeRoot, MEMORY_PROVENANCE_FILENAME),
     `${JSON.stringify(provenance, null, 2)}\n`,
-  ).pipe(Effect.catch(() => Effect.void));
+  ).pipe(
+    Effect.catch((error) =>
+      logMemoryEvent("warn", "Memory provenance write failed", {
+        scope: path.basename(scopeRoot),
+        recordCount: Object.keys(provenance.files).length,
+        errorName: error.name,
+      }),
+    ),
+  );
 }
 
 /**
@@ -894,7 +934,12 @@ export class MemoryServiceImpl implements MemoryService {
               const unreadableScopes: string[] = [];
               for (const scope of allowedScopes) {
                 const scopeEntries = yield* this.snapshotScope(fs, scope).pipe(
-                  Effect.catch(() => Effect.succeed(undefined)),
+                  Effect.catch((error) =>
+                    logMemoryEvent("warn", "Memory scope unreadable; left out of the snapshot", {
+                      scope,
+                      errorName: error.name,
+                    }).pipe(Effect.as(undefined)),
+                  ),
                 );
                 if (scopeEntries === undefined) {
                   unreadableScopes.push(scope);
