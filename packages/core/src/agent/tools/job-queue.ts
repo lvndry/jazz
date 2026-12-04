@@ -161,6 +161,13 @@ These commands will run unattended, without further approval, until every job fi
           } satisfies ToolExecutionResult;
         }
 
+        for (const job of args.jobs) {
+          const blocked = denylistBlockedError(job.command, context);
+          if (blocked) {
+            return { success: false, result: null, error: blocked } satisfies ToolExecutionResult;
+          }
+        }
+
         const jobQueueService = yield* JobQueueServiceTag;
         const shell = yield* FileSystemContextServiceTag;
         const workingDir = yield* shell.getCwd(buildKeyFromContext(context));
