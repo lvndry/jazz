@@ -28,7 +28,7 @@ import {
   settleBatchFanIn,
   type ClaimedJob,
 } from "@jazz/adapters/job-queue-service";
-import { logInfo } from "@jazz/adapters/logger";
+import { logInfo, logWarning } from "@jazz/adapters/logger";
 import { inFlight } from "@jazz/adapters/runs/runs-in-flight";
 import { tailForModel } from "@jazz/core/agent/tools/capped-output";
 import { pollUntilSuccess, type PollUntilOutcome } from "@jazz/core/agent/tools/poll-until";
@@ -340,6 +340,13 @@ function runJobCommand(claimed: ClaimedJob, leaseOwner: string) {
 function runClaimedJob(claimed: ClaimedJob, leaseOwner: string) {
   return Effect.gen(function* () {
     const startedAt = Date.now();
+    logInfo("Background job started", {
+      agentId: claimed.agentId,
+      batchId: claimed.batchId,
+      jobId: claimed.jobId,
+      attempt: claimed.attempt + 1,
+      polling: claimed.poll !== undefined,
+    });
     const finished = yield* runJobCommand(claimed, leaseOwner).pipe(
       Effect.map((outcome) => ({ kind: "finished" as const, outcome })),
       Effect.raceFirst(
@@ -374,6 +381,16 @@ function runClaimedJob(claimed: ClaimedJob, leaseOwner: string) {
         ),
       ),
     );
+    logInfo("Background job finished", {
+      agentId: claimed.agentId,
+      batchId: claimed.batchId,
+      jobId: claimed.jobId,
+      success: outcome.success,
+      exitCode: outcome.result?.exitCode ?? null,
+      polling: claimed.poll !== undefined,
+      durationMs: Date.now() - startedAt,
+      batchNowComplete,
+    });
     if (batchNowComplete) {
       yield* deliverBatchFanIn(claimed.agentId, claimed.batchId);
     }
@@ -396,9 +413,13 @@ function runClaimedJobs(claimed: readonly ClaimedJob[], leaseOwner: string) {
       runClaimedJob(job, leaseOwner).pipe(
         Effect.catchCause((cause) =>
           Effect.sync(() => {
-            process.stderr.write(
-              `jazz job ${job.batchId}/${job.jobId} could not be recorded: ${Cause.pretty(cause)}\n`,
-            );
+            const error = Cause.squash(cause);
+            logWarning("Background job outcome could not be recorded", {
+              agentId: job.agentId,
+              batchId: job.batchId,
+              jobId: job.jobId,
+              errorName: error instanceof Error ? error.name : typeof error,
+            });
           }),
         ),
       ),
