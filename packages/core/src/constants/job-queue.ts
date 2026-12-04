@@ -54,3 +54,13 @@ export const COMPLETED_BATCH_ARCHIVE_GRACE_MS = 60 * 60 * 1000;
 
 /** How often, at most, one process sweeps for completed batches that were never archived. */
 export const COMPLETED_BATCH_SWEEP_INTERVAL_MS = 10 * 60 * 1000;
+
+/** `lastError` of a job its agent cancelled while it ran; the worker stops its command. */
+export const CANCELLED_WHILE_RUNNING = "Cancelled while running.";
+
+/**
+ * How often a worker re-reads a running job's record between lease renewals, so a cancel stops
+ * its command within this long. A read-only peek, unlike a renewal, takes no lock and writes
+ * nothing, so checking this often costs one small file read.
+ */
+export const JOB_CANCEL_CHECK_INTERVAL_MS = 5_000;

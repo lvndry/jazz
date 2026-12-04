@@ -441,7 +441,7 @@ narrows it.
 | `jazz triggers list`         | Wake triggers that will resume a conversation, soonest first. `--agent`, `--json`                                                                                                 |
 | `jazz triggers cancel <id>`  | Cancel one, and its host scheduler job. `--agent`                                                                                                                                 |
 | `jazz jobs list`             | Job batches, grouped: In progress (jobs still running), then Done (finished, with each batch's jobs by status and its report flagged when not yet delivered). `--agent`, `--json` |
-| `jazz jobs cancel <id>`      | Cancel a batch's jobs that have not started; running jobs finish. `--agent`                                                                                                       |
+| `jazz jobs cancel <id>`      | Cancel a batch: pending jobs never start, running jobs are stopped. `--agent`                                                                                                     |
 
 `--json` prints one envelope: `{"ok":true,"reminders":[…]}`, `{"ok":true,"triggers":[…]}`, or
 `{"ok":true,"batches":[…]}`.

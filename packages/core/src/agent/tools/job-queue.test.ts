@@ -2,6 +2,7 @@ import { NodeFileSystem } from "@effect/platform-node";
 import { describe, expect, it } from "bun:test";
 import { Effect, Layer } from "effect";
 import { TOOL_OUTPUT_TAIL_CHARS } from "@/core/agent/tools/capped-output";
+import { FileSystemContextServiceTag, type FileSystemContextService } from "@/core/interfaces/fs";
 import {
   JobQueueServiceTag,
   type JobBatchRecord,
@@ -9,6 +10,7 @@ import {
   type JobRecord,
 } from "@/core/interfaces/job-queue-service";
 import { partialFake } from "@/core/test-support/fakes";
+import type { ToolExecutionResult } from "@/core/types/tools";
 import { createJobQueueTools } from "./job-queue";
 
 function job(overrides: Partial<JobRecord> & Pick<JobRecord, "id" | "command">): JobRecord {
@@ -119,5 +121,43 @@ describe("list_background_jobs", () => {
     expect(stdout).toContain("THE-VERDICT");
     expect(stdout).toContain("earlier output trimmed");
     expect(stdout.length).toBeLessThan(TOOL_OUTPUT_TAIL_CHARS * 2);
+  });
+});
+
+describe("execute_run_background_jobs", () => {
+  it("refuses a denylisted command even when called directly after approval", async () => {
+    const enqueued: unknown[] = [];
+    const layer = Layer.succeed(
+      JobQueueServiceTag,
+      partialFake<JobQueueService>({
+        enqueueBatch: (...args) => {
+          enqueued.push(args);
+          return Effect.die("must not enqueue");
+        },
+      }),
+    );
+    const { enqueueBatch } = createJobQueueTools();
+    const result = await Effect.runPromise(
+      enqueueBatch.execute
+        .execute({ jobs: [{ command: "sudo rm -rf /" }], reason: "blocked" }, {
+          agentId: "a1",
+          conversationId: "c1",
+        } as Parameters<typeof enqueueBatch.execute.execute>[1])
+        .pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              layer,
+              Layer.succeed(
+                FileSystemContextServiceTag,
+                partialFake<FileSystemContextService>({ getCwd: () => Effect.succeed("/tmp") }),
+              ),
+              NodeFileSystem.layer,
+            ),
+          ),
+        ) as Effect.Effect<ToolExecutionResult, Error, never>,
+    );
+
+    expect(result.success).toBe(false);
+    expect(enqueued).toHaveLength(0);
   });
 });
