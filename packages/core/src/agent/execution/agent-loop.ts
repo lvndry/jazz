@@ -84,7 +84,9 @@ import { extractRunProgress } from "../context/run-progress";
 import { Summarizer, type AutoCompaction, type RecursiveRunner } from "../context/summarizer";
 import { hydrateTokenCalibration, saveTokenCalibration } from "../context/token-calibration-state";
 import {
+  clearSkipReason,
   clearToolResults,
+  minimumClearReclaimTokens,
   newlyClearedIds,
   toolResultsProtectFromIndex,
 } from "../context/tool-result-clearing";
@@ -1983,6 +1985,7 @@ function runIteration(
         modelHint,
       });
       const protectedFromIndex = toolResultsProtectFromIndex(state.currentMessages);
+      const budgetTokens = runContextWindowManager.contextBudgetTokens;
       // A compact.tools plugin decides keep/truncate/drop per old result; it falls back to the
       // deterministic clearer when it abstains or is not enabled. Never removes a message.
       const advisedClear = reduceToolResults
@@ -1995,22 +1998,24 @@ function runIteration(
             modelHint,
             retrievableIds,
             currentTokens: before,
-            budgetTokens: runContextWindowManager.contextBudgetTokens,
+            budgetTokens,
           });
       const clearedBy = advisedClear?.answered ? "plugin" : "deterministic";
-      if (cleared.clearedCount === 0) {
+      const skipReason = clearSkipReason(cleared, budgetTokens);
+      if (skipReason !== undefined) {
         yield* logger.info("Tool result clear skipped", {
           agentId: agent.id,
           conversationId: actualConversationId,
-          reason: "no eligible result outside the protected window",
+          reason: skipReason,
           clearedBy,
+          tokensReclaimable: cleared.tokensReclaimed,
+          minimumReclaimTokens: minimumClearReclaimTokens(budgetTokens),
           currentTokens: before,
-          budgetTokens: runContextWindowManager.contextBudgetTokens,
+          budgetTokens,
           protectedFromIndex,
           messageCount: state.currentMessages.length,
         });
-      }
-      if (cleared.clearedCount > 0) {
+      } else {
         toolResultsCleared = true;
         const newlyClearedToolCallIds = newlyClearedIds(state.currentMessages, cleared.messages);
         state.currentMessages = [

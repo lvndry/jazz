@@ -4,6 +4,8 @@ import {
   clearToolResults,
   PROTECTED_TOOL_CYCLES,
   toolResultsProtectFromIndex,
+  clearSkipReason,
+  minimumClearReclaimTokens,
   newlyClearedIds,
 } from "./tool-result-clearing";
 
@@ -230,5 +232,28 @@ describe("newlyClearedIds", () => {
     const before = [stub("call_old"), verbatim("call_new"), verbatim("call_live")];
     const after = [stub("call_old"), stub("call_new"), verbatim("call_live")];
     expect(newlyClearedIds(before, after)).toEqual(["call_new"]);
+  });
+});
+
+describe("clearSkipReason", () => {
+  const budgetTokens = 262_144;
+  const floor = minimumClearReclaimTokens(budgetTokens);
+
+  it("applies a clear that reaches the minimum reclaim", () => {
+    expect(clearSkipReason({ clearedCount: 3, tokensReclaimed: floor }, budgetTokens)).toBe(
+      undefined,
+    );
+  });
+
+  it("drops a clear that stubs one small result that just aged out of the protected window", () => {
+    expect(clearSkipReason({ clearedCount: 1, tokensReclaimed: 228 }, budgetTokens)).toBe(
+      "below minimum reclaim",
+    );
+  });
+
+  it("reports nothing eligible when no result was stubbed", () => {
+    expect(clearSkipReason({ clearedCount: 0, tokensReclaimed: 0 }, budgetTokens)).toBe(
+      "nothing eligible",
+    );
   });
 });

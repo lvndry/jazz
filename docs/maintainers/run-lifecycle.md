@@ -330,7 +330,7 @@ Two details worth noting:
 | `Collapsed duplicate tool calls in batch`      | Guard 3 fired; identical read-only calls in one batch ran once                                       |
 | `Context rung fired` with `rung: "clear"`      | Crossed 50% of the window; old tool results were swapped for stubs, no message was removed           |
 | `Tool results cleared`                         | Which `clearedToolCallIds` were stubbed, how many can be read back with `retrieve_tool_result`       |
-| `Tool result clear skipped`                    | Over 50% but every old result was already stubbed or too small to stub                               |
+| `Tool result clear skipped`                    | Over 50% but no clear applied: `nothing eligible` or `below minimum reclaim` (under 2% of budget)    |
 | `Offloaded tool result not found`              | `retrieve_tool_result` asked for an id with nothing stored: `not stored` or `malformed tool_call_id` |
 | `Compacting history to preserve context...`    | Crossed 80% of the window; a summary is being produced                                               |
 | `Tool execution timed out`                     | A tool exceeded its timeout; returned as a failed result, not a crash                                |
