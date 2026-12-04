@@ -87,7 +87,8 @@ export function decideAccess(config: AccessConfig, incoming: IncomingContext): A
 
   const sender = normalizeJid(incoming.senderJid);
   if (!config.allowedNumbers.has(sender)) {
-    return { allowed: false, reason: `number ${sender} is not in WHATSAPP_ALLOWED_NUMBERS` };
+    // The number itself stays out: this reason is logged, and a stranger's number is theirs.
+    return { allowed: false, reason: "number is not in WHATSAPP_ALLOWED_NUMBERS" };
   }
   return { allowed: true };
 }

@@ -18,6 +18,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { backoffDelay } from "@jazz/bot-shared/backoff";
 import { envFlag, envPositiveInt } from "@jazz/bot-shared/bridge-env";
+import { bridgeLog, chatRef, configureBridgeLog, errorFields } from "@jazz/bot-shared/bridge-log";
 import { normalizeHandle, parseHandleList } from "@jazz/bot-shared/handles";
 import { createHealthState, startHealthOnlyServer } from "@jazz/bot-shared/health";
 import { defaultJazzBinary } from "@jazz/bot-shared/jazz-binary";
@@ -363,7 +364,7 @@ export async function promptFrom(
       writeFileSync(path, await media.read());
       parts.push(path);
     } catch (error) {
-      console.error(`Failed to save an attachment: ${String(error)}`);
+      bridgeLog.warn("attachment save failed", { messageId: message.id, ...errorFields(error) });
     }
   }
 
@@ -373,6 +374,7 @@ export async function promptFrom(
 export async function startBridge(): Promise<void> {
   const config = await loadConfig(process.stdin.isTTY === true);
   closePrompt();
+  configureBridgeLog({ bridge: "photon", dataDir: config.jazzHome });
 
   // `--agent` arrives as JAZZ_PHOTON_AGENT, so a restart keeps the same seed.
   if (config.baseAgentId !== DEFAULT_BASE_AGENT_ID) {
@@ -476,10 +478,12 @@ export async function startBridge(): Promise<void> {
     afterDrain: () => stopHealth?.(),
   });
 
-  console.error(
-    `Photon bridge ready. ${config.allowedHandles.size} allowed handle(s). ` +
-      `${await describeLines(config)}`,
-  );
+  bridgeLog.info("Photon bridge ready", {
+    allowedHandles: config.allowedHandles.size,
+    approvalPolicy: config.approvalPolicy,
+    runTimeoutMs: config.runTimeoutMs,
+  });
+  console.error(await describeLines(config));
 
   // The message stream is Photon's connection. When it ends or throws the bridge
   // reconnects with backoff rather than exiting quietly with nothing listening.
@@ -488,6 +492,9 @@ export async function startBridge(): Promise<void> {
     try {
       streaming = true;
       for await (const [space, message] of app.messages) {
+        if (failures > 0) {
+          bridgeLog.info("Photon message stream recovered", { failedAttempts: failures });
+        }
         failures = 0;
         if (!receiving) {
           break;
@@ -508,8 +515,10 @@ export async function startBridge(): Promise<void> {
         const sender = message.sender?.id;
         if (sender === undefined || !config.allowedHandles.has(normalizeHandle(sender))) {
           // Never answered: a reply would tell a stranger something automated reads
-          // this line.
-          console.error(`Ignored a message from ${sender ?? "an unknown sender"}.`);
+          // this line. The sender is a phone number or an Apple ID, so only a ref is logged.
+          bridgeLog.warn("message from outside the allowlist ignored", {
+            sender: sender === undefined ? null : chatRef(normalizeHandle(sender)),
+          });
           continue;
         }
 
@@ -526,21 +535,23 @@ export async function startBridge(): Promise<void> {
             await runner.handle({ chatId, senderId, text: prompt });
           })
           .catch((error: unknown) =>
-            console.error(`Failed to handle ${message.id}: ${String(error)}`),
+            bridgeLog
+              .forChat(chatId)
+              .error("message handling failed", { messageId: message.id, ...errorFields(error) }),
           );
       }
       streaming = false;
       if (!receiving) {
         break;
       }
-      console.error("Photon's message stream ended.");
+      bridgeLog.warn("Photon message stream ended");
     } catch (error) {
       streaming = false;
-      console.error(`Photon's message stream failed: ${String(error)}`);
+      bridgeLog.error("Photon message stream failed", errorFields(error));
     }
     const delayMs = backoffDelay(failures, STREAM_BACKOFF);
     failures += 1;
-    console.error(`Reconnecting to Photon in ${delayMs}ms.`);
+    bridgeLog.info("reconnecting to Photon", { attempt: failures, retryInMs: delayMs });
     await Bun.sleep(delayMs);
   }
 }

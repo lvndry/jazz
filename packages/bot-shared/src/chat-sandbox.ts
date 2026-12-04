@@ -39,11 +39,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { opendir } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { SPEND_LEDGER_ENV, SPEND_RECORDED_BY_PARENT } from "@jazz/core/spend/caps";
 import { isRecord } from "@jazz/core/utils/is-record";
 import { bridgeConfigContent } from "./bridge-config-file";
 import { parseFlag } from "./bridge-env";
+import { bridgeLog, errorFields, safeErrorText } from "./bridge-log";
 import { type ChildEnvOptions, childEnvironment } from "./child-env";
 import { type FileOwner, type Ownership, type PinnedDirectory, withDirectory } from "./sandbox-fs";
 
@@ -116,21 +117,25 @@ export function chatIsolationEnabled(): boolean {
   const flag = parseFlag(process.env["JAZZ_BOT_CHAT_ISOLATION"]);
   if (flag === false) {
     isolationDecision = false;
+    bridgeLog.info("chat isolation off", { reason: "disabled-by-setting" });
     return isolationDecision;
   }
 
   const missing = missingIsolationRequirement();
   if (missing !== null) {
     if (flag === true) {
-      console.error(
-        `JAZZ_BOT_CHAT_ISOLATION is on but ${missing}. Every conversation will share one data directory and one uid.`,
-      );
+      bridgeLog.error("chat isolation requested but unavailable, conversations share one uid", {
+        missing,
+      });
+    } else {
+      bridgeLog.info("chat isolation off", { reason: "requirement-missing", missing });
     }
     isolationDecision = false;
     return isolationDecision;
   }
 
   isolationDecision = true;
+  bridgeLog.info("chat isolation on");
   return isolationDecision;
 }
 
@@ -257,6 +262,10 @@ function ensureAccount(uid: number): void {
   if (!run(["getent", "group", String(uid)]).ok) {
     const group = run(["groupadd", "--gid", String(uid), name]);
     if (!group.ok) {
+      bridgeLog.error("sandbox group create failed", {
+        uid,
+        stderr: safeErrorText(group.stderr),
+      });
       throw new Error(`Could not create group ${name} (${uid}): ${group.stderr}`);
     }
   }
@@ -272,8 +281,10 @@ function ensureAccount(uid: number): void {
     name,
   ]);
   if (!user.ok) {
+    bridgeLog.error("sandbox account create failed", { uid, stderr: safeErrorText(user.stderr) });
     throw new Error(`Could not create account ${name} (${uid}): ${user.stderr}`);
   }
+  bridgeLog.info("sandbox account created", { uid });
 }
 
 /**
@@ -294,6 +305,7 @@ export function setMode(path: string, mode: number): void {
   const octal = mode.toString(8).padStart(4, "0");
   const result = Bun.spawnSync(["chmod", octal, path], { stdout: "pipe", stderr: "pipe" });
   if (result.exitCode !== 0) {
+    bridgeLog.error("setgid chmod failed", { mode: octal, exitCode: result.exitCode });
     throw new Error(
       `Could not set mode ${octal} on ${path}: ${new TextDecoder().decode(result.stderr).trim()}`,
     );
@@ -315,7 +327,7 @@ function linkShared(home: PinnedDirectory, name: string, target: string): void {
   try {
     home.link(name, target);
   } catch (error) {
-    console.error(`Could not link ${name} into ${home.path}: ${String(error)}`);
+    bridgeLog.warn("shared directory link failed", { name, ...errorFields(error) });
   }
 }
 
@@ -411,6 +423,7 @@ export function ensureChatSandbox(dataDir: string, agentId: string): ChatSandbox
     return alreadyProvisioned;
   }
 
+  const provisionStartedAt = Date.now();
   const gid = operatorGid(dataDir);
   const root = sandboxDirectory(dataDir);
   // The conversation uids are not in the operator group, so both of these have
@@ -422,6 +435,7 @@ export function ensureChatSandbox(dataDir: string, agentId: string): ChatSandbox
 
   const map = readUidMap(dataDir);
   let uid = map[agentId];
+  const uidAllocated = uid === undefined;
   if (uid === undefined) {
     uid = nextUid(map);
     map[agentId] = uid;
@@ -452,6 +466,12 @@ export function ensureChatSandbox(dataDir: string, agentId: string): ChatSandbox
 
   const sandbox: ChatSandbox = { home, uid, gid, isolated: true };
   provisioned.set(cacheKey, sandbox);
+  bridgeLog.info("sandbox provisioned", {
+    uid,
+    gid,
+    uidAllocated,
+    durationMs: Date.now() - provisionStartedAt,
+  });
   return sandbox;
 }
 
@@ -488,7 +508,11 @@ export function adoptIntoSandbox(sandbox: ChatSandbox, ...paths: readonly string
     try {
       lchownSync(path, owner.uid, owner.gid);
     } catch (error) {
-      console.error(`Could not hand ${path} to uid ${String(owner.uid)}: ${String(error)}`);
+      bridgeLog.warn("sandbox adopt failed", {
+        uid: owner.uid,
+        name: basename(path),
+        ...errorFields(error),
+      });
     }
   }
 }

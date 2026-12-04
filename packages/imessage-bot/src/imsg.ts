@@ -20,6 +20,7 @@
  */
 
 import { backoffDelay } from "@jazz/bot-shared/backoff";
+import { bridgeLog, errorFields } from "@jazz/bot-shared/bridge-log";
 
 /** One message row, as `imsg` prints it. Fields we do not act on are omitted. */
 export interface ImsgMessage {
@@ -317,6 +318,13 @@ export interface WatchHandle {
   running(): boolean;
 }
 
+/** Why and when the watcher is started again, for the log. */
+export interface WatcherRestart {
+  readonly exitCode: number | null;
+  readonly attempt: number;
+  readonly retryInMs: number;
+}
+
 export interface WatchOptions {
   readonly binary: string;
   /** Resume point: only rows after this are delivered. */
@@ -324,7 +332,7 @@ export interface WatchOptions {
   readonly includeAttachments: boolean;
   readonly onMessage: (message: ImsgMessage) => void;
   /** Called when the watcher dies and is about to be restarted. */
-  readonly onRestart: (reason: string) => void;
+  readonly onRestart: (restart: WatcherRestart) => void;
 }
 
 /** Restart backoff for a watcher that exited: jittered, from one second up to a minute. */
@@ -390,7 +398,7 @@ export function watchMessages(options: WatchOptions): WatchHandle {
         }
       } catch (error) {
         if (!stopped) {
-          console.error(`imsg watch stream error: ${String(error)}`);
+          bridgeLog.error("imsg watch stream failed", errorFields(error));
         }
       } finally {
         reader.releaseLock();
@@ -404,7 +412,7 @@ export function watchMessages(options: WatchOptions): WatchHandle {
       }
       const delayMs = backoffDelay(restarts, WATCH_RESTART_BACKOFF);
       restarts += 1;
-      options.onRestart(`imsg watch exited (${exitCode}); restarting in ${delayMs}ms`);
+      options.onRestart({ exitCode, attempt: restarts, retryInMs: delayMs });
       setTimeout(spawnWatcher, delayMs);
     });
   };

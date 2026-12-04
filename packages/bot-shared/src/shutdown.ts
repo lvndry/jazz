@@ -8,6 +8,7 @@
  */
 
 import { registerReleaseHook } from "@jazz/core/utils/crash-report";
+import { bridgeLog, errorFields } from "./bridge-log";
 import type { TurnRunner } from "./turn";
 
 /**
@@ -36,6 +37,7 @@ export interface ShutdownOptions {
  */
 export function installShutdown(options: ShutdownOptions): void {
   registerReleaseHook("bridge-runs", async () => {
+    bridgeLog.error("fatal error, draining runs before exit", { graceMs: CRASH_DRAIN_GRACE_MS });
     await options.stopIntake();
     await options.runner.shutdown(CRASH_DRAIN_GRACE_MS);
     await options.afterDrain?.();
@@ -43,18 +45,23 @@ export function installShutdown(options: ShutdownOptions): void {
   let shuttingDown = false;
   const shutdown = (signal: string): void => {
     if (shuttingDown) {
+      bridgeLog.warn("second signal, exiting without draining", { signal });
       process.exit(1);
     }
     shuttingDown = true;
-    console.error(`${signal} received: stopping intake and draining runs.`);
+    bridgeLog.info("signal received, stopping intake and draining runs", {
+      signal,
+      graceMs: SHUTDOWN_GRACE_MS,
+    });
     void (async () => {
       try {
         await options.stopIntake();
         await options.runner.shutdown(SHUTDOWN_GRACE_MS);
         await options.afterDrain?.();
       } catch (error) {
-        console.error(`Shutdown did not finish cleanly: ${String(error)}`);
+        bridgeLog.error("shutdown did not finish cleanly", errorFields(error));
       }
+      bridgeLog.info("bridge exiting", { signal });
       process.exit(0);
     })();
   };

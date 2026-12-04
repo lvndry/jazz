@@ -256,6 +256,29 @@ logs to the journal, and `jazz daemon logs` runs `journalctl -u jazz-daemon` for
 tick is written to the daemon's output and to `jazz.log`, and the last ten are kept in the status
 that `jazz daemon status` shows.
 
+### What it decided, in `jazz.log`
+
+The daemon writes one line per decision to `jazz.log`, with the ids that tie it to a trigger, a
+batch or a conversation. Prompts, reminder text and answers are never logged. Search for the
+message:
+
+| Message                                                 | Level       | When                                                                                                                       |
+| ------------------------------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `Wake trigger claimed` / `Reminder claimed`             | info        | A due item was taken for firing; `latenessMs` and `attempt` say how late                                                   |
+| `Wake trigger delivered` / `Wake trigger not delivered` | info / warn | How its turn ended; `retryable` says whether it comes back                                                                 |
+| `Reminder delivered` / `Reminder not delivered`         | info / warn | `channel` is `desktop` or `notify-targets`                                                                                 |
+| `Workflow run claimed`                                  | info        | A scheduled workflow slot was taken                                                                                        |
+| `Unattended run started` / `finished` / `deferred`      | info        | One woken turn: `leaseWaitMs`, `outcome`, `durationMs`; deferred names `reason` (`conversation-busy`, `behind-parked-run`) |
+| `Unattended run parked waiting for approval`            | info        | Carries the `runId` to answer                                                                                              |
+| `Job queue step failed; continuing without it`          | warn        | A batch file could not be read or locked; `step` names which                                                               |
+| `Batch fan-in started` / `Batch fan-in finished`        | info / warn | A finished batch resuming its conversation                                                                                 |
+| `Daemon paused at its daily cap`                        | info        | The daily spend cap stopped new work; `until` is when it lifts                                                             |
+| `Daemon gate unreadable; treating it as open`           | warn        | The pause state could not be read, so work starts anyway                                                                   |
+| `Daemon work failed`                                    | error       | A claim or a forked unit of work failed; `work` names which                                                                |
+
+Set `logging.level` to `debug` for each tick's claim counts, work skipped because it is still
+running from an earlier tick, and skips while the daemon is paused.
+
 ### What is waiting on it
 
 Agents schedule work for later on their own. These commands show it and let you stop it:

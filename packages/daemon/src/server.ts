@@ -126,13 +126,14 @@ import { configuredProviderApiKey } from "@jazz/core/utils/provider-model";
 import { Effect, FileSystem } from "effect";
 import { Hono } from "hono";
 import {
-  daemonGate,
+  daemonGateOrOpen,
   daemonStatusSnapshot,
   describePause,
   listWaiting,
   pauseDaemon,
   resumeDaemon,
 } from "@/daemon/attention";
+import { daemonLog, errorFields } from "@/daemon/daemon-log";
 import { OPERATOR_TOKEN_HEADER } from "@/daemon/operator-token";
 
 /**
@@ -598,7 +599,11 @@ function eventStream(
         close();
         return;
       }
-      const snapshot = await runEffect(daemonStatusSnapshot()).catch(() => undefined);
+      const snapshot = await runEffect(daemonStatusSnapshot()).catch((error: unknown) =>
+        runEffect(
+          daemonLog("warn", "Event stream closed: status unreadable", errorFields(error)),
+        ).then(() => undefined),
+      );
       if (closed) {
         return;
       }
@@ -645,7 +650,12 @@ function eventStream(
               lastSentAt = Date.now();
             }
           })
-          .catch(close)
+          .catch((error: unknown) => {
+            void runEffect(
+              daemonLog("warn", "Event stream closed: status unreadable", errorFields(error)),
+            );
+            close();
+          })
           .finally(() => {
             polling = false;
           });
@@ -704,12 +714,10 @@ function whenOpen<E, R>(start: Effect.Effect<Response, E, R>) {
 
 /** The 503 a paused daemon answers a request that would start work, or `undefined` when open. */
 function daemonPausedRefusal() {
-  return Effect.map(
-    daemonGate().pipe(Effect.catch(() => Effect.succeed({ kind: "open" } as const))),
-    (gate) =>
-      gate.kind === "open"
-        ? undefined
-        : json({ ok: false, paused: true, error: describePause(gate.pause) }, 503),
+  return Effect.map(daemonGateOrOpen("start-run"), (gate) =>
+    gate.kind === "open"
+      ? undefined
+      : json({ ok: false, paused: true, error: describePause(gate.pause) }, 503),
   );
 }
 
@@ -1974,6 +1982,11 @@ function fireWebhook(
     Effect.catch((error) =>
       Effect.gen(function* () {
         if (isRunParkRequested(error) && error.runId !== undefined) {
+          yield* daemonLog("info", "Webhook run parked", {
+            webhook: webhook.name,
+            runId: error.runId,
+            waitingOn: error.pending.kind,
+          });
           return json(
             {
               ok: false,
@@ -1984,13 +1997,10 @@ function fireWebhook(
             202,
           );
         }
-        const logger = yield* Effect.serviceOption(LoggerServiceTag);
-        if (logger._tag === "Some") {
-          yield* logger.value.warn("Webhook run failed", {
-            webhook: webhook.name,
-            error: String(error),
-          });
-        }
+        yield* daemonLog("warn", "Webhook run failed", {
+          webhook: webhook.name,
+          ...errorFields(error),
+        });
         // The cause stays in the operator's log. It can name paths, providers and config, and
         // the caller is an external system.
         return json({ ok: false, error: "the run failed" }, 500);
@@ -2068,9 +2078,7 @@ function answerA2A(
   body: unknown,
 ) {
   return Effect.gen(function* () {
-    const gate = yield* daemonGate().pipe(
-      Effect.catch(() => Effect.succeed({ kind: "open" } as const)),
-    );
+    const gate = yield* daemonGateOrOpen("peer");
     if (gate.kind === "paused") {
       return json({
         jsonrpc: "2.0",
@@ -2130,6 +2138,12 @@ function startRun(
     Effect.catch((error) =>
       Effect.gen(function* () {
         if (isRunParkRequested(error) && error.runId !== undefined) {
+          yield* daemonLog("info", "Daemon run parked", {
+            agent: agentIdentifier,
+            conversationId,
+            runId: error.runId,
+            waitingOn: error.pending.kind,
+          });
           return json(
             {
               ok: false,
@@ -2141,10 +2155,11 @@ function startRun(
             202,
           );
         }
-        const logger = yield* Effect.serviceOption(LoggerServiceTag);
-        if (logger._tag === "Some") {
-          yield* logger.value.warn("Daemon run failed", { error: String(error) });
-        }
+        yield* daemonLog("warn", "Daemon run failed", {
+          agent: agentIdentifier,
+          conversationId,
+          ...errorFields(error),
+        });
         return json({ ok: false, error: toError(error).message }, 500);
       }),
     ),

@@ -9,7 +9,8 @@
  */
 
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { bridgeLog, errorFields } from "./bridge-log";
 
 export function recordStorePath(dataDir: string, fileName: string): string {
   return join(dataDir, fileName);
@@ -35,7 +36,7 @@ export function writeRecordStore<V>(path: string, value: Record<string, V>): voi
   try {
     writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
   } catch (error) {
-    console.error(`Failed to write ${path}: ${String(error)}`);
+    bridgeLog.error("record store write failed", { file: basename(path), ...errorFields(error) });
   }
 }
 
@@ -51,8 +52,11 @@ export function preserveCorruptFile(path: string): void {
   }
   try {
     renameSync(path, `${path}.corrupt`);
-    console.error(`Corrupt ${path} preserved as ${path}.corrupt`);
-  } catch {
-    // best effort
+    bridgeLog.warn("corrupt record store preserved", { file: basename(path) });
+  } catch (error) {
+    bridgeLog.warn("corrupt record store could not be preserved", {
+      file: basename(path),
+      ...errorFields(error),
+    });
   }
 }

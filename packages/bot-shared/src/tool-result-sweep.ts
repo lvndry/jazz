@@ -9,7 +9,10 @@ import {
   TOOL_RESULT_SWEEP_INTERVAL_MS,
 } from "@jazz/adapters/tool-result-retention";
 import { readRetentionDaysFromFile } from "@jazz/adapters/tool-result-retention-policy";
+import { bridgeLog } from "./bridge-log";
 import { iterateChatSandboxHomes } from "./chat-sandbox";
+
+const sweepLog = bridgeLog.child({ component: "tool-result-sweep" });
 
 export function startToolResultSweep(dataDir: string): void {
   scheduleToolResultSweep({
@@ -20,8 +23,8 @@ export function startToolResultSweep(dataDir: string): void {
     retentionDays: () => readRetentionDaysFromFile(path.join(dataDir, "config.json")),
     repeatEveryMs: TOOL_RESULT_SWEEP_INTERVAL_MS,
     logger: {
-      debug: (message, fields) => console.debug(`[tool-result-sweep] ${message}`, fields ?? {}),
-      warn: (message, fields) => console.warn(`[tool-result-sweep] ${message}`, fields ?? {}),
+      debug: (message, fields) => sweepLog.debug(message, fields),
+      warn: (message, fields) => sweepLog.warn(message, fields),
     },
   });
 }

@@ -8,6 +8,7 @@
  * sandbox, its agent, its timezone, its approval mode) is looked up by the chat id alone.
  */
 
+import { bridgeLog } from "@jazz/bot-shared/bridge-log";
 import type { ChatId } from "@jazz/bot-shared/surface";
 
 /** Splits the chat id from the topic in an address. Neither side can contain it. */
@@ -42,7 +43,7 @@ export function topicIdOf(message: TopicFields): number | undefined {
   // Telegram's thread ids are positive integers. Anything else would build an address no
   // reply can be sent to, so the message is treated as outside any topic instead.
   if (!Number.isSafeInteger(threadId) || threadId <= 0) {
-    console.warn(`[topics] ignoring a malformed topic id: ${String(threadId)}`);
+    bridgeLog.warn("malformed topic id ignored", { threadId: String(threadId) });
     return undefined;
   }
   return threadId;

@@ -46,6 +46,8 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
+import { basename } from "node:path";
+import { bridgeLog } from "./bridge-log";
 
 /** Who a written file or directory is handed to. Absent keeps whoever wrote it. */
 export interface FileOwner {
@@ -231,7 +233,10 @@ function prepareDirectory(path: string, displayPath: string): boolean {
     if (existing.isDirectory()) {
       return false;
     }
-    console.error(`Replacing ${displayPath}: expected a directory, found something else.`);
+    bridgeLog.warn("replacing a non-directory at a directory path", {
+      name: basename(displayPath),
+      isSymbolicLink: existing.isSymbolicLink(),
+    });
     unlinkSync(path);
   } catch (error) {
     if (errorCode(error) !== "ENOENT") {

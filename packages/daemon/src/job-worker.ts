@@ -46,6 +46,7 @@ import { createSanitizedEnv } from "@jazz/core/utils/env";
 import { toError } from "@jazz/core/utils/errors";
 import { getJazzHomeDirectory } from "@jazz/core/utils/paths";
 import { Cause, Duration, Effect, Exit, Schedule } from "effect";
+import { causeFields, daemonLog, errorFields } from "@/daemon/daemon-log";
 import { runUnattendedTurn } from "@/daemon/unattended-resume";
 
 export function jobBatchDirectory(): string {
@@ -115,8 +116,21 @@ export function deliverBatchFanIn(agentId: string, batchId: string) {
     const baseDirectory = jobBatchDirectory();
     const batch = yield* claimBatchFanIn(baseDirectory, agentId, batchId);
     if (batch === null) {
+      yield* daemonLog("debug", "Batch fan-in skipped", {
+        agentId,
+        batchId,
+        reason: "delivered-or-claimed-elsewhere",
+      });
       return;
     }
+    const startedAt = Date.now();
+    yield* daemonLog("info", "Batch fan-in started", {
+      agentId,
+      batchId,
+      conversationId: batch.conversationId,
+      jobs: batch.jobs.length,
+      succeeded: batch.jobs.filter((job) => job.status === "succeeded").length,
+    });
     const known = yield* toolKnownSecrets();
     const exit = yield* runUnattendedTurn({
       agentId,
@@ -129,6 +143,15 @@ export function deliverBatchFanIn(agentId: string, batchId: string) {
     const outcome: DeliveryOutcome = Exit.isSuccess(exit)
       ? exit.value
       : { delivered: false, error: Cause.pretty(exit.cause), retryable: true };
+    yield* daemonLog(outcome.delivered ? "info" : "warn", "Batch fan-in finished", {
+      agentId,
+      batchId,
+      conversationId: batch.conversationId,
+      delivered: outcome.delivered,
+      ...(outcome.delivered ? {} : { retryable: outcome.retryable }),
+      ...(Exit.isFailure(exit) ? causeFields(exit.cause) : {}),
+      durationMs: Date.now() - startedAt,
+    });
     yield* finishBatchFanIn(agentId, batchId, outcome);
   });
 }
@@ -142,9 +165,39 @@ export function finishBatchFanIn(agentId: string, batchId: string, outcome: Deli
     const baseDirectory = jobBatchDirectory();
     yield* settleBatchFanIn(baseDirectory, agentId, batchId, outcome);
     if (outcome.delivered) {
-      yield* archiveBatch(baseDirectory, agentId, batchId).pipe(Effect.catch(() => Effect.void));
+      yield* archiveBatch(baseDirectory, agentId, batchId).pipe(
+        Effect.catch((error) =>
+          daemonLog("warn", "Delivered batch could not be archived", {
+            agentId,
+            batchId,
+            ...errorFields(error),
+          }),
+        ),
+      );
     }
   });
+}
+
+/** Which job-queue read or write a worker carried on past. */
+type QueueStep =
+  "archive" | "claim" | "list-active" | "list-undelivered" | "next-claimable" | "reclaim";
+
+/**
+ * A job-queue step whose failure the worker survives with `fallback`, logged so a stuck lock or a
+ * corrupt batch file is visible instead of looking like an empty queue.
+ */
+function swallowedQueueFailure<Fallback>(step: QueueStep, fallback: Fallback, agentId?: string) {
+  return (error: unknown) =>
+    daemonLog("warn", "Job queue step failed; continuing without it", {
+      step,
+      ...(agentId !== undefined ? { agentId } : {}),
+      ...errorFields(error),
+    }).pipe(Effect.as(fallback));
+}
+
+function reportFanInFailure(agentId: string, batchId: string) {
+  return (cause: Cause.Cause<unknown>) =>
+    daemonLog("error", "Batch fan-in failed", { agentId, batchId, ...causeFields(cause) });
 }
 
 /**
@@ -156,13 +209,7 @@ function deliverOwedAgentFanIns(agentId: string) {
     const owed = yield* listUndeliveredAgentBatches(jobBatchDirectory(), agentId, Date.now());
     for (const batch of owed) {
       yield* deliverBatchFanIn(agentId, batch.id).pipe(
-        Effect.catchCause((cause) =>
-          Effect.sync(() => {
-            process.stderr.write(
-              `jazz job batch ${batch.id} fan-in failed: ${Cause.pretty(cause)}\n`,
-            );
-          }),
-        ),
+        Effect.catchCause(reportFanInFailure(agentId, batch.id)),
       );
     }
   });
@@ -347,10 +394,12 @@ function runClaimedJobs(claimed: readonly ClaimedJob[], leaseOwner: string) {
     (job) =>
       runClaimedJob(job, leaseOwner).pipe(
         Effect.catchCause((cause) =>
-          Effect.sync(() => {
-            process.stderr.write(
-              `jazz job ${job.batchId}/${job.jobId} could not be recorded: ${Cause.pretty(cause)}\n`,
-            );
+          daemonLog("error", "Job outcome could not be recorded", {
+            agentId: job.agentId,
+            batchId: job.batchId,
+            jobId: job.jobId,
+            attempt: job.attempt,
+            ...causeFields(cause),
           }),
         ),
       ),
@@ -376,7 +425,7 @@ export function drainAgentJobs(agentId: string) {
         Date.now(),
         WORKER_POOL_SIZE,
         leaseOwner,
-      ).pipe(Effect.catch(() => Effect.succeed<readonly ClaimedJob[]>([])));
+      ).pipe(Effect.catch(swallowedQueueFailure("claim", [] as readonly ClaimedJob[], agentId)));
 
       if (claimed.length > 0) {
         yield* runClaimedJobs(claimed, leaseOwner);
@@ -384,9 +433,10 @@ export function drainAgentJobs(agentId: string) {
       }
 
       const nextAt = yield* nextClaimableAt(baseDirectory, agentId).pipe(
-        Effect.catch(() => Effect.succeed(null)),
+        Effect.catch(swallowedQueueFailure("next-claimable", null, agentId)),
       );
       if (nextAt === null) {
+        yield* daemonLog("debug", "Job drain finished", { agentId, reason: "nothing-pending" });
         yield* deliverOwedAgentFanIns(agentId);
         return;
       }
@@ -394,10 +444,16 @@ export function drainAgentJobs(agentId: string) {
       const waitMs = nextAt - Date.now();
       if (waitMs <= 0) {
         // Claimable by the clock but not claimed — another worker holds it. Nothing to do here.
+        yield* daemonLog("debug", "Job drain finished", {
+          agentId,
+          reason: "held-by-another-worker",
+        });
         yield* deliverOwedAgentFanIns(agentId);
         return;
       }
-      yield* Effect.sleep(Duration.millis(Math.min(waitMs, DEFAULT_BACKOFF_MAX_MS)));
+      const sleepMs = Math.min(waitMs, DEFAULT_BACKOFF_MAX_MS);
+      yield* daemonLog("debug", "Job drain waiting for a retry backoff", { agentId, sleepMs });
+      yield* Effect.sleep(Duration.millis(sleepMs));
     }
   });
 }
@@ -415,31 +471,33 @@ export function runDueJobs() {
     const sweepStartedAt = Date.now();
     if (sweepStartedAt >= nextCompletedBatchSweepAtMs) {
       nextCompletedBatchSweepAtMs = sweepStartedAt + COMPLETED_BATCH_SWEEP_INTERVAL_MS;
-      yield* archiveCompletedBatches(baseDirectory, sweepStartedAt).pipe(
-        Effect.catch(() => Effect.succeed(0)),
+      const archived = yield* archiveCompletedBatches(baseDirectory, sweepStartedAt).pipe(
+        Effect.catch(swallowedQueueFailure("archive", 0)),
       );
+      if (archived > 0) {
+        yield* daemonLog("info", "Completed job batches archived", { batches: archived });
+      }
     }
 
-    yield* reclaimExpiredLeases(baseDirectory, Date.now()).pipe(
-      Effect.catch(() => Effect.succeed([])),
+    const completedByReclaim = yield* reclaimExpiredLeases(baseDirectory, Date.now()).pipe(
+      Effect.catch(swallowedQueueFailure("reclaim", [])),
     );
+    if (completedByReclaim.length > 0) {
+      yield* daemonLog("info", "Expired job leases reclaimed", {
+        completedBatches: completedByReclaim.length,
+      });
+    }
     const undelivered = yield* listUndeliveredBatches(baseDirectory).pipe(
-      Effect.catch(() => Effect.succeed([])),
+      Effect.catch(swallowedQueueFailure("list-undelivered", [])),
     );
     for (const { agentId, batchId } of undelivered) {
       yield* deliverBatchFanIn(agentId, batchId).pipe(
-        Effect.catchCause((cause) =>
-          Effect.sync(() => {
-            process.stderr.write(
-              `jazz job batch ${batchId} fan-in failed: ${Cause.pretty(cause)}\n`,
-            );
-          }),
-        ),
+        Effect.catchCause(reportFanInFailure(agentId, batchId)),
       );
     }
 
     const agentIds = yield* listAgentIdsWithActiveBatches(baseDirectory).pipe(
-      Effect.catch(() => Effect.succeed<readonly string[]>([])),
+      Effect.catch(swallowedQueueFailure("list-active", [] as readonly string[])),
     );
     for (const agentId of agentIds) {
       const claimed = yield* claimDueJobs(
@@ -448,7 +506,7 @@ export function runDueJobs() {
         Date.now(),
         WORKER_POOL_SIZE,
         leaseOwner,
-      ).pipe(Effect.catch(() => Effect.succeed<readonly ClaimedJob[]>([])));
+      ).pipe(Effect.catch(swallowedQueueFailure("claim", [] as readonly ClaimedJob[], agentId)));
       yield* runClaimedJobs(claimed, leaseOwner);
     }
   });

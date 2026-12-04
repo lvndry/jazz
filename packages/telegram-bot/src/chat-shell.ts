@@ -11,6 +11,7 @@
  *   bun chat-shell.ts <chat id> [command …]      # defaults to an interactive bash
  */
 
+import { chatRef, configureBridgeLog } from "@jazz/bot-shared/bridge-log";
 import { ensureChatSandbox, sandboxCommand, sandboxEnv } from "@jazz/bot-shared/chat-sandbox";
 import { agentIdForChat } from "./agents";
 
@@ -22,6 +23,7 @@ if (!Number.isFinite(chatId)) {
 }
 
 const dataDir = process.env["JAZZ_HOME"]?.trim() || "/data";
+configureBridgeLog({ bridge: "telegram", dataDir, level: "warn" });
 const sandbox = ensureChatSandbox(dataDir, agentIdForChat(chatId));
 const target = command.length > 0 ? command : ["bash", "-l"];
 
@@ -30,6 +32,7 @@ console.error(
     ? `${agentIdForChat(chatId)} → ${sandbox.home} as uid ${String(sandbox.uid)}`
     : `Per-chat isolation is off; running in the shared home ${sandbox.home} as the current user.`,
 );
+console.error(`Bridge log lines name this chat as chat=${chatRef(String(chatId))}`);
 
 const child = Bun.spawn(sandboxCommand(sandbox, target), {
   stdin: "inherit",

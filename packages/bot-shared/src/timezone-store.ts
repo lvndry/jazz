@@ -16,6 +16,7 @@ import {
   parseTimeZone,
   type UserZoneSource,
 } from "@jazz/core/utils/user-time-zone";
+import { bridgeLog } from "./bridge-log";
 import { recordStorePath, readRecordStore, writeRecordStore } from "./scoped-record-store";
 
 export { isValidTimeZone };
@@ -64,9 +65,9 @@ export function chatZone(
   const parsed = configured.length > 0 ? parseTimeZone(configured) : undefined;
   if (parsed?.ok === false && warnedDefault !== configured) {
     warnedDefault = configured;
-    console.warn(
-      "[timezone] JAZZ_BOT_DEFAULT_TIMEZONE is invalid; use an IANA region name or UTC. Chats without a saved zone will be asked.",
-    );
+    bridgeLog.warn("default timezone invalid, chats without a zone will be asked", {
+      setting: BOT_DEFAULT_TIMEZONE_ENV,
+    });
   }
   return parsed?.ok === true ? { zone: parsed.zone, source: "operator-default" } : undefined;
 }

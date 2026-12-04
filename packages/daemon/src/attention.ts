@@ -47,6 +47,7 @@ import {
 import { readSpend } from "@jazz/core/spend/ledger";
 import type { AppConfig } from "@jazz/core/types/config";
 import { Effect } from "effect";
+import { daemonLog, errorFields } from "@/daemon/daemon-log";
 
 /**
  * The configuration as the file says now: a long-lived daemon rereads it when it changed, so a
@@ -228,12 +229,30 @@ export function daemonGate(now: Date = new Date()) {
       limit,
       until: startOfNextLocalDay(now).toISOString(),
     };
+    yield* daemonLog("info", "Daemon paused at its daily cap", { limit, until: pause.until });
     yield* updateDaemonState((current) => ({ ...current, paused: pause })).pipe(
-      Effect.catch(() => Effect.void),
+      Effect.catch((error) =>
+        daemonLog("warn", "Daemon pause could not be saved", { limit, ...errorFields(error) }),
+      ),
     );
     const gate: DaemonGate = { kind: "paused", pause };
     return gate;
   });
+}
+
+/**
+ * {@link daemonGate}, open when the gate cannot be read: a broken state file must not stop the
+ * daemon for good. The failure is logged, since an open gate past a cap spends money.
+ */
+export function daemonGateOrOpen(caller: "tick" | "start-run" | "peer", now: Date = new Date()) {
+  return daemonGate(now).pipe(
+    Effect.catch((error) =>
+      daemonLog("warn", "Daemon gate unreadable; treating it as open", {
+        caller,
+        ...errorFields(error),
+      }).pipe(Effect.as<DaemonGate>({ kind: "open" })),
+    ),
+  );
 }
 
 /** Stop the daemon starting work of its own until `resumeDaemon`. What is already running finishes. */
@@ -255,7 +274,11 @@ export function resumeDaemon(now: Date = new Date()) {
     const capBlocksToday = hasMachineDailyCap(config.daemon)
       ? yield* readSpend(now.getTime()).pipe(
           Effect.map((spend) => blockingMachineDailyCap(config.daemon, spend) !== undefined),
-          Effect.catch(() => Effect.succeed(false)),
+          Effect.catch((error) =>
+            daemonLog("warn", "Spend ledger unreadable on resume; cap not lifted", {
+              ...errorFields(error),
+            }).pipe(Effect.as(false)),
+          ),
         )
       : false;
     return yield* updateDaemonState(({ paused, ...state }) => {
@@ -288,7 +311,11 @@ function queueAnnouncement(
     Effect.map((result) => ({ settled: true, queued: result.queued.length > 0 })),
     Effect.catch((error) =>
       Effect.flatMap(LoggerServiceTag, (logger) =>
-        logger.warn("Could not queue a daemon notification", { error: error.message }),
+        logger.warn("Could not queue a daemon notification", {
+          event: event.kind,
+          dedupeKey,
+          ...errorFields(error),
+        }),
       ).pipe(
         Effect.as({
           settled: false,
@@ -338,6 +365,12 @@ export function announceWaiting(now: Date = new Date()) {
     if (announced.length === 0 && !pauseAnnounced) {
       return announced;
     }
+    yield* daemonLog("info", "Daemon announced waiting items", {
+      items: announced.length,
+      kinds: [...new Set(announced.map((item) => item.kind))],
+      unsettled: fresh.length - announced.length,
+      pauseAnnounced,
+    });
     const stamp = now.toISOString();
     yield* updateDaemonState((current) => ({
       ...current,
@@ -347,7 +380,14 @@ export function announceWaiting(now: Date = new Date()) {
         ...Object.fromEntries(announced.map((item) => [item.key, stamp])),
         ...(pauseAnnounced && pauseKey !== undefined ? { [pauseKey]: stamp } : {}),
       },
-    })).pipe(Effect.catch(() => Effect.void));
+    })).pipe(
+      Effect.catch((error) =>
+        daemonLog("warn", "Announced items could not be recorded; they may be announced again", {
+          items: announced.length,
+          ...errorFields(error),
+        }),
+      ),
+    );
     return announced;
   });
 }

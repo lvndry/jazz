@@ -15,6 +15,8 @@
  * they were issued, even when one of them is mid-retry.
  */
 
+import { bridgeLog, errorFields, safeErrorText } from "@jazz/bot-shared/bridge-log";
+
 const RATE_LIMIT_MAX_ATTEMPTS = 3;
 const RATE_LIMIT_MAX_TOTAL_WAIT_MS = 60_000;
 const DEFAULT_RATE_LIMIT_WAIT_MS = 1_000;
@@ -32,7 +34,19 @@ export interface TelegramDispatchRequest {
 interface TelegramErrorBody {
   readonly ok?: boolean;
   readonly error_code?: number;
+  readonly description?: unknown;
   readonly parameters?: { readonly retry_after?: unknown };
+}
+
+/** Telegram's error code and description, which name the failure and never echo message text. */
+function telegramErrorFields(body: unknown): Record<string, unknown> {
+  const errorBody = body as TelegramErrorBody | undefined;
+  return {
+    errorCode: errorBody?.error_code,
+    ...(typeof errorBody?.description === "string"
+      ? { description: safeErrorText(errorBody.description) }
+      : {}),
+  };
 }
 
 /** Telegram's own body says whether the request was received and rejected, not lost. */
@@ -57,12 +71,22 @@ function sleep(ms: number): Promise<void> {
 
 async function attempt(request: TelegramDispatchRequest): Promise<unknown> {
   let totalWaitedMs = 0;
+  const log = request.chatId === undefined ? bridgeLog : bridgeLog.forChat(String(request.chatId));
   for (let attemptNumber = 1; attemptNumber <= RATE_LIMIT_MAX_ATTEMPTS; attemptNumber++) {
     const cooldownMs = botCooldownUntil - Date.now();
     if (cooldownMs > 0) {
       if (request.bestEffort) {
+        log.debug("telegram request dropped during cooldown", {
+          method: request.method,
+          cooldownMs,
+        });
         return undefined;
       }
+      log.info("telegram request waiting out cooldown", {
+        method: request.method,
+        cooldownMs,
+        attempt: attemptNumber,
+      });
       await sleep(cooldownMs);
     }
 
@@ -70,7 +94,11 @@ async function attempt(request: TelegramDispatchRequest): Promise<unknown> {
     try {
       response = await request.send();
     } catch (error) {
-      console.error(`Telegram ${request.method} request failed: ${String(error)}`);
+      log.error("telegram request failed before a response", {
+        method: request.method,
+        attempt: attemptNumber,
+        ...errorFields(error),
+      });
       return undefined;
     }
 
@@ -84,20 +112,32 @@ async function attempt(request: TelegramDispatchRequest): Promise<unknown> {
       botCooldownUntil = Math.max(botCooldownUntil, Date.now() + waitMs);
       const isLastAttempt = attemptNumber === RATE_LIMIT_MAX_ATTEMPTS;
       const exceedsBudget = totalWaitedMs + waitMs > RATE_LIMIT_MAX_TOTAL_WAIT_MS;
+      const rateLimitFields = {
+        method: request.method,
+        attempt: attemptNumber,
+        maxAttempts: RATE_LIMIT_MAX_ATTEMPTS,
+        retryAfterMs: waitMs,
+        totalWaitedMs,
+      };
       if (request.bestEffort || isLastAttempt || exceedsBudget) {
-        console.error(
-          `Telegram ${request.method} rate-limited; giving up after ${String(attemptNumber)} attempt(s)`,
-        );
+        log.warn("telegram rate limit, giving up", {
+          ...rateLimitFields,
+          reason: request.bestEffort ? "best-effort" : isLastAttempt ? "attempts" : "wait-budget",
+        });
         return body;
       }
+      log.warn("telegram rate limit, retrying", rateLimitFields);
       totalWaitedMs += waitMs;
       await sleep(waitMs);
       continue;
     }
 
-    console.error(
-      `Telegram ${request.method} failed: ${String(response.status)} ${JSON.stringify(body)}`,
-    );
+    log.warn("telegram request refused", {
+      method: request.method,
+      status: response.status,
+      attempt: attemptNumber,
+      ...telegramErrorFields(body),
+    });
     return body;
   }
   return undefined;

@@ -14,6 +14,7 @@
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { bridgeLog, errorFields } from "./bridge-log";
 import { ensureChatSandbox, listChatSandboxes, sandboxOwnership } from "./chat-sandbox";
 import { type Ownership, type PinnedDirectory, withDirectory } from "./sandbox-fs";
 
@@ -184,7 +185,10 @@ export function syncAgentDisplayName(
         agent.name = displayName;
         writeAgent(agents, agent, ownership);
       } catch (error) {
-        console.error(`Could not rename agent ${agentId}: ${String(error)}`);
+        bridgeLog.warn("agent display name sync failed", {
+          seed: agentId === baseAgentId,
+          ...errorFields(error),
+        });
       }
     }
   });

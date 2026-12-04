@@ -21,6 +21,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { envFlag, envPositiveInt } from "@jazz/bot-shared/bridge-env";
+import { bridgeLog, chatRef, configureBridgeLog, errorFields } from "@jazz/bot-shared/bridge-log";
 import { createHealthState, startHealthOnlyServer } from "@jazz/bot-shared/health";
 import { defaultJazzBinary, runningAsJazzBinary } from "@jazz/bot-shared/jazz-binary";
 import { startReminderSweep } from "@jazz/bot-shared/reminder-sweep";
@@ -395,8 +396,14 @@ async function handleIncoming(
   });
   if (!decision.allowed) {
     // Logged, never answered: replying would confirm to a stranger that
-    // something automated is reading this number.
-    console.error(`Ignored a message: ${decision.reason}`);
+    // something automated is reading this number. A group's rowid is what an operator
+    // adds to the allow-list; a sender is a phone number or an Apple ID, so only a ref.
+    bridgeLog.warn("message from outside the allowlist ignored", {
+      reason: decision.reason,
+      ...(chat?.isGroup === true
+        ? { groupChatId: message.chatId }
+        : { sender: chatRef(normalizeHandle(message.sender)) }),
+    });
     return;
   }
 
@@ -554,6 +561,7 @@ async function maybeOfferService(config: BridgeConfig): Promise<void> {
 
 export async function startBridge(): Promise<void> {
   const config = loadConfig(process.stdin.isTTY === true);
+  configureBridgeLog({ bridge: "imessage", dataDir: config.jazzHome });
 
   if (!(await ensureImsgUsable(config.imsgBinary))) {
     process.exit(1);
@@ -606,10 +614,13 @@ export async function startBridge(): Promise<void> {
   });
 
   await refreshChats(config);
-  console.error(
-    `iMessage bridge ready. ${config.allowedHandles.size} allowed handle(s), ` +
-      `${config.allowedGroupChatIds.size} allowed group(s), ${chatCache.size} chat(s) known.`,
-  );
+  bridgeLog.info("iMessage bridge ready", {
+    allowedHandles: config.allowedHandles.size,
+    allowedGroups: config.allowedGroupChatIds.size,
+    knownChats: chatCache.size,
+    approvalPolicy: config.approvalPolicy,
+    runTimeoutMs: config.runTimeoutMs,
+  });
 
   await maybeOfferService(config);
 
@@ -628,11 +639,15 @@ export async function startBridge(): Promise<void> {
     binary: config.imsgBinary,
     sinceRowId: readCursor(config.jazzHome),
     includeAttachments: true,
-    onRestart: (reason) => console.error(`${reason}; restarting the watcher.`),
+    onRestart: (restart) => bridgeLog.warn("imsg watcher exited, restarting", { ...restart }),
     onMessage: (message) => {
       cursor.started(message.id);
       void handleIncoming(config, runner, surface, message)
-        .catch((error) => console.error(`Failed to handle message ${message.id}: ${String(error)}`))
+        .catch((error: unknown) =>
+          bridgeLog
+            .forChat(String(message.chatId))
+            .error("message handling failed", { rowId: message.id, ...errorFields(error) }),
+        )
         .finally(() => {
           const resumeFrom = cursor.finished(message.id);
           if (resumeFrom !== undefined) {

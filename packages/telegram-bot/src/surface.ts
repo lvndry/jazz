@@ -14,6 +14,7 @@
  * (`bot-shared/choice-tokens.ts`) and the pair it stands for is kept in memory.
  */
 
+import { bridgeLog } from "@jazz/bot-shared/bridge-log";
 import { type ChoiceRef, createChoiceTokens } from "@jazz/bot-shared/choice-tokens";
 import {
   type ChatId,
@@ -362,7 +363,7 @@ export function createTelegramSurface(options: TelegramSurfaceOptions): Telegram
   const noteRichRefusal = (response: unknown, method: string): void => {
     if ((response as { error_code?: number } | undefined)?.error_code === METHOD_NOT_FOUND) {
       richMessagesAvailable = false;
-      console.warn(`[telegram] ${method} is not available on this Bot API server; using HTML`);
+      bridgeLog.warn("rich messages unavailable on this Bot API server, using HTML", { method });
     }
   };
 
@@ -385,6 +386,11 @@ export function createTelegramSurface(options: TelegramSurfaceOptions): Telegram
       const sent = await call("sendMessage", payload);
 
       if (isRenderingRejection(sent)) {
+        bridgeLog.warn("HTML refused, resending as plain text", {
+          piece: index + 1,
+          pieces: pieces.length,
+          errorCode: (sent as { error_code?: number } | undefined)?.error_code,
+        });
         // Telegram rejected markup this bridge produced from model prose.
         // Falling back to the same words without tags is better than dropping
         // an answer the agent already paid to compute.
@@ -412,7 +418,10 @@ export function createTelegramSurface(options: TelegramSurfaceOptions): Telegram
   ): Promise<{ readonly messageId: number | undefined } | undefined> => {
     const document = toRichMarkdown(message.body);
     if (document.length > RICH_MESSAGE_MAX_CHARS) {
-      console.log(`[telegram] ${chatId}: answer past the rich-message limit, sending it as HTML`);
+      bridgeLog.forChat(chatId).info("answer past the rich-message limit, sending HTML", {
+        chars: document.length,
+        limit: RICH_MESSAGE_MAX_CHARS,
+      });
       return undefined;
     }
     const sent = await call("sendRichMessage", {
@@ -422,7 +431,9 @@ export function createTelegramSurface(options: TelegramSurfaceOptions): Telegram
     });
     if (isRenderingRejection(sent)) {
       noteRichRefusal(sent, "sendRichMessage");
-      console.warn(`[telegram] ${chatId}: rich message refused, sending the answer as HTML`);
+      bridgeLog.forChat(chatId).warn("rich message refused, sending HTML", {
+        errorCode: (sent as { error_code?: number } | undefined)?.error_code,
+      });
       return undefined;
     }
     return { messageId: messageIdOf(sent) };

@@ -23,6 +23,7 @@
  * run to the edited bubble.
  */
 
+import { bridgeLog, errorFields } from "./bridge-log";
 import type { JazzEvent } from "./jazz-run";
 import { reasoningSnippet } from "./reasoning";
 import type { RunLog } from "./run-log";
@@ -143,6 +144,7 @@ function formatElapsed(milliseconds: number): string {
 
 export function createProgressReporter(options: ProgressReporterOptions): ProgressReporter {
   const { surface, chatId, runLog } = options;
+  const log = bridgeLog.forChat(chatId);
   const editable = surface.capabilities.editMessages && surface.edit !== undefined;
   const editIntervalMs = options.editIntervalMs ?? EDIT_MIN_INTERVAL_MS;
   const draft = surface.streamDraft === undefined ? undefined : options.draft;
@@ -323,7 +325,7 @@ export function createProgressReporter(options: ProgressReporterOptions): Progre
         ...(options.cancelPromptId === undefined ? {} : { promptId: options.cancelPromptId }),
       });
     } catch (error) {
-      console.error(`Failed to update progress on ${surface.name}: ${String(error)}`);
+      log.warn("progress edit failed", errorFields(error));
     } finally {
       sending = false;
     }
@@ -357,7 +359,7 @@ export function createProgressReporter(options: ProgressReporterOptions): Progre
         stoppable: draft.stoppable,
       });
     } catch (error) {
-      console.error(`Draft failed on ${surface.name}: ${String(error)}`);
+      log.warn("draft frame failed", errorFields(error));
       outcome = "skipped";
     } finally {
       sending = false;
@@ -368,13 +370,11 @@ export function createProgressReporter(options: ProgressReporterOptions): Progre
     if (outcome === "skipped") {
       lastRendered = "";
       lastSentAt = 0;
-      console.log(`[progress] ${chatId}: draft frame did not get through, retrying next tick`);
+      log.debug("draft frame skipped, retrying next tick");
     }
     if (outcome === "refused" && drafting) {
       drafting = false;
-      console.warn(
-        `[progress] ${chatId}: draft refused on ${surface.name}, using an edited bubble`,
-      );
+      log.warn("draft refused, falling back to an edited bubble");
     }
     return outcome;
   };
@@ -408,7 +408,7 @@ export function createProgressReporter(options: ProgressReporterOptions): Progre
     try {
       await surface.send(chatId, { body: renderQuietUpdate() });
     } catch (error) {
-      console.error(`Failed to send a progress update on ${surface.name}: ${String(error)}`);
+      log.warn("quiet progress update failed", { quietUpdates, ...errorFields(error) });
     } finally {
       sending = false;
     }
@@ -418,7 +418,7 @@ export function createProgressReporter(options: ProgressReporterOptions): Progre
     async start(): Promise<void> {
       // A first frame that was only skipped keeps the run drafted: the next tick retries it.
       const drafted = drafting && (await pushDraft([], true)) !== "refused";
-      console.log(`[progress] ${chatId}: ${drafted ? "drafting" : "progress bubble"}`);
+      log.info("progress display chosen", { display: drafted ? "draft" : "bubble" });
       if (!drafted) {
         await openBubble();
       }

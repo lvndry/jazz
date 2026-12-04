@@ -8,6 +8,8 @@
  * only while the last one is recent.
  */
 
+import { bridgeLog } from "./bridge-log";
+
 export interface HealthStatus {
   readonly healthy: boolean;
   readonly detail: string;
@@ -33,27 +35,51 @@ export function createHealthState(
   let lastBeat: number | undefined;
   let failure: string | undefined;
   const startedAt = now();
+  /** What the last status() reported, so only a change of state is logged. */
+  let reportedHealthy = true;
+  const computeStatus = (): HealthStatus => {
+    if (failure !== undefined) {
+      return { healthy: false, detail: failure };
+    }
+    if (lastBeat === undefined) {
+      const waiting = now() - startedAt;
+      return waiting < startupGraceMs
+        ? { healthy: true, detail: "starting" }
+        : { healthy: false, detail: `no successful contact in ${Math.round(waiting / 1000)}s` };
+    }
+    const ageMs = now() - lastBeat;
+    return ageMs <= staleAfterMs
+      ? { healthy: true, detail: `last contact ${Math.round(ageMs / 1000)}s ago` }
+      : { healthy: false, detail: `last contact ${Math.round(ageMs / 1000)}s ago` };
+  };
   return {
     beat() {
+      if (lastBeat === undefined) {
+        bridgeLog.info("transport first contact", { afterMs: now() - startedAt });
+      }
       lastBeat = now();
     },
     fail(reason) {
+      if (failure === undefined) {
+        bridgeLog.error("transport failed for good", { reason });
+      }
       failure = reason;
     },
     status() {
-      if (failure !== undefined) {
-        return { healthy: false, detail: failure };
+      const status = computeStatus();
+      if (status.healthy !== reportedHealthy) {
+        reportedHealthy = status.healthy;
+        const fields = {
+          detail: status.detail,
+          lastContactAgoMs: lastBeat === undefined ? undefined : now() - lastBeat,
+        };
+        if (status.healthy) {
+          bridgeLog.info("health recovered", fields);
+        } else {
+          bridgeLog.warn("health turned unhealthy", fields);
+        }
       }
-      if (lastBeat === undefined) {
-        const waiting = now() - startedAt;
-        return waiting < startupGraceMs
-          ? { healthy: true, detail: "starting" }
-          : { healthy: false, detail: `no successful contact in ${Math.round(waiting / 1000)}s` };
-      }
-      const ageMs = now() - lastBeat;
-      return ageMs <= staleAfterMs
-        ? { healthy: true, detail: `last contact ${Math.round(ageMs / 1000)}s ago` }
-        : { healthy: false, detail: `last contact ${Math.round(ageMs / 1000)}s ago` };
+      return status;
     },
   };
 }
@@ -80,7 +106,7 @@ export function startHealthOnlyServer(port: number, health: HealthState): () => 
         : new Response("not found", { status: 404 });
     },
   });
-  console.error(`Health check on http://127.0.0.1:${port}/health`);
+  bridgeLog.info("health server listening", { host: "127.0.0.1", port });
   return () => {
     void server.stop(true);
   };

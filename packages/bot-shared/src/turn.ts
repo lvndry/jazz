@@ -34,6 +34,7 @@ import {
 } from "./answer";
 import { approvalPolicyFor } from "./approval-mode-store";
 import { type RunLimits, runLimitsFromEnv } from "./bridge-env";
+import { bridgeLog, errorFields, newRunId, safeErrorText } from "./bridge-log";
 import {
   addAutoApprovedCommand,
   type ChatSandbox,
@@ -492,14 +493,24 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
    */
   const acquireRunSlot = async (chatId: ChatId): Promise<() => void> => {
     if (runningCount >= limits.maxConcurrentRuns) {
+      const waitStartedAt = Date.now();
+      const log = bridgeLog.forChat(chatId);
+      log.info("turn waiting for a run slot", {
+        running: runningCount,
+        maxConcurrentRuns: limits.maxConcurrentRuns,
+        waiting: waitingForSlot.length + 1,
+      });
       await send(chatId, [
         plainLine(
           `⏳ Busy with ${runningCount} other conversations; yours starts as soon as one finishes.`,
         ),
-      ]).catch(() => undefined);
+      ]).catch((error: unknown) => {
+        log.warn("slot wait notice failed", errorFields(error));
+      });
       while (runningCount >= limits.maxConcurrentRuns) {
         await new Promise<void>((resolve) => waitingForSlot.push(resolve));
       }
+      log.info("turn got a run slot", { waitedMs: Date.now() - waitStartedAt });
     }
     runningCount += 1;
     let released = false;
@@ -568,7 +579,7 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
       return;
     }
     await surface.setChoices?.(chatId, ref, choices, id).catch((error: unknown) => {
-      console.error(`Failed to update the buttons on ${surface.name}: ${String(error)}`);
+      bridgeLog.forChat(chatId).warn("choice redraw failed", errorFields(error));
     });
   };
 
@@ -745,11 +756,14 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
     }
     try {
       await surface.deleteReceived(message.chatId, message.ref);
-    } catch {
-      console.error(`Could not delete a secret reply on ${surface.name} in ${message.chatId}.`);
+    } catch (error) {
+      const log = bridgeLog.forChat(message.chatId);
+      log.warn("secret reply delete failed", errorFields(error));
       await send(message.chatId, [
         plainLine("⚠️ I couldn't delete your message with the secret. Delete it yourself."),
-      ]).catch(() => undefined);
+      ]).catch((notifyError: unknown) => {
+        log.warn("secret delete notice failed", errorFields(notifyError));
+      });
     }
   };
 
@@ -761,9 +775,10 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
     if (surface.acknowledge === undefined || message.ref === undefined) {
       return;
     }
-    console.log(`[turn] ${message.chatId}: mid-run message ${route}, acknowledged`);
+    const log = bridgeLog.forChat(message.chatId);
+    log.debug("mid-turn message acknowledged", { route });
     void surface.acknowledge(message.chatId, message.ref).catch((error: unknown) => {
-      console.error(`Acknowledging a message on ${surface.name} failed: ${String(error)}`);
+      log.warn("acknowledgement failed", { route, ...errorFields(error) });
     });
   };
 
@@ -791,12 +806,13 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
       if (choiceId === ALWAYS_ALLOW_CHOICE_ID && pending.commandKey !== undefined) {
         try {
           addAutoApprovedCommand(sandboxFor(chatId), pending.commandKey);
+          bridgeLog.forChat(chatId).info("command always-allowed");
           await send(chatId, [
             line(bold("♾️ Always allowed: "), code(pending.commandKey)),
             plainLine("This conversation runs it without asking from now on."),
           ]);
         } catch (error) {
-          console.error(`Failed to persist an always-allowed command: ${String(error)}`);
+          bridgeLog.forChat(chatId).error("always-allow persist failed", errorFields(error));
         }
       }
     } else if (pending.kind === "secret") {
@@ -886,11 +902,16 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
 
   const answer = async (message: InboundMessage): Promise<void> => {
     const { chatId } = message;
+    const log = bridgeLog.forChat(chatId);
     const capBlock = dailyCostCapBlockReason(
       await todayUsage(config.jazzHome, config.spendOrigin),
       config.dailyCostCapUsd,
     );
     if (capBlock !== undefined) {
+      log.warn("turn refused by daily cost cap", {
+        reason: capBlock,
+        capUsd: config.dailyCostCapUsd,
+      });
       await send(chatId, [plainLine(capBlockMessage(capBlock, config.dailyCostCapUsd))]);
       return;
     }
@@ -900,7 +921,9 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
     ensureAgent(chatId, sandbox);
 
     if (surface.capabilities.typingIndicator && surface.typing !== undefined) {
-      await surface.typing(chatId).catch(() => undefined);
+      await surface.typing(chatId).catch((error: unknown) => {
+        log.debug("typing indicator failed", errorFields(error));
+      });
     }
 
     const conversation = conversationKey(config.jazzHome, config.files.sessions, chatId);
@@ -909,10 +932,11 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
       isIncognito(config.jazzHome, config.incognitoFile, chatId);
     const releaseSlot = await acquireRunSlot(chatId);
     try {
+      const runId = newRunId();
       // Opened once the run can start, so the log's clock is the run's, not the wait's.
-      const runLog = createRunLog(sandbox.home, conversation);
+      const runLog = createRunLog(sandbox.home, conversation, new Date(), runId);
       try {
-        await runAndAnswer(message, state, sandbox, conversation, incognito, runLog);
+        await runAndAnswer(message, state, sandbox, conversation, incognito, runLog, runId);
       } finally {
         runLog.finish({ ok: false, error: TURN_ABORTED_LOG_ERROR });
       }
@@ -943,8 +967,10 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
     conversation: string,
     incognito: boolean,
     runLog: ReturnType<typeof createRunLog>,
+    runId: string,
   ): Promise<void> => {
     const { chatId, text: prompt } = message;
+    const log = bridgeLog.forChat(chatId).child({ runId });
     // Drafts are one-to-one: shown in a group, they would preview one person's answer to all.
     const draftId =
       surface.streamDraft !== undefined && state.privateChat === true
@@ -981,22 +1007,24 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
           ? { kind: "ephemeral", history: incognitoHistory.get(chatId) }
           : { kind: "persistent", key: conversation },
         prompt,
+        runId,
+        log: bridgeLog.forChat(chatId),
       },
       {
         onEvent: (event) => reporter.onEvent(event),
         onApprovalRequired: (event) => {
-          void announceApproval(chatId, event).catch((error) =>
-            console.error(`Failed to send an approval request to ${chatId}: ${String(error)}`),
+          void announceApproval(chatId, event).catch((error: unknown) =>
+            log.error("approval prompt send failed", errorFields(error)),
           );
         },
         onUserInputRequired: (event) => {
-          void announceQuestion(chatId, event).catch((error) =>
-            console.error(`Failed to send a question to ${chatId}: ${String(error)}`),
+          void announceQuestion(chatId, event).catch((error: unknown) =>
+            log.error("question prompt send failed", errorFields(error)),
           );
         },
         onUserSecretRequired: (event) => {
-          void announceSecret(chatId, event).catch((error) =>
-            console.error(`Failed to ask ${chatId} for a secret: ${String(error)}`),
+          void announceSecret(chatId, event).catch((error: unknown) =>
+            log.error("secret prompt send failed", errorFields(error)),
           );
         },
       },
@@ -1004,7 +1032,7 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
     state.run = run;
     state.requester = message.senderId;
     if (state.stopRequested) {
-      console.log(`[turn] ${chatId}: carrying out a stop pressed before the run started`);
+      log.info("run stopped before it started", { draftId });
       cancel(chatId, undefined);
     }
 
@@ -1017,11 +1045,27 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
     const delivered = sentIntoRun.filter(({ id }) => run.delivered(id));
     // A message the run never read (it arrived during the final answer) is answered next. A
     // cancelled run drops them with the rest of the queue.
+    const undelivered = sentIntoRun.filter(({ id }) => !run.delivered(id));
     if (!run.cancelled()) {
-      state.queue.unshift(
-        ...sentIntoRun.filter(({ id }) => !run.delivered(id)).map(({ message }) => message),
-      );
+      state.queue.unshift(...undelivered.map(({ message }) => message));
     }
+    log.info("turn finished", {
+      ok: envelope.ok,
+      cancelled: run.cancelled(),
+      rounds: reporter.rounds(),
+      tools: reporter.toolsUsed(),
+      midTurnDelivered: delivered.length,
+      midTurnRequeued: run.cancelled() ? 0 : undelivered.length,
+      midTurnDropped: run.cancelled() ? undelivered.length : 0,
+      queued: state.queue.length,
+      ...(envelope.ok
+        ? {
+            truncated: envelope.truncated === true,
+            iterationLimited: envelope.iterationLimited === true,
+            toolsDisabled: envelope.toolsDisabled === true,
+          }
+        : { error: safeErrorText(envelope.error) }),
+    });
     // Prompts still outstanding when the run ends are ones nothing will ever
     // read, and leaving them would eat the person's next message.
     await expirePending(chatId);
@@ -1104,9 +1148,7 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
           answer: envelope.answer,
           messageRef: answerRef,
         })
-        .catch((error: unknown) =>
-          console.error(`Following up an answer on ${surface.name} failed: ${String(error)}`),
-        );
+        .catch((error: unknown) => log.warn("answer follow-up failed", errorFields(error)));
     }
 
     if (envelope.composition !== undefined) {
@@ -1147,14 +1189,29 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
   /** Mints the id a message handed to a run is reported back under. */
   let messageSequence = 0;
 
+  /** Who a cancel came from, as an enum the log can carry: never the sender id itself. */
+  const cancelledBy = (state: ChatState, senderId: SenderId | undefined): string => {
+    if (senderId === undefined) {
+      return "bridge";
+    }
+    return state.requester === senderId ? "requester" : "operator";
+  };
+
   const cancel = (chatId: ChatId, senderId: SenderId | undefined): CancelOutcome => {
     const state = stateFor(chatId);
+    const log = bridgeLog.forChat(chatId);
     if (state.run === undefined) {
+      log.info("cancel found no run", { by: cancelledBy(state, senderId) });
       return "idle";
     }
     if (senderId !== undefined && state.requester !== senderId && !config.operators.has(senderId)) {
+      log.info("cancel refused, not the requester");
       return "not-requester";
     }
+    log.info("cancelling run", {
+      by: cancelledBy(state, senderId),
+      droppedQueued: state.queue.length,
+    });
     state.run.cancel();
     // The queue goes too: those messages were sent expecting the answer this
     // run was about to give, and replaying them against a cancelled turn is
@@ -1203,11 +1260,12 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
     try {
       await work();
     } catch (error) {
-      console.error(`Handling a message in ${message.chatId} failed: ${String(error)}`);
+      const log = bridgeLog.forChat(message.chatId);
+      log.error("message handling failed", errorFields(error));
       await send(message.chatId, [
         plainLine("⚠️ Something went wrong handling your message. Try again in a moment."),
       ]).catch((notifyError: unknown) =>
-        console.error(`Could not tell ${message.chatId} it failed: ${String(notifyError)}`),
+        log.error("failure notice send failed", errorFields(notifyError)),
       );
     }
   };
@@ -1236,20 +1294,21 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
     cancel,
     stopGeneration: (chatId, draftId) => {
       const state = stateFor(chatId);
+      const log = bridgeLog.forChat(chatId);
       if (state.draftId !== draftId) {
-        console.log(`[turn] ${chatId}: stop for draft ${draftId} ignored, not the run in flight`);
+        log.info("draft stop ignored, not the run in flight", { draftId });
         return "idle";
       }
       // The draft shows its stop before the run has started. A stop pressed then is held and
       // carried out the moment the run exists, instead of finding nothing to cancel.
       if (state.run === undefined) {
         state.stopRequested = true;
-        console.log(`[turn] ${chatId}: stop pressed on draft ${draftId} before the run started`);
+        log.info("draft stop held until the run starts", { draftId });
         return "cancelled";
       }
       // Only the person a one-to-one draft is shown to can press its stop.
       const outcome = cancel(chatId, undefined);
-      console.log(`[turn] ${chatId}: stop pressed on draft ${draftId}: ${outcome}`);
+      log.info("draft stop pressed", { draftId, outcome });
       return outcome;
     },
     deliverAllApprovals,
@@ -1270,10 +1329,11 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
           body: [plainLine(label)],
           ...(tap.messageRef === undefined ? {} : { replyTo: tap.messageRef }),
         });
+        bridgeLog.forChat(chatId).info("follow-up tapped", { choiceId });
         void runner
           .handle({ chatId, senderId, text: prompt, replyTo: tap.messageRef })
           .catch((error: unknown) =>
-            console.error(`A follow-up on ${surface.name} failed: ${String(error)}`),
+            bridgeLog.forChat(chatId).error("follow-up turn failed", errorFields(error)),
           );
         return "answered";
       }
@@ -1325,7 +1385,7 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
       try {
         return await resolveTypedReply(message);
       } catch (error) {
-        console.error(`Answering a prompt in ${message.chatId} failed: ${String(error)}`);
+        bridgeLog.forChat(message.chatId).error("typed prompt answer failed", errorFields(error));
         return false;
       }
     },
@@ -1336,8 +1396,12 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
         state.privateChat = message.privateChat;
       }
 
+      const log = bridgeLog.forChat(message.chatId);
       if (stopping) {
-        await send(message.chatId, RESTARTING_NOTICE).catch(() => undefined);
+        log.info("message refused, bridge stopping");
+        await send(message.chatId, RESTARTING_NOTICE).catch((error: unknown) => {
+          log.warn("restart notice failed", errorFields(error));
+        });
         return;
       }
 
@@ -1365,14 +1429,24 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
           return;
         }
         if (state.queue.length >= limits.maxQueuedMessages) {
+          log.warn("mid-turn message dropped, queue full", {
+            queued: state.queue.length,
+            maxQueuedMessages: limits.maxQueuedMessages,
+          });
           await send(message.chatId, [
             plainLine(
               `⚠️ ${state.queue.length} messages are already waiting behind the current answer, so this one was dropped. Send it again once that answer arrives, or /stop it.`,
             ),
-          ]).catch(() => undefined);
+          ]).catch((error: unknown) => {
+            log.warn("queue full notice failed", errorFields(error));
+          });
           return;
         }
         state.queue.push(message);
+        log.info("mid-turn message queued", {
+          queued: state.queue.length,
+          runInFlight: state.run !== undefined,
+        });
         acknowledge(message, "queued");
         return;
       }
@@ -1400,15 +1474,27 @@ export function createTurnRunner(config: TurnConfig): TurnRunner {
 
     async shutdown(graceMs: number): Promise<void> {
       stopping = true;
+      const shutdownStartedAt = Date.now();
       const inFlight = [...states.entries()].filter(([, state]) => state.run !== undefined);
+      bridgeLog.info("shutdown cancelling runs", { inFlight: inFlight.length, graceMs });
       for (const [chatId, state] of inFlight) {
         state.queue.length = 0;
-        await send(chatId, RESTARTING_NOTICE).catch(() => undefined);
+        await send(chatId, RESTARTING_NOTICE).catch((error: unknown) => {
+          bridgeLog.forChat(chatId).warn("restart notice failed", errorFields(error));
+        });
         state.run?.cancel();
       }
       const deadline = Date.now() + graceMs;
-      while (Date.now() < deadline && [...states.values()].some((state) => state.busy)) {
+      const busyCount = (): number => [...states.values()].filter((state) => state.busy).length;
+      while (Date.now() < deadline && busyCount() > 0) {
         await Bun.sleep(SHUTDOWN_POLL_MS);
+      }
+      const stillBusy = busyCount();
+      const drained = { waitedMs: Date.now() - shutdownStartedAt, stillBusy };
+      if (stillBusy > 0) {
+        bridgeLog.warn("shutdown grace expired with turns still busy", drained);
+      } else {
+        bridgeLog.info("shutdown drained", drained);
       }
     },
   };

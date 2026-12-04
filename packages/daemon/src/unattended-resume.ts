@@ -35,6 +35,7 @@ import type { SpendSource } from "@jazz/core/spend/sources";
 import type { ChatMessage } from "@jazz/core/types/message";
 import type { DeliveryOutcome } from "@jazz/core/utils/delivery";
 import { Effect, Option } from "effect";
+import { daemonLog, errorFields } from "@/daemon/daemon-log";
 
 export type UnattendedTurnSource = "job batch" | "wake trigger";
 
@@ -64,6 +65,16 @@ function logSource(source: string): "job_batch" | "wake_trigger" | "other" {
   return "other";
 }
 
+/** The ids that tie an unattended turn's log lines to its trigger or batch and conversation. */
+function turnLogFields(turn: UnattendedTurn) {
+  return {
+    source: logSource(turn.source),
+    sourceId: turn.sourceId,
+    agentId: turn.agentId,
+    conversationId: turn.conversationId,
+  };
+}
+
 /**
  * A parked turn produced real messages up to the approval; dropping them leaves the next turn
  * with no memory of having been woken.
@@ -82,10 +93,11 @@ function persist(
       fallbackTitle: turn.fallbackTitle,
       messages,
     }).pipe(
-      Effect.catch(() =>
+      Effect.catch((error) =>
         logger.warn("Unattended conversation save failed", {
-          source: logSource(turn.source),
+          ...turnLogFields(turn),
           errorType: "save_failed",
+          ...errorFields(error),
         }),
       ),
     );
@@ -231,7 +243,14 @@ function notifyTurnNotDelivered(turn: UnattendedTurn, error: string) {
       },
       { dedupeKey: `undelivered:${turn.source}:${turn.agentId}:${turn.sourceId}` },
     );
-  }).pipe(Effect.ignore);
+  }).pipe(
+    Effect.catch((failure) =>
+      daemonLog("warn", "Undelivered-turn notice could not be queued", {
+        ...turnLogFields(turn),
+        ...errorFields(failure),
+      }),
+    ),
+  );
 }
 
 /**
@@ -263,10 +282,12 @@ export function hasParkedRun(conversationId: string) {
 export function runUnattendedTurn(turn: UnattendedTurn) {
   return Effect.gen(function* () {
     const logger = yield* LoggerServiceTag;
+    const fields = turnLogFields(turn);
+    const startedAt = Date.now();
     const agentResult = yield* getAgentByIdentifier(turn.agentId).pipe(Effect.result);
     if (agentResult._tag === "Failure") {
       yield* logger.warn("Unattended run skipped: agent not found", {
-        source: logSource(turn.source),
+        ...fields,
         errorType: "agent_not_found",
       });
       const missingAgent: DeliveryOutcome = {
@@ -280,6 +301,7 @@ export function runUnattendedTurn(turn: UnattendedTurn) {
 
     // The lease spans the load and the save, so the turn builds on whatever the turn before it
     // saved instead of forking beside it.
+    const leaseRequestedAt = Date.now();
     const leased = yield* withConversationTurn(
       turn.agentId,
       turn.conversationId,
@@ -288,6 +310,11 @@ export function runUnattendedTurn(turn: UnattendedTurn) {
           return { kind: "behind-park" } as const;
         }
         const priorRecord = yield* loadConversationOrNull(turn.agentId, turn.conversationId);
+        yield* logger.info("Unattended run started", {
+          ...fields,
+          leaseWaitMs: Date.now() - leaseRequestedAt,
+          priorMessages: priorRecord?.messages.length ?? 0,
+        });
 
         const outcome = yield* AgentRunner.run({
           agent,
@@ -304,7 +331,7 @@ export function runUnattendedTurn(turn: UnattendedTurn) {
         switch (outcome.kind) {
           case "failed":
             yield* logger.warn("Unattended run failed", {
-              source: logSource(turn.source),
+              ...fields,
               errorType: "run_failed",
               error: outcome.error,
             });
@@ -316,7 +343,7 @@ export function runUnattendedTurn(turn: UnattendedTurn) {
                 ? "Unattended run called tools but gave no answer; not retrying"
                 : "Unattended run gave no answer",
               {
-                source: logSource(turn.source),
+                ...fields,
                 errorType: outcome.code,
                 error: outcome.error,
               },
@@ -328,15 +355,17 @@ export function runUnattendedTurn(turn: UnattendedTurn) {
 
           case "unresumable":
             yield* logger.warn("Unattended run could not save required approval", {
-              source: logSource(turn.source),
+              ...fields,
               errorType: "approval_save_failed",
             });
             break;
 
           case "parked": {
             yield* logger.info("Unattended run parked waiting for approval", {
-              source: logSource(turn.source),
+              ...fields,
               status: "awaiting_approval",
+              runId: outcome.runId,
+              waitingOn: outcome.waitingOn,
             });
             if (outcome.messages !== undefined) {
               yield* persist(turn, priorRecord, outcome.messages);
@@ -363,6 +392,11 @@ export function runUnattendedTurn(turn: UnattendedTurn) {
       ),
     );
     if (leased.kind === "behind-park" || leased.kind === "busy") {
+      yield* logger.info("Unattended run deferred", {
+        ...fields,
+        reason: leased.kind === "busy" ? "conversation-busy" : "behind-parked-run",
+        waitedMs: Date.now() - leaseRequestedAt,
+      });
       const deferred: DeliveryOutcome = {
         delivered: false,
         error:
@@ -375,6 +409,13 @@ export function runUnattendedTurn(turn: UnattendedTurn) {
     }
     const outcome = leased;
     const delivery = turnDeliveryOutcome(outcome);
+    yield* logger.info("Unattended run finished", {
+      ...fields,
+      outcome: outcome.kind,
+      delivered: delivery.delivered,
+      ...(delivery.delivered ? {} : { retryable: delivery.retryable }),
+      durationMs: Date.now() - startedAt,
+    });
     if (!delivery.delivered && outcome.kind !== "failed") {
       yield* notifyTurnNotDelivered(turn, delivery.error);
     }

@@ -194,6 +194,7 @@ Shared by every bridge:
 | `BRAVE_API_KEY`             | Also selects Brave as the bridge's web search provider.                                                                                                                                   |
 | `JAZZ_BOT_DEFAULT_TIMEZONE` | IANA timezone (such as `Europe/Paris`) for a chat that has not set one with `/tz`. Unset, the agent asks the user for their zone; the server's own `TZ` is never used.                    |
 | `JAZZ_BOT_CHAT_ISOLATION`   | Gives each conversation its own user and home when the bridge runs as root with `setpriv` and `useradd`, as the Telegram and Discord images do. `0`, `false`, `off` or `no` turns it off. |
+| `JAZZ_BOT_LOG_LEVEL`        | Lowest level of the bridge's own log: `debug`, `info`, `warn` or `error`. Defaults to `info`. See [A chat bridge's own log](../troubleshooting.md#a-chat-bridges-own-log).                |
 | `JAZZ_BOT_OPERATOR_GID`     | Group allowed to read every conversation's state. Defaults to the group owning the data directory.                                                                                        |
 | `JAZZ_BOT_RUN_AS`           | Container `user:` in the Docker Compose files. Defaults to `0:0`.                                                                                                                         |
 | `JAZZ_DEPLOY_BRANCH`        | Branch `auto-update.sh` follows. See [Keeping it updated](../guides/deploy-a-chat-agent.md#keeping-it-updated).                                                                           |

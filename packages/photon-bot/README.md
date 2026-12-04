@@ -87,8 +87,10 @@ only where the model accepts them.
 ## Security
 
 The allow-list is the whole security model, and it is deny-by-default: a message
-from an unlisted handle is logged and never answered, because replying would
-confirm to a stranger that something automated reads this line.
+from an unlisted handle is logged, as a hash rather than the handle, and never
+answered, because replying would confirm to a stranger that something automated
+reads this line. The bridge's log lines are listed in
+[Troubleshooting](../../docs/troubleshooting.md#a-chat-bridges-own-log).
 
 Unlike the containerised bridges there is no per-conversation uid sandboxing -
 every chat shares one `JAZZ_HOME` and runs as your user.

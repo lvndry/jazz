@@ -44,7 +44,7 @@ describe("decideAccess", () => {
       isGroup: false,
     });
     expect(decision.allowed).toBe(false);
-    expect(decision.allowed === false && decision.reason).toContain("+15551234567");
+    expect(decision.allowed === false && decision.reason).not.toContain("+15551234567");
   });
 
   test("refuses a group that was not listed, even from an allowed sender", () => {

@@ -21,6 +21,7 @@
 
 import { backoffDelay } from "@jazz/bot-shared/backoff";
 import { envFlag } from "@jazz/bot-shared/bridge-env";
+import { bridgeLog, configureBridgeLog, errorFields } from "@jazz/bot-shared/bridge-log";
 import { ensureChatSandbox, SANDBOX_UMASK, sandboxOwnership } from "@jazz/bot-shared/chat-sandbox";
 import {
   compositionIdFromPath,
@@ -241,12 +242,13 @@ async function reverseGeocode(
       signal: AbortSignal.timeout(GEOCODE_TIMEOUT_MS),
     });
     if (!response.ok) {
+      bridgeLog.warn("reverse geocode refused", { status: response.status });
       return null;
     }
     const data = (await response.json()) as { display_name?: string };
     return typeof data.display_name === "string" ? data.display_name : null;
   } catch (error) {
-    console.error(`Reverse geocode failed: ${String(error)}`);
+    bridgeLog.warn("reverse geocode failed", errorFields(error));
     return null;
   }
 }
@@ -372,7 +374,9 @@ async function handleSuggestionTap(
   await bridge.surface.send(chatId, { body: [plainLine(item.label)], replyTo: messageRef });
   void bridge.runner
     .handle({ chatId, senderId, text: item.prompt, replyTo: messageRef })
-    .catch((error: unknown) => console.error(`Suggestion follow-up failed: ${String(error)}`));
+    .catch((error: unknown) =>
+      bridgeLog.forChat(chatId).error("suggestion follow-up failed", errorFields(error)),
+    );
   return "answered";
 }
 
@@ -390,7 +394,7 @@ export async function handleCallback(bridge: Bridge, callback: CallbackQuery): P
     return;
   }
   if (!bridge.config.allowedChatIds.has(chatId)) {
-    console.warn(`Ignoring callback from non-allowed chat ${chatId}`);
+    bridgeLog.warn("callback from a chat not on the allowlist ignored", { deniedChatId: chatId });
     return;
   }
 
@@ -421,6 +425,7 @@ export async function handleCallback(bridge: Bridge, callback: CallbackQuery): P
     });
   }
 
+  bridgeLog.forChat(address).info("choice tapped", { outcome });
   const toast = toastFor(outcome, senderId);
   await bridge.surface.call("answerCallbackQuery", {
     callback_query_id: callback.id,
@@ -447,7 +452,7 @@ function rememberUnnamedTopic(address: ChatId): void {
     }
   }
   unnamedTopics.add(address);
-  console.log(`[topics] ${address}: opened without a name, will name it from its next words`);
+  bridgeLog.forChat(address).info("topic opened without a name, will name it from its next words");
 }
 
 /** Name a still-unnamed topic from the message that opened it. Best-effort and not awaited. */
@@ -467,7 +472,7 @@ function nameTopicFrom(bridge: Bridge, address: ChatId, words: string | undefine
   }
   // A command says nothing about what the topic is for; wait for the first real message.
   if (words === undefined || words.trim().startsWith("/")) {
-    console.log(`[topics] ${address}: no words to name the topic from yet, leaving it unnamed`);
+    bridgeLog.forChat(address).debug("topic left unnamed, no words to name it from yet");
     return;
   }
   if (topicsBeingNamed.has(address)) {
@@ -485,13 +490,17 @@ function nameTopicFrom(bridge: Bridge, address: ChatId, words: string | undefine
     .then((response) => {
       if ((response as { ok?: boolean } | undefined)?.ok === true) {
         unnamedTopics.delete(address);
-        console.log(`[topics] ${address}: named`);
+        bridgeLog.forChat(address).info("topic named");
         return;
       }
-      console.warn(`[topics] ${address}: rename refused, will try again with the next message`);
+      bridgeLog.forChat(address).warn("topic rename refused, will retry with the next message", {
+        errorCode: (response as { error_code?: number } | undefined)?.error_code,
+      });
     })
     .catch((error: unknown) => {
-      console.error(`[topics] ${address}: naming failed, will try again: ${String(error)}`);
+      bridgeLog
+        .forChat(address)
+        .error("topic naming failed, will retry with the next message", errorFields(error));
     })
     .finally(() => {
       topicsBeingNamed.delete(address);
@@ -598,7 +607,7 @@ export function dispatchMessage(bridge: Bridge, message: TelegramMessage | undef
     return;
   }
   if (!bridge.config.allowedChatIds.has(chatId)) {
-    console.warn(`Ignoring message from non-allowed chat ${chatId}`);
+    bridgeLog.warn("message from a chat not on the allowlist ignored", { deniedChatId: chatId });
     return;
   }
   const senderId = String(message?.from?.id ?? chatId);
@@ -650,13 +659,14 @@ export function dispatchMessage(bridge: Bridge, message: TelegramMessage | undef
     return;
   }
 
-  work.catch((error) => {
-    console.error(`Handling failed for chat ${address}: ${String(error)}`);
+  const log = bridgeLog.forChat(address);
+  work.catch((error: unknown) => {
+    log.error("message handling failed", errorFields(error));
     // Guard the notification itself so a failed reply can't become an unhandled rejection.
     void bridge.runner
       .send(address, [plainLine("⚠️ Something went wrong handling your message.")])
-      .catch((replyError) =>
-        console.error(`Failed to notify chat ${address}: ${String(replyError)}`),
+      .catch((replyError: unknown) =>
+        log.error("failure notice send failed", errorFields(replyError)),
       );
   });
 }
@@ -675,7 +685,9 @@ export function handleGenerationStopped(bridge: Bridge, stopped: GenerationStopp
     return;
   }
   if (!bridge.config.allowedChatIds.has(chatId)) {
-    console.warn(`Ignoring a draft stop from non-allowed chat ${chatId}`);
+    bridgeLog.warn("draft stop from a chat not on the allowlist ignored", {
+      deniedChatId: chatId,
+    });
     return;
   }
   // Drafts only exist in private chats, where a thread id always names a topic.
@@ -702,8 +714,8 @@ function dispatchUpdate(bridge: Bridge, update: TelegramUpdate): void {
     dispatchMessage(bridge, update.message);
   }
   if (update.callback_query !== undefined) {
-    handleCallback(bridge, update.callback_query).catch((error) => {
-      console.error(`Callback handling failed: ${String(error)}`);
+    handleCallback(bridge, update.callback_query).catch((error: unknown) => {
+      bridgeLog.error("callback handling failed", errorFields(error));
     });
   }
 }
@@ -737,12 +749,16 @@ function startHealthServer(bridge: Bridge): void {
       ) {
         const providedSecret = request.headers.get("x-telegram-bot-api-secret-token");
         if (!secretsMatch(config.webhookSecret, providedSecret)) {
+          bridgeLog.warn("webhook call with a wrong secret refused", {
+            secretPresent: providedSecret !== null,
+          });
           return new Response("forbidden", { status: 403 });
         }
         let update: TelegramUpdate;
         try {
           update = (await request.json()) as TelegramUpdate;
-        } catch {
+        } catch (error) {
+          bridgeLog.warn("webhook body unreadable", errorFields(error));
           return new Response("bad request", { status: 400 });
         }
         bridge.health.beat();
@@ -753,7 +769,7 @@ function startHealthServer(bridge: Bridge): void {
       return new Response("not found", { status: 404 });
     },
   });
-  console.log(`Health server listening on :${config.port}`);
+  bridgeLog.info("health server listening", { port: config.port });
 }
 
 async function registerWebhook(bridge: Bridge): Promise<void> {
@@ -769,12 +785,23 @@ async function registerWebhook(bridge: Bridge): Promise<void> {
   })) as { ok?: boolean } | undefined;
   if (registered?.ok === true) {
     bridge.health.beat();
+    bridgeLog.info("webhook registered", { host: new URL(config.webhookUrl).host });
+  } else {
+    bridgeLog.error("webhook registration refused", {
+      errorCode: (registered as { error_code?: number } | undefined)?.error_code,
+    });
   }
-  console.log(`Registered Telegram webhook → ${config.webhookUrl}`);
   const probe = setInterval(() => {
     void bridge.surface.call("getWebhookInfo", {}).then((info) => {
-      if ((info as { ok?: boolean } | undefined)?.ok === true) {
+      const webhookInfo = info as
+        | { ok?: boolean; result?: { pending_update_count?: number; last_error_date?: number } }
+        | undefined;
+      if (webhookInfo?.ok === true) {
         bridge.health.beat();
+        bridgeLog.debug("webhook probe ok", {
+          pendingUpdates: webhookInfo.result?.pending_update_count,
+          lastErrorAt: webhookInfo.result?.last_error_date,
+        });
       }
     });
   }, WEBHOOK_PROBE_MS);
@@ -788,7 +815,9 @@ async function pollLoop(bridge: Bridge): Promise<void> {
   // Polling and webhooks are mutually exclusive on Telegram's side. Pending updates are
   // kept, so a message sent while the bridge restarted is still answered.
   await bridge.surface.call("deleteWebhook", {});
-  console.log("Polling Telegram for updates…");
+  bridgeLog.info("polling Telegram for updates", {
+    pollTimeoutSeconds: GETUPDATES_TIMEOUT_SECONDS,
+  });
 
   let offset = 0;
   let failures = 0;
@@ -803,7 +832,12 @@ async function pollLoop(bridge: Bridge): Promise<void> {
       if (response?.ok !== true) {
         // Fall into the catch so we back off instead of tight-looping on a
         // persistent failure (bad token, 409 conflict, rate limit, …).
-        throw new Error("getUpdates returned a non-ok response");
+        throw new Error(
+          `getUpdates returned a non-ok response (error code ${String((response as { error_code?: number } | undefined)?.error_code ?? "none")})`,
+        );
+      }
+      if (failures > 0) {
+        bridgeLog.info("polling recovered", { failedAttempts: failures });
       }
       failures = 0;
       bridge.health.beat();
@@ -820,7 +854,11 @@ async function pollLoop(bridge: Bridge): Promise<void> {
     } catch (error) {
       const delayMs = backoffDelay(failures, POLL_BACKOFF);
       failures += 1;
-      console.error(`Poll error: ${String(error)}; retrying in ${delayMs}ms`);
+      bridgeLog.warn("poll failed, backing off", {
+        attempt: failures,
+        retryInMs: delayMs,
+        ...errorFields(error),
+      });
       await Bun.sleep(delayMs);
     }
   }
@@ -949,7 +987,9 @@ export function createBridge(
               question: turn.question,
               answer: turn.answer,
             });
-            console.log(`[cta] chat ${turn.chatId}: ${items.length} contextual suggestion(s)`);
+            bridgeLog.forChat(turn.chatId).info("contextual suggestions generated", {
+              count: items.length,
+            });
             // Keep the static follow-ups already attached when the model gave nothing.
             if (items.length === 0) {
               return;
@@ -976,6 +1016,7 @@ export function createBridge(
 
 export async function startBridge(): Promise<void> {
   const config = loadConfig();
+  configureBridgeLog({ bridge: "telegram", dataDir: config.jazzHome });
   // Everything this process and its agents write stays off-limits to anyone outside the
   // operator group — the data directory is shared with whoever else is on the host.
   process.umask(SANDBOX_UMASK);
@@ -990,10 +1031,12 @@ export async function startBridge(): Promise<void> {
       reasoning: config.reasoning,
     })
   ) {
-    console.log(
-      `Seeded agent '${config.baseAgentId}' (${config.provider}/${config.model}, ` +
-        `reasoning=${config.reasoning}) into ${config.jazzHome}/agents`,
-    );
+    bridgeLog.info("seed agent written", {
+      agentId: config.baseAgentId,
+      provider: config.provider,
+      model: config.model,
+      reasoning: config.reasoning,
+    });
   }
   // Drop the cached suggestion agent so it re-seeds from the current template.
   removeSuggestAgents(config.jazzHome, SUGGEST_AGENT_ID);
@@ -1019,13 +1062,19 @@ export async function startBridge(): Promise<void> {
   if (bot.name !== undefined) {
     syncAgentDisplayName(config.jazzHome, config.baseAgentId, bot.name);
   }
-  console.log(
-    `Telegram → Jazz bridge started as ${bot.name ?? "an unnamed bot"} (mode="${config.mode}", per-chat agents, policy="${config.approvalPolicy}", private-chat topics ${describeThreadedMode(bot.privateTopics)})`,
-  );
+  bridgeLog.info("Telegram bridge started", {
+    botName: bot.name ?? null,
+    mode: config.mode,
+    approvalPolicy: config.approvalPolicy,
+    privateChatTopics: describeThreadedMode(bot.privateTopics),
+    allowedChats: config.allowedChatIds.size,
+    operators: config.operatorIds.size,
+    runTimeoutMs: config.runTimeoutMs,
+  });
   // Only when Telegram said the mode is off: a failed lookup says nothing about it.
   if (bot.privateTopics === false) {
-    console.log(
-      "Tip: turn on Threaded Mode in @BotFather (your bot → Bot Settings) to give each DM thread its own conversation; no restart needed.",
+    bridgeLog.info(
+      "tip: turn on Threaded Mode in @BotFather to give each DM thread its own conversation",
     );
   }
 

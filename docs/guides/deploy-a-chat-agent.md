@@ -71,7 +71,7 @@ Start the bridge from the directory containing your `.env`:
 
 ```bash
 docker compose up -d --build
-docker compose logs -f          # expect "Polling Telegram for updates…"
+docker compose logs -f          # expect "msg":"polling Telegram for updates"
 ```
 
 The Telegram image installs Himalaya for email using its `v2.2.1` release-tagged
@@ -97,7 +97,7 @@ you open without naming gets a name from the first text or caption you send in i
 best-effort: if Telegram refuses the rename it is tried again with your next message, and a
 bridge restart in between leaves Telegram's placeholder name. Topics share the chat's files, memory, model and settings, and
 reminders set in a topic arrive in the chat's main thread. At startup the bridge logs
-`private-chat topics on`, or a hint to turn Threaded Mode on when it is off. Forum supergroups
+`"privateChatTopics":"on"`, or a hint to turn Threaded Mode on when it is off. Forum supergroups
 work the same way with no setting.
 
 ---
@@ -173,7 +173,7 @@ Edit `.env` and set at least:
 
 ```bash
 docker compose up -d --build
-docker compose logs -f          # expect "Discord → Jazz bridge ready as @…"
+docker compose logs -f          # expect "msg":"Discord bridge ready"
 ```
 
 ### 6. Talk to it
@@ -280,7 +280,7 @@ IMESSAGE_ALLOWED_HANDLES="+15551234567,friend@icloud.com" jazz imessage --local
 ```
 
 Deny-by-default, because this answers on a phone number anyone can text. A message from an
-unlisted number is logged and never answered. Group chats are admitted by their own
+unlisted number is logged, as a hash rather than the number, and never answered. Group chats are admitted by their own
 `chat.db` rowid (`IMESSAGE_ALLOWED_GROUP_CHAT_IDS`): being allowed to DM the agent does not
 put it in your group chats.
 
@@ -350,8 +350,8 @@ inside an allowed group the number list is not consulted at all, so everyone in 
 can address the agent.
 
 Group JIDs look like `120363043211234567@g.us`. The simplest way to get one is to run the
-bridge, send a message in the group, and read the line it logs about ignoring a message from
-a group that is not on the list.
+bridge, send a message in the group, and read the `groupJid` field of the
+`messages from a chat not on the allowlist ignored` line it logs.
 
 ### What to know before you rely on it
 

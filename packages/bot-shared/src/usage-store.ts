@@ -16,6 +16,7 @@
 
 import { recordSpend, readSpend } from "@jazz/core/spend/ledger";
 import { Effect } from "effect";
+import { bridgeLog, safeErrorText } from "./bridge-log";
 
 export interface DailyUsage {
   readonly costUSD: number;
@@ -79,7 +80,15 @@ export async function recordUsage(
       jazzHome,
     ).pipe(
       Effect.catch((error) =>
-        Effect.sync(() => console.error(`Could not record run usage: ${error.message}`)),
+        Effect.sync(() =>
+          bridgeLog.error("run usage record failed", {
+            origin,
+            costUSD: usage.costUSD,
+            costKnown: usage.costKnown,
+            errorName: error.name,
+            error: safeErrorText(error.message),
+          }),
+        ),
       ),
     ),
   );

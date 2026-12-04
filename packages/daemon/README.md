@@ -26,6 +26,10 @@ run set) lives in `@jazz/adapters` (`goals/`, `loops/`, `runs/`) instead.
 - **`daemon-status.ts`**: the status record the daemon writes every tick, read by
   `jazz daemon status`.
 - **`service-install.ts`**: installs and removes the system-level launchd/systemd service.
+- **`daemon-log.ts`**: `daemonLog`, a structured log line through the logger when the caller
+  provides one and a JSON line on stderr for a warning or error when it does not, since job
+  batches also drain in a detached worker and fan in from a chat. The lines it writes are listed
+  in `docs/concepts/daemon.md`.
 
 The goal and loop tick loops (`runDueGoals`, `runDueLoops`) live beside their cycle runners in
 `@jazz/adapters/goals/goal-worker` and `@jazz/adapters/loops/loop-worker`, since answering a
