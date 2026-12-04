@@ -2461,7 +2461,7 @@ class AISDKService implements LLMService {
               Effect.runFork(
                 this.logger.debug("tool argument relaxed", {
                   tool: toolName,
-                  field: relaxation.field,
+                  ...(relaxation.reason === "unknown_field" ? {} : { field: relaxation.field }),
                   reason: relaxation.reason,
                 }),
               );
