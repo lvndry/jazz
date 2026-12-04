@@ -39,9 +39,7 @@ describe("cancelling a running background job", () => {
       // The agent-cancelled batch is marked delivered, so the fan-in resume path, the only user
       // of drainAgentJobs' other services, is never reached here.
       const drained = Effect.runPromise(
-        drainAgentJobs(agentId).pipe(
-          Effect.provide(NodeFileSystem.layer),
-        ) as unknown as Effect.Effect<void, unknown, never>,
+        drainAgentJobs(agentId).pipe(Effect.provide(NodeFileSystem.layer)) as Effect.Effect<void>,
       );
       await Bun.sleep(CANCEL_AFTER_MS);
       const cancelled = await Effect.runPromise(
