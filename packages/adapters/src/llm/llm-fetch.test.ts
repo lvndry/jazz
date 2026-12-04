@@ -35,6 +35,12 @@ interface RecordedLine {
   readonly meta: Record<string, unknown>;
 }
 
+function stubFetch(
+  implementation: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>,
+): void {
+  globalThis.fetch = Object.assign(implementation, { preconnect: originalFetch.preconnect });
+}
+
 function recordingSink(): { sink: LlmFetchLogSink; lines: RecordedLine[] } {
   const lines: RecordedLine[] = [];
   return {
@@ -48,11 +54,13 @@ function recordingSink(): { sink: LlmFetchLogSink; lines: RecordedLine[] } {
 
 describe("createLlmFetch logging", () => {
   it("logs an error status with the host only, never the path, query, credentials or body", async () => {
-    globalThis.fetch = (async () =>
-      new Response("upstream body that may echo the prompt", {
-        status: 502,
-        headers: { "retry-after": "3" },
-      })) as unknown as typeof fetch;
+    stubFetch(
+      async () =>
+        new Response("upstream body that may echo the prompt", {
+          status: 502,
+          headers: { "retry-after": "3" },
+        }),
+    );
     const { sink, lines } = recordingSink();
 
     await createLlmFetch(sink)("https://user:hunter2@vllm.internal:8000/v1/chat?key=secret-value", {
@@ -75,11 +83,11 @@ describe("createLlmFetch logging", () => {
   });
 
   it("logs a network failure with its code and without its message", async () => {
-    globalThis.fetch = (async () => {
+    stubFetch(async () => {
       throw Object.assign(new Error("connect ECONNREFUSED https://llm.test/v1?token=abc"), {
         code: "ECONNREFUSED",
       });
-    }) as unknown as typeof fetch;
+    });
     const { sink, lines } = recordingSink();
 
     await expect(createLlmFetch(sink)("https://llm.test/v1?token=abc")).rejects.toThrow();
@@ -92,9 +100,9 @@ describe("createLlmFetch logging", () => {
   it("logs a caller abort at debug rather than as a failure", async () => {
     const controller = new AbortController();
     controller.abort();
-    globalThis.fetch = (async () => {
+    stubFetch(async () => {
       throw new DOMException("aborted", "AbortError");
-    }) as unknown as typeof fetch;
+    });
     const { sink, lines } = recordingSink();
 
     await expect(
