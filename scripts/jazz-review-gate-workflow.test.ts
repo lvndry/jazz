@@ -18,7 +18,7 @@ interface WorkflowJob {
 }
 
 interface GateWorkflow {
-  readonly on: Readonly<Record<string, unknown>>;
+  readonly on: Readonly<Record<string, { readonly types: readonly string[] }>>;
   readonly jobs: { readonly gate: WorkflowJob; readonly close: WorkflowJob };
 }
 
@@ -28,9 +28,37 @@ const workflow = Bun.YAML.parse(
 
 const sameRepositoryGuard = "github.event.pull_request.head.repo.full_name == github.repository";
 
+/**
+ * Full job conditions, compared exactly: a substring check would still pass if an `||` branch
+ * let fork or bot events through.
+ */
+const expectedJobConditions = {
+  gate: [
+    "github.event.action != 'closed' &&",
+    "github.event.pull_request.draft == false &&",
+    `${sameRepositoryGuard} &&`,
+    "github.event.sender.type != 'Bot'",
+  ],
+  close: [`github.event.action == 'closed' && ${sameRepositoryGuard}`],
+} as const;
+
+function conditionLines(condition: string): string[] {
+  return condition
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
 describe("jazz-review-gate.yml", () => {
-  test("triggers on pull_request only", () => {
+  test("triggers on pull_request only, for every activity the gate and close jobs handle", () => {
     expect(Object.keys(workflow.on)).toEqual(["pull_request"]);
+    expect(workflow.on["pull_request"]?.types).toEqual([
+      "opened",
+      "reopened",
+      "ready_for_review",
+      "synchronize",
+      "closed",
+    ]);
   });
 
   test.each(["gate", "close"] as const)(
@@ -46,7 +74,12 @@ describe("jazz-review-gate.yml", () => {
     },
   );
 
-  test.each(["gate", "close"] as const)("%s job skips fork pull requests", (jobName) => {
-    expect(workflow.jobs[jobName].if).toContain(sameRepositoryGuard);
-  });
+  test.each(["gate", "close"] as const)(
+    "%s job runs only for same-repository pull requests",
+    (jobName) => {
+      expect(conditionLines(workflow.jobs[jobName].if)).toEqual([
+        ...expectedJobConditions[jobName],
+      ]);
+    },
+  );
 });
