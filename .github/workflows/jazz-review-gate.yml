@@ -11,10 +11,11 @@
 
 name: Jazz review gate
 
-# pull_request_target runs this file and the scripts from the default branch, never code from
-# the pull request, so the write-scoped token below is not handed to PR-controlled code.
+# pull_request, not pull_request_target: GitHub blocks pull_request_target on public repositories
+# by default. Same-repository PRs still get the write-scoped token below, and only collaborators
+# with push access can open them; fork PRs get a read-only token and the jobs skip them.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, ready_for_review, synchronize, closed]
 
 permissions:
@@ -43,6 +44,7 @@ jobs:
       - name: Checkout the default branch
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       - name: Setup Bun
@@ -64,6 +66,7 @@ jobs:
       - name: Checkout the default branch
         uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       - name: Setup Bun

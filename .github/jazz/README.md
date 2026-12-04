@@ -226,9 +226,10 @@ token) becomes the right tool instead of Actions.
 
 ## Review gate and limits
 
-A push does not start a review directly. `jazz-review-gate.yml` runs on `pull_request_target`
-(so it uses the default branch's copy of the script, never code from the PR), holds no secret
-beyond the automatic `GITHUB_TOKEN`, and sits outside the credential queue below. After the
+A push does not start a review directly. `jazz-review-gate.yml` runs on `pull_request` (GitHub
+blocks `pull_request_target` on public repositories by default), checks out the default branch's
+copy of the script so a PR cannot change its own limits, holds no secret beyond the automatic
+`GITHUB_TOKEN`, and sits outside the credential queue below. After the
 debounce it checks that the PR is still open, not a draft and still at the pushed commit,
 applies the limits, cancels older automatic reviews of that PR that have not started, and
 dispatches `jazz.yml` with `job=code-review` and `automatic=true`. `workflow_dispatch` started
