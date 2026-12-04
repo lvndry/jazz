@@ -20,11 +20,12 @@ export interface LoggerService {
     meta?: Record<string, unknown>,
   ) => Effect.Effect<void, never>;
   /**
-   * Log a tool call to the session log file (if conversationId is set)
-   * Uses the same format as chat messages: [timestamp] [TOOL_CALL] toolName {args}
+   * Log a tool call's redacted argument shape to the session log file (if conversationId is set).
+   * `registeredToolName` is the name the tool registry resolved, undefined when the model named
+   * no known tool; an unresolved name is never logged because it can carry arbitrary text.
    */
   readonly logToolCall: (
-    toolName: string,
+    registeredToolName: string | undefined,
     args: Record<string, unknown>,
   ) => Effect.Effect<void, never>;
   /**
@@ -43,3 +44,17 @@ export interface LoggerService {
 }
 
 export const LoggerServiceTag = Context.Service<LoggerService>("LoggerService");
+
+/**
+ * Log through the `LoggerService` when the context provides one, and do nothing otherwise: for
+ * core helpers whose callers (tests, bridges, one-shot commands) do not all provide a logger.
+ */
+export function logWhenProvided(
+  level: "debug" | "info" | "warn" | "error",
+  message: string,
+  meta?: Record<string, unknown>,
+): Effect.Effect<void> {
+  return Effect.flatMap(Effect.serviceOption(LoggerServiceTag), (logger) =>
+    logger._tag === "Some" ? logger.value[level](message, meta) : Effect.void,
+  );
+}

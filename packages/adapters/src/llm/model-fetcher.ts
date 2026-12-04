@@ -25,8 +25,10 @@ import {
 import { resolveOllamaAttachmentSupport } from "@jazz/core/utils/ollama-attachment-support";
 import { gateway } from "ai";
 import { Effect } from "effect";
+import { logDebug, logWarning } from "../logger";
 import { ChatGPTSignInRequiredError } from "./chatgpt/credentials";
 import { fetchChatGPTModels } from "./chatgpt/transport";
+import { requestHost } from "./llm-fetch";
 import { PROVIDER_MODELS, resolveLocalProviderBaseUrl } from "./models";
 import { hasReasoningParser } from "./reasoning";
 
@@ -47,6 +49,43 @@ const MODEL_LIST_TIMEOUT_MS = 20_000;
 function probeSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs);
   return signal === undefined ? timeout : AbortSignal.any([timeout, signal]);
+}
+
+/** Which local-server endpoint a probe read; one value per log line. */
+type LocalServerProbe =
+  "llamacpp_props" | "llamacpp_models" | "openai_compatible_models" | "ollama_show" | "ollama_ps";
+
+/**
+ * Record a local-server probe that answered nothing usable. The caller then falls back to stored
+ * or default values, so without this line a cold, stopped or misconfigured server looks the same
+ * as a healthy one in jazz.log.
+ */
+function logProbeFailure(
+  probe: LocalServerProbe,
+  baseUrl: string,
+  startedAt: number,
+  failure: { readonly status: number } | { readonly error: unknown },
+): void {
+  const meta = { probe, host: requestHost(baseUrl), elapsedMs: Date.now() - startedAt };
+  if ("status" in failure) {
+    logWarning("Local model server probe failed", {
+      ...meta,
+      reason: "http_status",
+      status: failure.status,
+    });
+    return;
+  }
+  const errorName = failure.error instanceof Error ? failure.error.name : typeof failure.error;
+  if (errorName === "AbortError") {
+    logDebug("Local model server probe abandoned", { ...meta, reason: "aborted" });
+    return;
+  }
+  logWarning("Local model server probe failed", {
+    ...meta,
+    reason: errorName === "TimeoutError" ? "timeout" : "request_failed",
+    ...(errorName === "TimeoutError" ? { timeoutMs: LOCAL_SERVER_PROBE_TIMEOUT_MS } : {}),
+    errorName,
+  });
 }
 
 /**
@@ -292,6 +331,7 @@ async function fetchLlamaCppProps(
   apiKey?: string,
   signal?: AbortSignal,
 ): Promise<LlamaCppPropsResponse | undefined> {
+  const startedAt = Date.now();
   try {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (apiKey) {
@@ -303,10 +343,12 @@ async function fetchLlamaCppProps(
       signal: probeSignal(LOCAL_SERVER_PROBE_TIMEOUT_MS, signal),
     });
     if (!response.ok) {
+      logProbeFailure("llamacpp_props", baseUrl, startedAt, { status: response.status });
       return undefined;
     }
     return (await response.json()) as LlamaCppPropsResponse;
-  } catch {
+  } catch (error) {
+    logProbeFailure("llamacpp_props", baseUrl, startedAt, { error });
     return undefined;
   }
 }
@@ -328,6 +370,7 @@ export async function fetchLlamaCppServerModel(
   apiKey?: string,
   signal?: AbortSignal,
 ): Promise<{ modelId?: string; contextWindow?: number }> {
+  const startedAt = Date.now();
   try {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (apiKey) {
@@ -342,6 +385,9 @@ export async function fetchLlamaCppServerModel(
       fetchLlamaCppProps(baseUrl, apiKey, signal),
     ]);
 
+    if (!modelsResponse.ok) {
+      logProbeFailure("llamacpp_models", baseUrl, startedAt, { status: modelsResponse.status });
+    }
     const firstModel = modelsResponse.ok
       ? ((await modelsResponse.json()) as LlamaCppModelsResponse).data?.[0]
       : undefined;
@@ -352,7 +398,8 @@ export async function fetchLlamaCppServerModel(
       ...(typeof modelId === "string" && modelId.length > 0 ? { modelId } : {}),
       ...(typeof contextWindow === "number" ? { contextWindow } : {}),
     };
-  } catch {
+  } catch (error) {
+    logProbeFailure("llamacpp_models", baseUrl, startedAt, { error });
     return {};
   }
 }
@@ -364,6 +411,7 @@ async function fetchOpenAICompatibleServerModel(
   apiKey?: string,
   signal?: AbortSignal,
 ): Promise<{ modelId?: string; contextWindow?: number }> {
+  const startedAt = Date.now();
   try {
     const headers: Record<string, string> = {};
     if (apiKey) {
@@ -375,6 +423,9 @@ async function fetchOpenAICompatibleServerModel(
       signal: probeSignal(LOCAL_SERVER_PROBE_TIMEOUT_MS, signal),
     });
     if (!response.ok) {
+      logProbeFailure("openai_compatible_models", baseUrl, startedAt, {
+        status: response.status,
+      });
       return {};
     }
     const models = parseOpenAICompatibleModels(await response.json());
@@ -388,7 +439,8 @@ async function fetchOpenAICompatibleServerModel(
         ? { contextWindow }
         : {}),
     };
-  } catch {
+  } catch (error) {
+    logProbeFailure("openai_compatible_models", baseUrl, startedAt, { error });
     return {};
   }
 }
@@ -544,6 +596,7 @@ function fetchOllamaShow(
   return reuseOllamaProbe(
     `show\u0000${baseUrl}\u0000${modelName}`,
     async (): Promise<OllamaShowExtras | undefined> => {
+      const startedAt = Date.now();
       try {
         const response = await fetch(`${baseUrl}/show`, {
           method: "POST",
@@ -552,6 +605,7 @@ function fetchOllamaShow(
           signal: probeSignal(LOCAL_SERVER_PROBE_TIMEOUT_MS),
         });
         if (!response.ok) {
+          logProbeFailure("ollama_show", baseUrl, startedAt, { status: response.status });
           return undefined;
         }
         const data = (await response.json()) as OllamaShowResponse;
@@ -561,7 +615,8 @@ function fetchOllamaShow(
           ...(typeof data.template === "string" ? { template: data.template } : {}),
           ...(Array.isArray(data.capabilities) ? { capabilities: data.capabilities } : {}),
         };
-      } catch {
+      } catch (error) {
+        logProbeFailure("ollama_show", baseUrl, startedAt, { error });
         return undefined;
       }
     },
@@ -589,16 +644,19 @@ export function fetchOllamaRunningModels(
   return reuseOllamaProbe(
     `ps\u0000${baseUrl}`,
     async (): Promise<readonly OllamaRunningModel[] | undefined> => {
+      const startedAt = Date.now();
       try {
         const response = await fetch(`${baseUrl}/ps`, {
           signal: probeSignal(LOCAL_SERVER_PROBE_TIMEOUT_MS),
         });
         if (!response.ok) {
+          logProbeFailure("ollama_ps", baseUrl, startedAt, { status: response.status });
           return undefined;
         }
         const data = (await response.json()) as { models?: OllamaRunningModel[] };
         return data.models ?? [];
-      } catch {
+      } catch (error) {
+        logProbeFailure("ollama_ps", baseUrl, startedAt, { error });
         return undefined;
       }
     },
@@ -981,9 +1039,16 @@ class LocalServerUnauthorizedError extends Error {}
 
 export function createModelFetcher(): ModelFetcherService {
   return {
-    fetchModels: (providerName, baseUrl, endpointPath, apiKey) =>
-      Effect.tryPromise({
+    fetchModels: (providerName, baseUrl, endpointPath, apiKey) => {
+      let startedAt = Date.now();
+      const listingMeta = (): Record<string, unknown> => ({
+        provider: providerName,
+        host: requestHost(baseUrl),
+        elapsedMs: Date.now() - startedAt,
+      });
+      return Effect.tryPromise({
         try: async (signal) => {
+          startedAt = Date.now();
           const url = `${baseUrl}${endpointPath}`;
           const headers: Record<string, string> = {
             "Content-Type": "application/json",
@@ -1034,6 +1099,7 @@ export function createModelFetcher(): ModelFetcherService {
           });
 
           if (!response.ok) {
+            logDebug("Model listing rejected", { ...listingMeta(), status: response.status });
             if (
               (response.status === 401 || response.status === 403) &&
               isLocalServerProvider(providerName)
@@ -1078,6 +1144,11 @@ export function createModelFetcher(): ModelFetcherService {
           return raw.map((entry) => resolveToModelInfo(entry, modelsDevMap, catalogProvider));
         },
         catch: (error) => {
+          logDebug("Model listing failed", {
+            ...listingMeta(),
+            errorName: error instanceof Error ? error.name : typeof error,
+            connectionError: isConnectionError(error),
+          });
           if (error instanceof ChatGPTSignInRequiredError) {
             return new LLMConfigurationError({
               provider: providerName,
@@ -1103,7 +1174,14 @@ export function createModelFetcher(): ModelFetcherService {
             message: `Model discovery failed: ${toError(error).message}`,
           });
         },
-      }),
+      }).pipe(
+        Effect.tap((models) =>
+          Effect.sync(() => {
+            logDebug("Model listing fetched", { ...listingMeta(), modelCount: models.length });
+          }),
+        ),
+      );
+    },
   };
 }
 

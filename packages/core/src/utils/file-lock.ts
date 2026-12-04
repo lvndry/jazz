@@ -28,6 +28,7 @@ import { parentOwnerWhenRoot } from "@/core/utils/durable-file";
 import { isRecord } from "@/core/utils/is-record";
 import { PRIVATE_DIRECTORY_MODE, PRIVATE_FILE_MODE } from "@/core/utils/private-mode";
 import { currentProcessOwner, localOwnerStatus } from "@/core/utils/process";
+import { processLog } from "@/core/utils/process-log";
 
 /** Shared on-disk protocol for normal store locks and descriptor-anchored cleanup leases. */
 export const FILE_LOCK_PROTOCOL = {
@@ -115,38 +116,47 @@ function isThisProcess(holder: LockHolder): boolean {
   );
 }
 
-async function isStale(
+/** Why a waiter may reclaim a lock, for the log line that records it. */
+interface StaleLock {
+  readonly reason: "unstamped" | "holder_gone" | "remote_holder_expired";
+  readonly heldForMs: number;
+  readonly holderPid?: number;
+}
+
+async function findStaleness(
   lockDirectory: string,
   staleMs: number,
   maxHoldMs: number,
   seenAlive: LivenessCache,
-): Promise<boolean> {
+): Promise<StaleLock | undefined> {
   const stats = await nodeFs.stat(lockDirectory).catch(() => undefined);
   if (stats === undefined) {
-    return false;
+    return undefined;
   }
   const heldForMs = Date.now() - stats.mtimeMs;
   const holder = await readHolder(lockDirectory);
   if (holder === undefined) {
-    return heldForMs > staleMs;
+    return heldForMs > staleMs ? { reason: "unstamped", heldForMs } : undefined;
   }
   if (isThisProcess(holder)) {
-    return false;
+    return undefined;
   }
   const processKey = holderProcessKey(holder);
   const lastSeenAlive = seenAlive.get(processKey);
   if (lastSeenAlive !== undefined && Date.now() - lastSeenAlive < LIVENESS_RECHECK_MS) {
-    return false;
+    return undefined;
   }
   const status = localOwnerStatus(holder);
   if (status === "gone") {
-    return true;
+    return { reason: "holder_gone", heldForMs, holderPid: holder.pid };
   }
   if (status === "unverifiable") {
-    return heldForMs > maxHoldMs;
+    return heldForMs > maxHoldMs
+      ? { reason: "remote_holder_expired", heldForMs, holderPid: holder.pid }
+      : undefined;
   }
   seenAlive.set(processKey, Date.now());
-  return false;
+  return undefined;
 }
 
 /**
@@ -164,6 +174,10 @@ async function underGuard(lockDirectory: string, operation: () => Promise<void>)
     const stats = await nodeFs.stat(guard).catch(() => undefined);
     if (stats !== undefined && Date.now() - stats.mtimeMs > FILE_LOCK_PROTOCOL.guardStaleMs) {
       await nodeFs.rm(guard, { recursive: true, force: true });
+      processLog("warn", "Stale file lock guard removed", {
+        lock: path.basename(lockDirectory),
+        heldForMs: Date.now() - stats.mtimeMs,
+      });
     }
     return false;
   }
@@ -187,11 +201,14 @@ export async function acquireFileLock(
   const token = randomUUID();
   const holder: LockHolder = { ...PROCESS_OWNER, token };
   const seenAlive: LivenessCache = new Map();
+  const waitStartedAt = Date.now();
+  let attempts = 0;
   await nodeFs.mkdir(path.dirname(lockDirectory), {
     recursive: true,
     mode: PRIVATE_DIRECTORY_MODE,
   });
   for (;;) {
+    attempts += 1;
     try {
       await nodeFs.mkdir(lockDirectory, { mode: PRIVATE_DIRECTORY_MODE });
       try {
@@ -210,6 +227,13 @@ export async function acquireFileLock(
         await nodeFs.rm(lockDirectory, { recursive: true, force: true });
         throw error;
       }
+      if (attempts > 1) {
+        processLog("debug", "File lock acquired after waiting", {
+          lock: path.basename(lockDirectory),
+          attempts,
+          waitedMs: Date.now() - waitStartedAt,
+        });
+      }
       return async () => {
         const releaseBy = Date.now() + FILE_LOCK_PROTOCOL.guardStaleMs * 2;
         for (;;) {
@@ -219,7 +243,14 @@ export async function acquireFileLock(
               await nodeFs.rm(lockDirectory, { recursive: true, force: true });
             }
           });
-          if (released || Date.now() >= releaseBy) {
+          if (released) {
+            return;
+          }
+          if (Date.now() >= releaseBy) {
+            processLog("warn", "File lock release gave up", {
+              lock: path.basename(lockDirectory),
+              reason: "guard_busy",
+            });
             return;
           }
           await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
@@ -229,17 +260,28 @@ export async function acquireFileLock(
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
         throw error;
       }
-      let reclaimed = false;
+      let reclaimed: StaleLock | undefined;
       await underGuard(lockDirectory, async () => {
-        if (await isStale(lockDirectory, staleMs, maxHoldMs, seenAlive)) {
+        const stale = await findStaleness(lockDirectory, staleMs, maxHoldMs, seenAlive);
+        if (stale !== undefined) {
           await nodeFs.rm(lockDirectory, { recursive: true, force: true });
-          reclaimed = true;
+          reclaimed = stale;
         }
       });
-      if (reclaimed) {
+      if (reclaimed !== undefined) {
+        processLog("warn", "Stale file lock reclaimed", {
+          lock: path.basename(lockDirectory),
+          ...reclaimed,
+        });
         continue;
       }
       if (Date.now() >= deadline) {
+        processLog("warn", "File lock wait timed out", {
+          lock: path.basename(lockDirectory),
+          attempts,
+          waitedMs: Date.now() - waitStartedAt,
+          holderPid: (await readHolder(lockDirectory))?.pid,
+        });
         throw (
           options.timeoutError?.(lockDirectory) ??
           new Error(`Timed out waiting for the lock at "${lockDirectory}".`, { cause: error })

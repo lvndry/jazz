@@ -304,6 +304,11 @@ interface StreamProcessorState {
   firstTokenTime: number | null;
   firstTextTime: number | null;
   firstReasoningTime: number | null;
+  /** Any `fullStream` part, bookkeeping included: proof the provider answered at all. */
+  firstPartTime: number | null;
+  /** The first part {@link isContentStreamPart} accepts: the end of the model's prefill. */
+  firstContentTime: number | null;
+  partsReceived: number;
 
   // Completion tracking
   finishEventReceived: boolean;
@@ -335,11 +340,57 @@ function createInitialState(): StreamProcessorState {
     firstTokenTime: null,
     firstTextTime: null,
     firstReasoningTime: null,
+    firstPartTime: null,
+    firstContentTime: null,
+    partsReceived: 0,
     finishEventReceived: false,
     finishReason: undefined,
     finishUsage: undefined,
     cancelled: false,
   };
+}
+
+/** Why a provider stream ended early, as log fields that carry no provider text. */
+type StreamFailure =
+  | {
+      readonly reason: "idle_timeout";
+      readonly timer: "first_content" | "between_parts";
+      readonly budgetMs: number;
+    }
+  | { readonly reason: "aborted"; readonly errorName: string }
+  | {
+      readonly reason: "validation_error" | "provider_error";
+      readonly errorName: string;
+      readonly statusCode?: number;
+    };
+
+/** Lowest and highest valid HTTP status codes, to keep a stray numeric field out of the log. */
+const HTTP_STATUS_MIN = 100;
+const HTTP_STATUS_MAX = 599;
+
+export function classifyStreamFailure(error: unknown, cancelled: boolean): StreamFailure {
+  if (error instanceof StreamIdleTimeoutError) {
+    return {
+      reason: "idle_timeout",
+      timer: error.phase === "first-part" ? "first_content" : "between_parts",
+      budgetMs: error.idleMs,
+    };
+  }
+  const errorName = error instanceof Error ? error.name : typeof error;
+  if (cancelled || errorName === "AbortError") {
+    return { reason: "aborted", errorName };
+  }
+  if (errorName === "AI_TypeValidationError") {
+    return { reason: "validation_error", errorName };
+  }
+  const record = (error ?? {}) as { status?: unknown; statusCode?: unknown };
+  const status = record.statusCode ?? record.status;
+  return typeof status === "number" &&
+    Number.isInteger(status) &&
+    status >= HTTP_STATUS_MIN &&
+    status <= HTTP_STATUS_MAX
+    ? { reason: "provider_error", errorName, statusCode: status }
+    : { reason: "provider_error", errorName };
 }
 
 /**
@@ -379,6 +430,42 @@ export class StreamProcessor {
   }
 
   /**
+   * How far the stream got, as counts and latencies only, never text. Every stream outcome log
+   * carries it, so a stalled, failed or abandoned request shows whether the provider answered
+   * at all, whether the model started producing, and how much it produced.
+   */
+  progress(): Record<string, unknown> {
+    const { startTime } = this.config;
+    return {
+      provider: this.config.providerName,
+      model: this.config.modelName,
+      elapsedMs: Date.now() - startTime,
+      partsReceived: this.state.partsReceived,
+      ...(this.state.firstPartTime === null
+        ? {}
+        : { firstPartMs: this.state.firstPartTime - startTime }),
+      ...(this.state.firstContentTime === null
+        ? {}
+        : { firstContentMs: this.state.firstContentTime - startTime }),
+      textChars: this.state.accumulatedText.length,
+      reasoningChars: this.state.accumulatedReasoning.length,
+      toolCallCount: this.state.collectedToolCalls.length,
+    };
+  }
+
+  private recordPartArrival(part: unknown): void {
+    const now = Date.now();
+    this.state.partsReceived += 1;
+    if (this.state.firstPartTime === null) {
+      this.state.firstPartTime = now;
+    }
+    if (this.state.firstContentTime === null && isContentStreamPart(part)) {
+      this.state.firstContentTime = now;
+      Effect.runFork(this.logger.debug("LLM stream first content part", this.progress()));
+    }
+  }
+
+  /**
    * Process AI SDK StreamText result
    * Returns the final ChatCompletionResponse
    */
@@ -412,12 +499,38 @@ export class StreamProcessor {
 
     // Validate that we received finish event
     if (!this.state.finishEventReceived && !this.state.cancelled) {
+      Effect.runFork(
+        this.logger.warn("LLM stream ended without a finish part", {
+          ...this.progress(),
+          reason: "no_finish_part",
+        }),
+      );
       const error = new Error("Stream completed without finish event");
       throw error;
     }
 
     // Build final response
     const finalResponse = await this.buildFinalResponse(result);
+    const usage = finalResponse.usage;
+    Effect.runFork(
+      this.logger.info("LLM stream finished", {
+        ...this.progress(),
+        finishReason: finalResponse.finishReason,
+        ...(this.state.cancelled ? { cancelled: true } : {}),
+        ...(usage === undefined
+          ? { usageMissing: true }
+          : {
+              inputTokens: usage.promptTokens,
+              outputTokens: usage.completionTokens,
+              ...(usage.cacheReadTokens === undefined
+                ? {}
+                : { cacheReadTokens: usage.cacheReadTokens }),
+              ...(usage.reasoningTokens === undefined
+                ? {}
+                : { reasoningTokens: usage.reasoningTokens }),
+            }),
+      }),
+    );
 
     // Emit complete event
     this.emitCompleteEvent(finalResponse);
@@ -441,6 +554,7 @@ export class StreamProcessor {
         if (this.state.finishEventReceived) {
           break;
         }
+        this.recordPartArrival(part);
         this.config.observePart?.(part);
 
         switch (part.type) {
@@ -689,6 +803,9 @@ export class StreamProcessor {
             ) {
               Effect.runFork(
                 this.logger.warn("Unexpected LLM stream finish reason", {
+                  provider: this.config.providerName,
+                  model: this.config.modelName,
+                  finishReason,
                   errorType: "unexpected_finish_reason",
                 }),
               );
@@ -702,21 +819,13 @@ export class StreamProcessor {
         }
       }
     } catch (error) {
-      if (error instanceof Error && error.name === "AI_TypeValidationError") {
-        Effect.runFork(
-          this.logger.warn(
-            `[StreamProcessor] AI SDK validation error (likely due to provider-specific content format): ${error.message}`,
-            {
-              provider: this.config.providerName,
-              model: this.config.modelName,
-              errorName: error.name,
-            },
-          ),
-        );
-
-        throw error;
-      }
-      // Re-throw other errors
+      const failure = classifyStreamFailure(error, this.state.cancelled);
+      const meta = { ...this.progress(), ...failure };
+      Effect.runFork(
+        failure.reason === "aborted"
+          ? this.logger.info("LLM stream aborted", meta)
+          : this.logger.warn("LLM stream failed", meta),
+      );
       throw error;
     } finally {
       this.resolveCompletion();
@@ -840,8 +949,15 @@ export class StreamProcessor {
         // Emit usage update
         void this.emitEvent({ type: "usage_update", usage });
       }
-    } catch {
-      // Handled below: a response without usage is reported as such.
+    } catch (error) {
+      Effect.runFork(
+        this.logger.debug("LLM usage unavailable", {
+          provider: this.config.providerName,
+          model: this.config.modelName,
+          reason: "usage_rejected",
+          errorName: error instanceof Error ? error.name : typeof error,
+        }),
+      );
     }
 
     let reasoningParts: ChatCompletionResponse["reasoningParts"];
@@ -853,8 +969,16 @@ export class StreamProcessor {
       if (responseData?.messages) {
         reasoningParts = extractReasoningParts(responseData.messages, this.config.providerName);
       }
-    } catch {
+    } catch (error) {
       // Best-effort: never fail the completion over reasoning capture
+      Effect.runFork(
+        this.logger.debug("LLM reasoning parts not captured", {
+          provider: this.config.providerName,
+          model: this.config.modelName,
+          reason: "response_rejected",
+          errorName: error instanceof Error ? error.name : typeof error,
+        }),
+      );
     }
 
     const reasoningText = this.state.accumulatedReasoning;

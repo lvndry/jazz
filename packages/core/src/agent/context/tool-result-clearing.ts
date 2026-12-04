@@ -161,3 +161,28 @@ export function clearToolResults(
   const next = messages.map((message, index) => replacements.get(index) ?? message);
   return { messages: next, clearedCount: replacements.size, tokensReclaimed };
 }
+
+/** Tool-call ids whose result is stubbed in `after` but was still verbatim in `before`. */
+export function newlyClearedIds(
+  before: readonly ChatMessage[],
+  after: readonly ChatMessage[],
+): string[] {
+  const alreadyCleared = new Set<string>();
+  for (const message of before) {
+    if (message.role === "tool" && message.cleared && message.tool_call_id) {
+      alreadyCleared.add(message.tool_call_id);
+    }
+  }
+  const ids: string[] = [];
+  for (const message of after) {
+    if (
+      message.role === "tool" &&
+      message.cleared &&
+      message.tool_call_id &&
+      !alreadyCleared.has(message.tool_call_id)
+    ) {
+      ids.push(message.tool_call_id);
+    }
+  }
+  return ids;
+}

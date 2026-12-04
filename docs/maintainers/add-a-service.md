@@ -386,7 +386,7 @@ Checklist before copying into production `src/`:
 
 - [ ] Add configuration types to `packages/core/src/types/config.ts` (featureFlags config block)
 - [ ] Add typed errors in `packages/core/src/types/errors.ts` if the service needs to surface structured failures
-- [ ] Use LoggerServiceTag for structured logging inside the service (instead of console)
+- [ ] Use LoggerServiceTag for structured logging inside the service (instead of console). A core helper whose callers do not all provide a logger uses `logWhenProvided` from `packages/core/src/interfaces/logger.ts`; plain async core code outside an Effect uses `processLog` from `packages/core/src/utils/process-log.ts`, which writes to `jazz.log` once the adapters logger has loaded. Log ids, counts, durations, and `errorLogFields(error)` (`errorTag`, `errorCode`), never an error's message
 - [ ] Add unit tests and, optionally, integration tests that run against a test flag server
 - [ ] Ensure no secrets (API keys) are committed to the repo. Use env variables or secure stores
 - [ ] Ensure feature-flag calls are safe and fail closed or open according to product policy (this example fails safe to `false`)

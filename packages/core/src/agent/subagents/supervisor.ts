@@ -316,6 +316,16 @@ export function createSubagentSupervisor(
       yield* Deferred.succeed(previous, undefined);
     });
     const signalChangeSync = () => Effect.runSync(signalChange);
+    /**
+     * The logger present when the supervisor was made, for `finish`: it runs synchronously, from an
+     * interrupt handler or `close`, with no effect context to read a logger from.
+     */
+    const creationLogger = yield* Effect.serviceOption(LoggerServiceTag);
+    const logInfoSync = (message: string, metadata: Record<string, unknown>) => {
+      if (Option.isSome(creationLogger)) {
+        Effect.runFork(creationLogger.value.info(message, metadata));
+      }
+    };
 
     const snapshot = (entry: Entry, withResult: boolean): SubagentSnapshot => ({
       id: entry.id,
@@ -400,6 +410,14 @@ export function createSubagentSupervisor(
       const entry = entries.get(id);
       if (entry === undefined || FINISHED.has(entry.status)) {
         return;
+      }
+      if (cancelled && entry.cancelReason === undefined) {
+        logInfoSync("Sub-agent stopped with its run", {
+          subagentId: entry.id,
+          status: entry.status,
+          reason: outlivesRuns ? "conversation ended" : "parent run ended",
+          durationMs: Date.now() - entry.startedAt,
+        });
       }
       entry.result = result;
       entry.retrieveId =
@@ -492,30 +510,28 @@ export function createSubagentSupervisor(
             return entry === undefined ? [] : [entry];
           });
 
-    const cancelEntry = (entry: Entry, reason: string, cancelCause: CancelCause) =>
-      Effect.gen(function* () {
-        entry.cancelReason = reason;
-        const logger = yield* Effect.serviceOption(LoggerServiceTag);
-        if (Option.isSome(logger)) {
-          yield* logger.value.debug("Cancelling a sub-agent", {
-            subagentId: entry.id,
-            cancelCause,
-            status: entry.status,
-          });
-        }
-        const fiber = entry.fiber;
-        if (fiber !== undefined) {
-          yield* Fiber.interrupt(fiber);
-        }
-        finish(entry.id, { success: false, result: null, error: reason }, true);
-      });
-
     const logInfo = (message: string, metadata: Record<string, unknown>): Effect.Effect<void> =>
       Effect.gen(function* () {
         const logger = yield* Effect.serviceOption(LoggerServiceTag);
         if (Option.isSome(logger)) {
           yield* logger.value.info(message, metadata);
         }
+      });
+
+    const cancelEntry = (entry: Entry, reason: string, cancelCause: CancelCause) =>
+      Effect.gen(function* () {
+        entry.cancelReason = reason;
+        yield* logInfo("Cancelling a sub-agent", {
+          subagentId: entry.id,
+          cancelCause,
+          status: entry.status,
+          durationMs: Date.now() - entry.startedAt,
+        });
+        const fiber = entry.fiber;
+        if (fiber !== undefined) {
+          yield* Fiber.interrupt(fiber);
+        }
+        finish(entry.id, { success: false, result: null, error: reason }, true);
       });
 
     /** The child a steering action addresses, or why none can be steered. */
@@ -673,10 +689,28 @@ export function createSubagentSupervisor(
             return;
           }
           entry.status = "queued";
+          const queuedAt = Date.now();
           const context = yield* Effect.context<R>();
           queue.push({
             id,
-            begin: forkChild(id, work).pipe(Effect.provideContext(context)),
+            begin: forkChild(id, work).pipe(
+              Effect.andThen(
+                Effect.suspend(() =>
+                  logInfo("Queued sub-agent started", {
+                    subagentId: id,
+                    waitedMs: Date.now() - queuedAt,
+                    stillQueued: queue.length,
+                  }),
+                ),
+              ),
+              Effect.provideContext(context),
+            ),
+            maxRunning,
+          });
+          yield* logInfo("Sub-agent queued", {
+            subagentId: id,
+            queueLength: queue.length,
+            running: othersRunning,
             maxRunning,
           });
           yield* signalChange;

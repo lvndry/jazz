@@ -87,6 +87,71 @@ const CALL_TIMEOUT_MS = 120_000;
 /** Guard against a server paginating `tools/list` without end. */
 const MAX_LIST_PAGES = 50;
 
+/** Retries after a failed connect attempt, for faults {@link isRetryableConnectError} accepts. */
+const CONNECT_MAX_RETRIES = 3;
+
+/** A `tools/call` that outlived {@link CALL_TIMEOUT_MS}. */
+class McpCallTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`Tool call exceeded ${timeoutMs}ms`);
+    this.name = "McpCallTimeoutError";
+  }
+}
+
+/** A server that spawned or answered but never finished `initialize` in time. */
+class McpHandshakeTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`Server did not complete the MCP handshake within ${timeoutMs}ms`);
+    this.name = "McpHandshakeTimeoutError";
+  }
+}
+
+/**
+ * Whether a failed connect attempt is worth another. An unauthorized server answers the same
+ * way every time and a missing binary never appears mid-retry; only transient transport faults
+ * are worth the backoff.
+ */
+function isRetryableConnectError(error: unknown): boolean {
+  if (error instanceof InteractiveAuthRequiredError) {
+    return false;
+  }
+  const errorMessage = toError(error).message;
+  if (/\b(401|403|ENOENT|EACCES)\b/.test(errorMessage)) {
+    return false;
+  }
+  return (
+    errorMessage.includes("ECONNREFUSED") ||
+    errorMessage.includes("ECONNRESET") ||
+    errorMessage.includes("ETIMEDOUT") ||
+    errorMessage.includes("socket hang up")
+  );
+}
+
+/** Message patterns {@link connectFailureReason} maps to a log enum, first match wins. */
+const CONNECT_FAILURE_PATTERNS: readonly (readonly [RegExp, string])[] = [
+  [/\b(401|403)\b/, "unauthorized"],
+  [/\bENOENT\b/, "command_not_found"],
+  [/\bEACCES\b/, "permission_denied"],
+  [/ECONNREFUSED/, "connection_refused"],
+  [/ECONNRESET|socket hang up/, "connection_reset"],
+  [/ETIMEDOUT/, "network_timeout"],
+];
+
+/**
+ * A connect failure as a stable enum for logs. The error message itself stays out of the log:
+ * it can carry the server URL, its query string, or the server's own output.
+ */
+function connectFailureReason(error: unknown): string {
+  if (error instanceof InteractiveAuthRequiredError) {
+    return "auth_required";
+  }
+  if (error instanceof McpHandshakeTimeoutError) {
+    return "handshake_timeout";
+  }
+  const errorMessage = toError(error).message;
+  return CONNECT_FAILURE_PATTERNS.find(([pattern]) => pattern.test(errorMessage))?.[1] ?? "other";
+}
+
 /** Narrow an SDK tool definition to the fields Jazz reads. */
 function toMCPTool(tool: {
   name: string;
@@ -229,13 +294,21 @@ export class MCPServerManagerImpl implements MCPServerManager {
               if (error) {
                 void Effect.runPromise(
                   manager.logger
-                    .warn(
-                      `Failed to refresh tools for ${config.name} after a list change: ${error.message}`,
-                    )
+                    .warn("MCP tool list refresh failed after a change notification", {
+                      serverName: config.name,
+                      errorName: error.name,
+                    })
                     .pipe(Effect.catchCause(() => Effect.void)),
                 );
                 return;
               }
+              Effect.runFork(
+                manager.logger.info("MCP tool list changed", {
+                  serverName: config.name,
+                  ...(items === null ? { refreshDisabled: true } : { toolCount: items.length }),
+                  subscriberCount: manager.toolsChangedHandlers.size,
+                }),
+              );
               manager.handleToolsChanged(config.name, items);
             },
           },
@@ -292,8 +365,14 @@ export class MCPServerManagerImpl implements MCPServerManager {
     for (const handler of this.toolsChangedHandlers) {
       try {
         handler(serverName, tools);
-      } catch {
+      } catch (error) {
         // One bad subscriber must not stop the others.
+        Effect.runFork(
+          this.logger.warn("MCP tool list subscriber failed", {
+            serverName,
+            errorName: error instanceof Error ? error.name : typeof error,
+          }),
+        );
       }
     }
   }
@@ -302,12 +381,19 @@ export class MCPServerManagerImpl implements MCPServerManager {
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const manager = this;
     return Effect.gen(function* () {
-      if (manager.connections.has(config.name)) {
-        yield* manager.logger.debug("MCP server already connected");
+      const serverName = config.name;
+      const transportKind: MCPTransportType = isHttpConfig(config) ? "http" : "stdio";
+      if (manager.connections.has(serverName)) {
+        yield* manager.logger.debug("MCP server already connected", { serverName });
         return;
       }
 
-      yield* manager.logger.debug("MCP connection started");
+      const connectStartedAt = Date.now();
+      let attempts = 0;
+      yield* manager.logger.debug("MCP connection started", {
+        serverName,
+        transportType: transportKind,
+      });
 
       /**
        * One connection attempt: fresh transport and client, so a retry never reuses a
@@ -331,12 +417,7 @@ export class MCPServerManagerImpl implements MCPServerManager {
         }).pipe(
           Effect.timeoutOrElse({
             duration: `${CONNECT_TIMEOUT_MS} millis`,
-            orElse: () =>
-              Effect.fail(
-                new Error(
-                  `Server did not complete the MCP handshake within ${CONNECT_TIMEOUT_MS}ms`,
-                ),
-              ),
+            orElse: () => Effect.fail(new McpHandshakeTimeoutError(CONNECT_TIMEOUT_MS)),
           }),
           Effect.onExit((exit) =>
             exit._tag === "Failure" ? manager.closeQuietly(client) : Effect.void,
@@ -346,29 +427,41 @@ export class MCPServerManagerImpl implements MCPServerManager {
         return { client, transport, transportType };
       });
 
-      const { client, transport, transportType } = yield* retryWithBackoff(attemptConnect, {
-        maxRetries: 3,
+      const loggedAttempt = Effect.suspend(() => {
+        attempts += 1;
+        const attemptNumber = attempts;
+        const attemptStartedAt = Date.now();
+        return attemptConnect.pipe(
+          Effect.tapError((error) =>
+            manager.logger.warn("MCP connect attempt failed", {
+              serverName,
+              transportType: transportKind,
+              attempt: attemptNumber,
+              maxAttempts: CONNECT_MAX_RETRIES + 1,
+              durationMs: Date.now() - attemptStartedAt,
+              reason: connectFailureReason(error),
+              errorName: error.name,
+              willRetry: attemptNumber <= CONNECT_MAX_RETRIES && isRetryableConnectError(error),
+            }),
+          ),
+        );
+      });
+
+      const { client, transport, transportType } = yield* retryWithBackoff(loggedAttempt, {
+        maxRetries: CONNECT_MAX_RETRIES,
         initialDelayMs: 1000,
         maxDelayMs: 10_000,
-        shouldRetry: (error: unknown) => {
-          // An unauthorized server will answer the same way every time, and a
-          // missing binary will never appear mid-retry. Only genuinely
-          // transient transport faults are worth the backoff.
-          if (error instanceof InteractiveAuthRequiredError) {
-            return false;
-          }
-          const errorMessage = toError(error).message;
-          if (/\b(401|403|ENOENT|EACCES)\b/.test(errorMessage)) {
-            return false;
-          }
-          return (
-            errorMessage.includes("ECONNREFUSED") ||
-            errorMessage.includes("ECONNRESET") ||
-            errorMessage.includes("ETIMEDOUT") ||
-            errorMessage.includes("socket hang up")
-          );
-        },
+        shouldRetry: isRetryableConnectError,
       }).pipe(
+        Effect.tapError((error) =>
+          manager.logger.error("MCP server connect failed", {
+            serverName,
+            transportType: transportKind,
+            attempts,
+            durationMs: Date.now() - connectStartedAt,
+            reason: connectFailureReason(error),
+          }),
+        ),
         Effect.mapError((error: unknown) => {
           const errorMessage = toError(error).message;
           const suggestion =
@@ -409,7 +502,16 @@ export class MCPServerManagerImpl implements MCPServerManager {
         instructions: client.getInstructions(),
       });
 
-      yield* manager.logger.info("MCP server connected", { transportType });
+      yield* manager.logger.info("MCP server connected", {
+        serverName,
+        transportType,
+        protocolEra: protocolEra ?? "unknown",
+        attempts,
+        durationMs: Date.now() - connectStartedAt,
+        hasTools: capabilities?.tools !== undefined,
+        hasPrompts: capabilities?.prompts !== undefined,
+        hasResources: capabilities?.resources !== undefined,
+      });
     }).pipe(
       Effect.mapError((error: unknown) => {
         if (error instanceof MCPConnectionError) {
@@ -432,9 +534,10 @@ export class MCPServerManagerImpl implements MCPServerManager {
     return Effect.gen(function* () {
       const connection = manager.connections.get(serverName);
       if (!connection) {
-        yield* manager.logger.debug("MCP server was not connected");
+        yield* manager.logger.debug("MCP server was not connected", { serverName });
         return;
       }
+      const disconnectStartedAt = Date.now();
 
       // Dropped from the map first: a close that hangs must not leave a dead
       // connection looking live to the next caller.
@@ -445,11 +548,18 @@ export class MCPServerManagerImpl implements MCPServerManager {
         catch: toError,
       }).pipe(
         Effect.catch(() =>
-          manager.logger.warn("MCP client close failed", { errorType: "close_failed" }),
+          manager.logger.warn("MCP client close failed", {
+            serverName,
+            errorType: "close_failed",
+          }),
         ),
       );
 
-      yield* manager.logger.info("MCP server disconnected");
+      yield* manager.logger.info("MCP server disconnected", {
+        serverName,
+        transportType: connection.transportType,
+        durationMs: Date.now() - disconnectStartedAt,
+      });
     });
   }
 
@@ -470,9 +580,12 @@ export class MCPServerManagerImpl implements MCPServerManager {
         );
       }
 
+      const discoveryStartedAt = Date.now();
+      let discoveryAttempts = 0;
       const tools = yield* retryWithBackoff(
         Effect.tryPromise({
           try: async () => {
+            discoveryAttempts += 1;
             const collected: MCPTool[] = [];
             let cursor: string | undefined;
 
@@ -497,6 +610,14 @@ export class MCPServerManagerImpl implements MCPServerManager {
         }),
         { maxRetries: 2, initialDelayMs: 500, maxDelayMs: 5000 },
       ).pipe(
+        Effect.tapError((error) =>
+          manager.logger.error("MCP tool discovery failed", {
+            serverName,
+            attempts: discoveryAttempts,
+            durationMs: Date.now() - discoveryStartedAt,
+            errorName: error.name,
+          }),
+        ),
         Effect.mapError(
           (error: unknown) =>
             new MCPToolDiscoveryError({
@@ -508,10 +629,18 @@ export class MCPServerManagerImpl implements MCPServerManager {
         ),
       );
 
+      const discoveryMeta = {
+        serverName,
+        attempts: discoveryAttempts,
+        durationMs: Date.now() - discoveryStartedAt,
+      };
       if (tools.length === 0) {
-        yield* manager.logger.warn("No MCP tools discovered", { toolCount: 0 });
+        yield* manager.logger.warn("No MCP tools discovered", { ...discoveryMeta, toolCount: 0 });
       } else {
-        yield* manager.logger.debug("MCP tools discovered", { toolCount: tools.length });
+        yield* manager.logger.debug("MCP tools discovered", {
+          ...discoveryMeta,
+          toolCount: tools.length,
+        });
       }
 
       return tools;
@@ -539,6 +668,7 @@ export class MCPServerManagerImpl implements MCPServerManager {
         );
       }
 
+      const callStartedAt = Date.now();
       const result = yield* Effect.tryPromise({
         try: () =>
           connection.client.callTool(
@@ -563,8 +693,17 @@ export class MCPServerManagerImpl implements MCPServerManager {
       }).pipe(
         Effect.timeoutOrElse({
           duration: `${CALL_TIMEOUT_MS} millis`,
-          orElse: () => Effect.fail(new Error(`Tool call exceeded ${CALL_TIMEOUT_MS}ms`)),
+          orElse: () => Effect.fail(new McpCallTimeoutError(CALL_TIMEOUT_MS)),
         }),
+        Effect.tapError((error) =>
+          manager.logger.warn("MCP tool call failed", {
+            serverName,
+            toolName,
+            durationMs: Date.now() - callStartedAt,
+            reason: error instanceof McpCallTimeoutError ? "timeout" : "call_error",
+            errorName: error.name,
+          }),
+        ),
         Effect.mapError(
           (error: unknown) =>
             new MCPToolExecutionError({
@@ -922,7 +1061,14 @@ export class MCPServerManagerImpl implements MCPServerManager {
       }).pipe(
         // A server may advertise `resources` without implementing templates, so
         // a failure here means "none", not a broken server.
-        Effect.catch(() => Effect.succeed([] as readonly MCPResourceTemplate[])),
+        Effect.catch((error) =>
+          manager.logger
+            .debug("MCP resource templates unavailable", {
+              serverName,
+              errorName: error.name,
+            })
+            .pipe(Effect.as([] as readonly MCPResourceTemplate[])),
+        ),
       );
     });
   }
@@ -962,7 +1108,15 @@ export class MCPServerManagerImpl implements MCPServerManager {
       }).pipe(
         // Completion is a convenience: a server that does not implement it
         // should cost the user a picker, not the whole prompt.
-        Effect.catch(() => Effect.succeed([] as readonly string[])),
+        Effect.catch((error) =>
+          manager.logger
+            .debug("MCP argument completion unavailable", {
+              serverName,
+              referenceType: reference.type,
+              errorName: error.name,
+            })
+            .pipe(Effect.as([] as readonly string[])),
+        ),
       );
     });
   }
@@ -1015,6 +1169,7 @@ export class MCPServerManagerImpl implements MCPServerManager {
         : manager.disconnectServer(config.name).pipe(
             Effect.catch(() =>
               manager.logger.warn("MCP disconnect after discovery failed", {
+                serverName: config.name,
                 errorType: "disconnect_failed",
               }),
             ),
@@ -1054,6 +1209,7 @@ export class MCPServerManagerImpl implements MCPServerManager {
           manager.disconnectServer(serverName).pipe(
             Effect.catch(() =>
               manager.logger.warn("MCP server disconnect failed", {
+                serverName,
                 errorType: "disconnect_failed",
               }),
             ),

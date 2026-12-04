@@ -448,7 +448,7 @@ class DefaultToolRegistry implements ToolRegistry {
       // getTool errors should fail fast (tool not found is a critical error)
       const tool = yield* registry.getTool(name);
 
-      yield* logToolExecutionStart(name, args);
+      yield* logToolExecutionStart(tool.name, args);
 
       const secretGate = gateUserSecrets(tool, args, context, () =>
         registry.userSecretAcceptingToolNames(),
@@ -515,7 +515,7 @@ class DefaultToolRegistry implements ToolRegistry {
         const resultSummary = tool.createSummary?.(result);
 
         // Log successful execution with improved formatting
-        yield* logToolExecutionSuccess(name, durationMs, resultSummary, result.result);
+        yield* logToolExecutionSuccess(tool.name, durationMs, resultSummary, result.result);
       } else {
         // If this is an approval-required response, log as warning with special label
         const resultObj = result.result as
@@ -523,10 +523,10 @@ class DefaultToolRegistry implements ToolRegistry {
         const isApproval = resultObj?.approvalRequired === true;
         if (isApproval) {
           const approvalMsg = resultObj?.message || result.error || "Approval required";
-          yield* logToolExecutionApproval(name, durationMs, approvalMsg);
+          yield* logToolExecutionApproval(tool.name, durationMs, approvalMsg);
         } else {
           const errorMessage = result.error || "Tool returned success=false";
-          yield* logToolExecutionError(name, durationMs, errorMessage);
+          yield* logToolExecutionError(tool.name, durationMs, errorMessage);
           yield* recordMisfire(name, "runtime_error", errorMessage, durationMs, args);
         }
       }
@@ -536,7 +536,7 @@ class DefaultToolRegistry implements ToolRegistry {
       Effect.catch((error: ToolNotFoundError | Error) => {
         return Effect.gen(function* () {
           const errorMessage = toError(error).message;
-          yield* logToolExecutionError(name, 0, errorMessage);
+          yield* logToolExecutionError(undefined, 0, errorMessage);
           yield* recordMisfire(name, "tool_not_found", errorMessage, 0, args);
           return {
             success: false,

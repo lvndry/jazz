@@ -177,7 +177,7 @@ function createCancelWaitForTool(): Tool<WaitToolDeps> {
     name: "cancel_wait_for",
     disclosure: "internal",
     summary: "Cancel a pending wait_for by batch id (get the batch id from wait_for first).",
-    description: "Cancel a pending wait_for by batch id.",
+    description: "Cancel a wait_for by batch id; its checks stop within seconds.",
     parameters: cancelWaitForParameters,
     riskLevel: "low-risk",
     hidden: false,

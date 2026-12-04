@@ -319,17 +319,45 @@ Two details worth noting:
 
 ## Reading a run in the logs
 
-| Log line                                       | Means                                                                     |
-| ---------------------------------------------- | ------------------------------------------------------------------------- |
-| `Sending LLM request`                          | Top of an iteration: includes iteration number, message count, tool count |
-| `Agent decided to use tools`                   | Tool phase starting, with the chosen tool names                           |
-| `Meltdown detected: injecting recovery signal` | Guard 2 fired; the agent was looping                                      |
-| `Meltdown repeated after a recovery signal`    | Guard 2 fired again after its nudge; the run was stopped                  |
-| `Collapsed duplicate tool calls in batch`      | Guard 3 fired; identical read-only calls in one batch ran once            |
-| `Compacting history to preserve context...`    | Crossed 80% of the window; a summary is being produced                    |
-| `Tool execution timed out`                     | A tool exceeded its timeout; returned as a failed result, not a crash     |
-| `Agent provided final response`                | Loop exiting normally                                                     |
-| `Missing tool results for some tool calls`     | Bug: please open an issue with the log                                    |
+| Log line                                       | Means                                                                                                |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `Sending LLM request`                          | Top of an iteration: includes iteration number, message count, tool count                            |
+| `Agent decided to use tools`                   | Tool phase starting, with the number of tool calls                                                   |
+| `Tool call recorded`                           | One tool call: its `toolName` and the redacted shape of its arguments                                |
+| `Tool execution failed`                        | A tool returned an error: `toolName`, duration; the error text stays out of the log                  |
+| `Meltdown detected: injecting recovery signal` | Guard 2 fired; the agent was looping                                                                 |
+| `Meltdown repeated after a recovery signal`    | Guard 2 fired again after its nudge; the run was stopped                                             |
+| `Collapsed duplicate tool calls in batch`      | Guard 3 fired; identical read-only calls in one batch ran once                                       |
+| `Context rung fired` with `rung: "clear"`      | Crossed 50% of the window; old tool results were swapped for stubs, no message was removed           |
+| `Tool results cleared`                         | Which `clearedToolCallIds` were stubbed, how many can be read back with `retrieve_tool_result`       |
+| `Tool result clear skipped`                    | Over 50% but every old result was already stubbed or too small to stub                               |
+| `Offloaded tool result not found`              | `retrieve_tool_result` asked for an id with nothing stored: `not stored` or `malformed tool_call_id` |
+| `Compacting history to preserve context...`    | Crossed 80% of the window; a summary is being produced                                               |
+| `Tool execution timed out`                     | A tool exceeded its timeout; returned as a failed result, not a crash                                |
+| `Agent provided final response`                | Loop exiting normally                                                                                |
+| `Missing tool results for some tool calls`     | Bug: please open an issue with the log                                                               |
+
+### Run lifecycle lines
+
+Every line carries `agentId` and `conversationId`, so `grep` on either follows one conversation. Internal runs (the compaction summarizer, memory passes) log the same lifecycle with `internal: true`.
+
+| Log line                                               | Means                                                                                                     |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `Agent run starting`                                   | A run began: `persona`, `internal`, the served `model`, `serverModelLookup`, and the run's caps           |
+| `Using model context window`                           | The window the run compacts against and `contextWindowSource`, where that number came from                |
+| `Model attempt failed`                                 | One model call failed: `attempt`, `reason`, `mode`, `durationMs`, `retriesRemaining`                      |
+| `LLM request error`                                    | The provider's error as `errorType`, `errorCategory` and `statusCode`; its text stays out of the log      |
+| `Streaming failed, falling back to non-streaming mode` | The step's remaining attempts are plain requests                                                          |
+| `Streamed response did not settle; using a fallback`   | The stream ended without its final response; `fallback` names what the step used instead                  |
+| `Context overflow recovered`                           | After a too-long rejection, `recovery` says whether the history was `compacted` or `trimmed`              |
+| `Context overflow not recoverable`                     | Nothing could be removed; the provider's rejection ends the run                                           |
+| `Checkpoint save failed; continuing the run`           | The per-iteration transcript save failed (`errorCategory`); a crash now loses the turn since the last one |
+| `Tool calls withheld behind a goal proposal`           | A goal was proposed; `withheldCount` sibling calls were answered without running                          |
+| `Run loop stopped`                                     | The loop ended without an answer: `stopReason`, and whether one more request asks for the answer          |
+| `Finalizing agent run`                                 | Every run's end: outcome flags, `iterationsUsed`, tokens and `durationMs`                                 |
+| `Sub-agent queued` / `Queued sub-agent started`        | A child waited for a free slot; `waitedMs` is how long                                                    |
+| `Cancelling a sub-agent`                               | A child was cancelled: `cancelCause` is `user` or `parent`                                                |
+| `Sub-agent stopped with its run`                       | A child still working when its run or conversation ended                                                  |
 
 ---
 

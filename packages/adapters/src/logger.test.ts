@@ -172,11 +172,13 @@ describe("LoggerService", () => {
     }
   });
 
-  it("omits unverified tool names even when they match identifier syntax", () => {
-    const secret = "private_token_value";
+  it("records a registry-resolved tool name and no name when none was resolved", () => {
     for (const format of ["plain", "json"] as const) {
       setLogFormat(format);
-      expect(formatToolCallLogLine("conversation-1", secret, {})).not.toContain(secret);
+      expect(formatToolCallLogLine("conversation-1", "manage_scratchpad", {})).toContain(
+        '"toolName":"manage_scratchpad"',
+      );
+      expect(formatToolCallLogLine("conversation-1", undefined, {})).not.toContain("toolName");
     }
   });
 

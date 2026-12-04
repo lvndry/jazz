@@ -58,6 +58,7 @@ import {
   REVISE_MEMORY_TOOL_NAME,
   VIEW_MEMORY_TOOL_NAME,
 } from "../memory-recall-log";
+import { telemetryErrorCategory } from "../metrics/agent-run-metrics";
 import { resolveEffectiveContextWindow } from "./effective-context-window";
 import {
   chunkForSummarizer,
@@ -436,10 +437,11 @@ function memoryPassGateSaysSkip(
     ).pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {
-          yield* logger.debug("Memory pass gate session failed to open", {
+          yield* logger.warn("Memory pass gate session failed to open", {
             pass,
             conversationId,
-            error: toError(error).message,
+            agentId: parentAgent.id,
+            errorCategory: telemetryErrorCategory(error),
           });
           return { status: "abstained" as const, reason: "plugin session failed to open" };
         }),
@@ -520,11 +522,11 @@ export function extractMemories(
     Effect.catch((error) =>
       Effect.gen(function* () {
         const logger = yield* LoggerServiceTag;
-        yield* logger.debug("Memory extraction failed; continuing", {
+        yield* logger.warn("Memory extraction failed; continuing", {
           pass,
           agentId: parentAgent.id,
           conversationId,
-          error: toError(error).message,
+          errorCategory: telemetryErrorCategory(error),
         });
       }),
     ),

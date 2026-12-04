@@ -4,23 +4,11 @@ import * as path from "node:path";
 import { NodeFileSystem } from "@effect/platform-node";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Effect, FileSystem } from "effect";
-import type { LoggerService } from "@/core/interfaces/logger";
 import type { MemorySnapshot } from "@/core/interfaces/memory-service";
-import { partialFake } from "@/core/test-support/fakes";
 import { createMemoryOpportunityRecorder } from "./memory-opportunity-recorder";
+import { recordingLogger } from "./test-logger";
 
 const emptySnapshot: MemorySnapshot = { entries: [], unreadableScopes: [] };
-
-function recordingLogger(): { logger: LoggerService; warnings: string[] } {
-  const warnings: string[] = [];
-  const logger = partialFake<LoggerService>({
-    warn: (message: string) =>
-      Effect.sync(() => {
-        warnings.push(message);
-      }),
-  });
-  return { logger, warnings };
-}
 
 describe("memory opportunity recorder", () => {
   let receiptsDirectory: string;
@@ -59,7 +47,9 @@ describe("memory opportunity recorder", () => {
   });
 
   test("logs a failed snapshot and records nothing instead of failing the request", async () => {
-    const { logger, warnings } = recordingLogger();
+    const { logger, entries } = recordingLogger();
+    const warnings = () =>
+      entries.filter((entry) => entry.level === "warn").map((entry) => entry.message);
     const recorder = createMemoryOpportunityRecorder({
       snapshotEntries: () => Effect.fail(new Error("disk unavailable")),
       fileSystem,
@@ -71,11 +61,13 @@ describe("memory opportunity recorder", () => {
       recorder.begin({ runId: "run-2", iteration: 0, messages: [] }),
     );
     expect(tickets).toEqual([]);
-    expect(warnings).toHaveLength(1);
+    expect(warnings()).toHaveLength(1);
   });
 
   test("logs scopes the snapshot had to skip", async () => {
-    const { logger, warnings } = recordingLogger();
+    const { logger, entries } = recordingLogger();
+    const warnings = () =>
+      entries.filter((entry) => entry.level === "warn").map((entry) => entry.message);
     const recorder = createMemoryOpportunityRecorder({
       snapshotEntries: () => Effect.succeed({ entries: [], unreadableScopes: ["work"] }),
       fileSystem,
@@ -84,6 +76,6 @@ describe("memory opportunity recorder", () => {
       receiptsDirectory,
     });
     await Effect.runPromise(recorder.begin({ runId: "run-3", iteration: 0, messages: [] }));
-    expect(warnings).toEqual(["Some memory scopes could not be read for receipts"]);
+    expect(warnings()).toEqual(["Some memory scopes could not be read for receipts"]);
   });
 });
