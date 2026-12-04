@@ -1360,13 +1360,24 @@ describe("executeAgentLoop", () => {
 
   it("carries the context_info report for the history after tool results are cleared", () => {
     const usage = postCompactionUsage(5_200, 10_000);
-    const message = buildPostClearMessage(usage);
+    const message = buildPostClearMessage(usage, 3);
     expect(message?.role).toBe("user");
     expect(message?.content).toContain(formatContextUsageReport(describeContextUsage(usage)));
   });
 
+  it("names how many outputs were replaced and the tool that reads one back", () => {
+    const content = buildPostClearMessage(postCompactionUsage(5_200, 10_000), 3)?.content ?? "";
+    expect(content).toContain("3 older tool outputs");
+    expect(content).toContain("retrieve_tool_result");
+    expect(content).not.toContain("CLEARED");
+  });
+
   it("sends no post-clear report when there is no budget to measure against", () => {
-    expect(buildPostClearMessage(postCompactionUsage(5_200, 0))).toBeNull();
+    expect(buildPostClearMessage(postCompactionUsage(5_200, 0), 3)).toBeNull();
+  });
+
+  it("sends no post-clear report when no output was replaced", () => {
+    expect(buildPostClearMessage(postCompactionUsage(5_200, 10_000), 0)).toBeNull();
   });
 
   it("returns no context nudge when there is no budget to measure against", () => {
