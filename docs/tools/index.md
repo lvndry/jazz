@@ -274,7 +274,7 @@ If the resumed turn needs approval, it parks and sends a notification; answer wi
 | ------------------------ | ----------- | ----------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | `run_background_jobs`    | `unknown`   | `execute_run_background_jobs` | Run several independent shell commands in the background with a concurrency cap and per-job retry/backoff. |
 | `list_background_jobs`   | `read-only` | none                          | List this agent's background job batches, every job's status, and what each one printed.                   |
-| `cancel_background_jobs` | `low-risk`  | none                          | Cancel a job batch's pending jobs by id (jobs already running finish naturally).                           |
+| `cancel_background_jobs` | `low-risk`  | none                          | Cancel a job batch by id: pending jobs never start and running jobs are stopped.                           |
 
 ### Context
 

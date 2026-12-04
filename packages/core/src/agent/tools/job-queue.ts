@@ -302,7 +302,7 @@ These commands will run unattended, without further approval, until every job fi
     disclosure: "internal",
     summary:
       "Cancel a job batch's pending jobs by id (get the id from list_background_jobs first).",
-    description: "Cancel a job batch's jobs that haven't started; running jobs finish.",
+    description: "Cancel a job batch by id: pending jobs never start and running jobs are stopped.",
     parameters: cancelBatchParameters,
     riskLevel: "low-risk",
     validate: makeZodValidator(cancelBatchParameters),

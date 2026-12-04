@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { NodeFileSystem } from "@effect/platform-node";
 import {
   ARCHIVED_BATCH_RETENTION_MS,
+  CANCELLED_WHILE_RUNNING,
   COMPLETED_BATCH_ARCHIVE_GRACE_MS,
   JOB_LEASE_TIMEOUT_MS,
   MAX_ACTIVE_BATCHES_PER_AGENT,
@@ -17,6 +18,7 @@ import {
   claimBatchFanIn,
   claimDueJobs,
   completeJob,
+  isJobLeaseHeld,
   listAgentIdsWithActiveBatches,
   JobQueueServiceImpl,
   listUndeliveredBatches,
@@ -567,6 +569,70 @@ describe("cancelBatch", () => {
     const batch = await runEffect(service.getBatch("agent-1", outcome.batch.id));
     expect(batch?.jobs.every((job) => job.status === "cancelled")).toBe(true);
     expect(batch?.completedAt).not.toBeNull();
+  });
+
+  test("cancels a running job too, revoking its worker's lease so the worker stops it", async () => {
+    const service = makeService();
+    const outcome = await runEffect(
+      service.enqueueBatch("agent-1", "conv-1", jobInputs(1), {
+        workingDir: "/tmp",
+        reason: "cancel while running",
+      }),
+    );
+    if (!outcome.success) {
+      throw new Error("enqueue failed");
+    }
+    const [claimed] = await runEffect(claimDueJobs(tmpDir, "agent-1", Date.now(), 4, "worker-a"));
+    if (claimed === undefined) {
+      throw new Error("nothing claimed");
+    }
+    const leaseHeld = () =>
+      Effect.runPromise(
+        isJobLeaseHeld(tmpDir, "agent-1", claimed.batchId, claimed.jobId, "worker-a"),
+      );
+    expect(await leaseHeld()).toBe(true);
+
+    const cancelOutcome = await runEffect(service.cancelBatch("agent-1", outcome.batch.id));
+
+    expect(cancelOutcome.success).toBe(true);
+    expect(await leaseHeld()).toBe(false);
+    const batch = await runEffect(service.getBatch("agent-1", outcome.batch.id));
+    expect(batch?.jobs[0]).toMatchObject({
+      status: "cancelled",
+      lastError: CANCELLED_WHILE_RUNNING,
+      leaseOwner: null,
+    });
+    expect(batch?.completedAt).not.toBeNull();
+    expect(batch?.deliveredAt).not.toBeNull();
+  });
+
+  test("keeps the cancellation when the stopped job's worker reports an outcome late", async () => {
+    const service = makeService();
+    const outcome = await runEffect(
+      service.enqueueBatch("agent-1", "conv-1", jobInputs(1), {
+        workingDir: "/tmp",
+        reason: "late outcome",
+      }),
+    );
+    if (!outcome.success) {
+      throw new Error("enqueue failed");
+    }
+    const [claimed] = await runEffect(claimDueJobs(tmpDir, "agent-1", Date.now(), 4, "worker-a"));
+    if (claimed === undefined) {
+      throw new Error("nothing claimed");
+    }
+    await runEffect(service.cancelBatch("agent-1", outcome.batch.id));
+
+    await runEffect(
+      completeJob(tmpDir, "agent-1", claimed.batchId, claimed.jobId, {
+        success: true,
+        result: { stdout: "late", stderr: "", exitCode: 0 },
+        error: null,
+      }),
+    );
+
+    const batch = await runEffect(service.getBatch("agent-1", outcome.batch.id));
+    expect(batch?.jobs[0]?.status).toBe("cancelled");
   });
 });
 
