@@ -534,6 +534,10 @@ stay verbatim until enough of them have aged out to be stubbed together. Each sk
 `Tool result clear skipped` with `reason` (`nothing eligible` or `below minimum reclaim`) and
 `tokensReclaimable`.
 
+After a clear is applied, the next request carries a one-off context note: how many older tool
+outputs were shortened or replaced, that every message and every file on disk is still there,
+how to read an output back with `retrieve_tool_result`, and the fresh usage report.
+
 When a `compact.tools` plugin is enabled, it replaces the deterministic stubbing at this rung:
 the plugin decides keep / truncate / drop per old, large result, and Jazz applies that (still
 only replacing content, never removing a message) or falls back to the deterministic clearer on
