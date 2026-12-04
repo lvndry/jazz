@@ -526,6 +526,18 @@ longer has in front of it, and every rewrite moves the prompt-cache prefix. So b
 rewritten at most once (`cleared` sticks), so the prefix only jumps when a result
 actually ages out of the protected window.
 
+Once every older result is stubbed, a run can stay above 50% for many turns. Without a floor,
+each turn would stub the one result that just aged out, reclaiming a few hundred tokens and
+moving the cache prefix every time. So a clear (deterministic or plugin-advised) is applied only
+when it reclaims at least 2% of the budget (`CONTEXT_CLEAR_MIN_RECLAIM_RATIO`); smaller results
+stay verbatim until enough of them have aged out to be stubbed together. Each skip is logged as
+`Tool result clear skipped` with `reason` (`nothing eligible` or `below minimum reclaim`) and
+`tokensReclaimable`.
+
+After a clear is applied, the next request carries a one-off context note: how many older tool
+outputs were shortened or replaced, that every message and every file on disk is still there,
+how to read an output back with `retrieve_tool_result`, and the fresh usage report.
+
 When a `compact.tools` plugin is enabled, it replaces the deterministic stubbing at this rung:
 the plugin decides keep / truncate / drop per old, large result, and Jazz applies that (still
 only replacing content, never removing a message) or falls back to the deterministic clearer on

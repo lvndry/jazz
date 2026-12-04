@@ -34,6 +34,19 @@ export const CONTEXT_CLEAR_THRESHOLD_RATIO = 0.5;
 export const CONTEXT_CLEAR_TARGET_RATIO = 0.4;
 
 /**
+ * Smallest reclaim, as a fraction of the context budget, a clear must reach before it runs.
+ *
+ * A clear invalidates the prompt cache from the first stubbed result to the end, so the
+ * provider recomputes the last `PROTECTED_TOOL_CYCLES` and more. When everything older is
+ * already stubbed, the run stays above `CONTEXT_CLEAR_THRESHOLD_RATIO` and each turn would
+ * otherwise stub the one result that just aged out of the protected window: a 600-message
+ * vLLM session (262K budget) ran 59 clears in one run, most reclaiming 200–500 tokens, each
+ * adding about 4K uncached prompt tokens to its turn. 2% (about 5K tokens at that budget)
+ * lets small results accumulate until one clear pays for the recompute it causes.
+ */
+export const CONTEXT_CLEAR_MIN_RECLAIM_RATIO = 0.02;
+
+/**
  * Fraction of the context budget at which the user is told the window is filling up,
  * while there is still room to act on it.
  */

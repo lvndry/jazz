@@ -84,7 +84,9 @@ import { extractRunProgress } from "../context/run-progress";
 import { Summarizer, type AutoCompaction, type RecursiveRunner } from "../context/summarizer";
 import { hydrateTokenCalibration, saveTokenCalibration } from "../context/token-calibration-state";
 import {
+  clearSkipReason,
   clearToolResults,
+  minimumClearReclaimTokens,
   newlyClearedIds,
   toolResultsProtectFromIndex,
 } from "../context/tool-result-clearing";
@@ -361,17 +363,25 @@ export function buildPostCompactionMessage(
  * After the clear rung shortens or stubs older tool results, the model's last `context_info`
  * figure still counts their full bodies. Without a fresh report it reads the stale
  * percentage and wraps up early, or keeps gathering on a budget it already spent.
+ *
+ * The note states what was kept: told only that results were "cleared", models read it as
+ * losing their memory and spend turns re-reading files and rebuilding notes they still have.
  */
 export function buildPostClearMessage(
   usage: ContextUsageStats,
+  clearedResultCount: number,
 ): { role: "user"; content: string } | null {
-  if (usage.maxTokens <= 0) {
+  if (usage.maxTokens <= 0 || clearedResultCount <= 0) {
     return null;
   }
   const report = formatContextUsageReport(describeContextUsage(usage));
+  const outputs =
+    clearedResultCount === 1
+      ? "1 older tool output was"
+      : `${String(clearedResultCount)} older tool outputs were`;
   return {
     role: "user",
-    content: `[TOOL RESULTS CLEARED: Some older tool results were shortened or replaced with placeholders to free space. A placeholder says how to get its result back.]\n\nContext after clearing (any earlier usage figure is out of date):\n${report}`,
+    content: `[Context note: ${outputs} shortened or replaced with a placeholder to free space. Every message in this conversation is still here and files on disk are untouched; carry on from where you are. To see a replaced output again, call retrieve_tool_result with the tool_call_id in its placeholder.]\n\nContext usage now (replaces any earlier figure):\n${report}`,
   };
 }
 
@@ -2059,7 +2069,7 @@ function runIteration(
     // threshold nothing is touched, so the model keeps the evidence it gathered
     // and the prompt-cache prefix never moves. A failed write (read-only CI,
     // container) still stubs; the placeholder then says to re-run the tool.
-    let toolResultsCleared = false;
+    let clearedResultCount = 0;
     if (
       runContextWindowManager.usage(state.currentMessages).ratio >= CONTEXT_CLEAR_THRESHOLD_RATIO
     ) {
@@ -2071,6 +2081,7 @@ function runIteration(
         modelHint,
       });
       const protectedFromIndex = toolResultsProtectFromIndex(state.currentMessages);
+      const budgetTokens = runContextWindowManager.contextBudgetTokens;
       // A compact.tools plugin decides keep/truncate/drop per old result; it falls back to the
       // deterministic clearer when it abstains or is not enabled. Never removes a message.
       const advisedClear = reduceToolResults
@@ -2083,23 +2094,25 @@ function runIteration(
             modelHint,
             retrievableIds,
             currentTokens: before,
-            budgetTokens: runContextWindowManager.contextBudgetTokens,
+            budgetTokens,
           });
       const clearedBy = advisedClear?.answered ? "plugin" : "deterministic";
-      if (cleared.clearedCount === 0) {
+      const skipReason = clearSkipReason(cleared, budgetTokens);
+      if (skipReason !== undefined) {
         yield* logger.info("Tool result clear skipped", {
           agentId: agent.id,
           conversationId: actualConversationId,
-          reason: "no eligible result outside the protected window",
+          reason: skipReason,
           clearedBy,
+          tokensReclaimable: cleared.tokensReclaimed,
+          minimumReclaimTokens: minimumClearReclaimTokens(budgetTokens),
           currentTokens: before,
-          budgetTokens: runContextWindowManager.contextBudgetTokens,
+          budgetTokens,
           protectedFromIndex,
           messageCount: state.currentMessages.length,
         });
-      }
-      if (cleared.clearedCount > 0) {
-        toolResultsCleared = true;
+      } else {
+        clearedResultCount = cleared.clearedCount;
         const newlyClearedToolCallIds = newlyClearedIds(state.currentMessages, cleared.messages);
         state.currentMessages = [
           state.currentMessages[0],
@@ -2296,7 +2309,7 @@ function runIteration(
     const contextMsg = justCompacted
       ? buildPostCompactionMessage(requestUsage, runProgress?.summary)
       : ((warningAlreadySent ? null : contextPressure) ??
-        (toolResultsCleared ? buildPostClearMessage(requestUsage) : null));
+        buildPostClearMessage(requestUsage, clearedResultCount));
     const budgetMsg = buildBudgetPressureMessage(iterationIndex + 1, maxIterations);
     const timeLeftMs = workTimeLeftMs(deps);
     const elapsedMs = Date.now() - runMetrics.startedAt.getTime();

@@ -1,6 +1,9 @@
 import type { ChatMessage } from "@/core/types/message";
 import { messageCarriesEgressTaint } from "../execution/egress-taint";
-import { CONTEXT_CLEAR_TARGET_RATIO } from "./context-window-manager";
+import {
+  CONTEXT_CLEAR_MIN_RECLAIM_RATIO,
+  CONTEXT_CLEAR_TARGET_RATIO,
+} from "./context-window-manager";
 import { DEFAULT_TOKEN_COUNTER, type ModelHint, type TokenCounter } from "./token-counter";
 
 /**
@@ -185,4 +188,29 @@ export function newlyClearedIds(
     }
   }
   return ids;
+}
+
+export type ClearSkipReason = "nothing eligible" | "below minimum reclaim";
+
+/** Smallest reclaim a clear must reach before it is applied, for a run with this budget. */
+export function minimumClearReclaimTokens(budgetTokens: number): number {
+  return Math.floor(budgetTokens * CONTEXT_CLEAR_MIN_RECLAIM_RATIO);
+}
+
+/**
+ * Why a proposed clear (deterministic or plugin-advised) should not be applied, or undefined
+ * to apply it. A clear that reclaims less than `minimumClearReclaimTokens` is dropped whole,
+ * so its small results stay verbatim and are stubbed together once enough have aged out.
+ */
+export function clearSkipReason(
+  outcome: Pick<ClearToolResultsOutcome, "clearedCount" | "tokensReclaimed">,
+  budgetTokens: number,
+): ClearSkipReason | undefined {
+  if (outcome.clearedCount === 0) {
+    return "nothing eligible";
+  }
+  if (outcome.tokensReclaimed < minimumClearReclaimTokens(budgetTokens)) {
+    return "below minimum reclaim";
+  }
+  return undefined;
 }
