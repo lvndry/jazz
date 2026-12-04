@@ -7,6 +7,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { Context, Effect, Layer, Ref } from "effect";
 import matter from "gray-matter";
+import { logWhenProvided } from "@/core/interfaces/logger";
 import type { AutoApprovePolicy } from "@/core/types/tools";
 import { toError } from "@/core/utils/errors";
 import { loadCachedIndex, mergeByName, scanMarkdownIndex } from "@/core/utils/markdown-index";
@@ -247,6 +248,7 @@ export class WorkflowsLive implements WorkflowService {
           return Array.from(cache.values());
         }
 
+        const scanStartedAt = Date.now();
         // 1. Get Global Workflows (~/.jazz/workflows)
         const globalWorkflows = yield* this.getGlobalWorkflows();
 
@@ -261,6 +263,14 @@ export class WorkflowsLive implements WorkflowService {
 
         // Update cache
         yield* Ref.set(this.workflowCache, workflowMap);
+        yield* logWhenProvided("debug", "Workflows discovered", {
+          global: globalWorkflows.length,
+          local: localWorkflows.length,
+          merged: merged.length,
+          invalidDefinitions: merged.filter((workflow) => workflow.definitionError !== undefined)
+            .length,
+          durationMs: Date.now() - scanStartedAt,
+        });
 
         return merged;
       }.bind(this),

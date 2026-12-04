@@ -126,6 +126,11 @@ abandoned".
 - **A large model loading from disk** can take longer than two minutes before its first
   word. Raise `llm.streamIdleTimeoutMs` (or `JAZZ_STREAM_IDLE_TIMEOUT_MS`), and set
   `llm.ollama.keep_alive` to `30m` or `-1` so Ollama keeps the model loaded between runs.
+- **Read the conversation log.** `LLM stream started` names the provider, model and server
+  address the request went to. `LLM HTTP error status` lines (one per retry) carry the HTTP
+  status, such as a 502 from a proxy in front of vLLM. `LLM stream failed` says which wait ran
+  out (`timer: first_content` before the first word, `between_parts` after) and how far the
+  answer got: `partsReceived: 0` means the server never sent a byte.
 - **"No models found"** means Ollama has nothing pulled: run `ollama pull <model>`.
 - **"The server … rejected the request (401)"** means the server was started with an API key:
   set `llm.<provider>.api_key`, or run `jazz agent create` again, which asks for it.
@@ -145,6 +150,21 @@ no tool call.
 - A provider's safety filter can end an answer with nothing in it. The conversation log
   records how the request finished.
 - Try the same prompt with another model to tell a model problem from a Jazz one.
+
+## A conversation was not saved or split in two
+
+Every save writes one line to the conversation log. Search it for `Conversation save`:
+
+- `Conversation saved` means the save landed.
+- `Conversation save rejected: invalid UI entry` names the entry kind and the schema field that
+  failed. Nothing was written; please open an issue with the line.
+- `Conversation save conflict: log changed since read` means another session, run or process
+  saved the same conversation first. `Conversation saved as a fork after a conflict` follows,
+  with the id of the new conversation that holds your turn.
+- `Conversation turn waiting: held by another turn` means a second turn waited for the first to
+  finish. `Conversation turn lease wait gave up` means it stopped waiting.
+- `Conversation log unreadable; treating it as empty` names the file system error. Fix the
+  file's permissions before the next turn, or that turn's save forks.
 
 ## The agent has no tools
 
@@ -197,6 +217,23 @@ Then read `~/.jazz/logs/<workflow>.log` and `<workflow>.error.log`. A workflow s
 with launchd runs missed sleep slots once on wake; cron skips them. The next interactive
 `jazz` offers to catch up on missed runs. With `scheduler.mode` set to `in-process`, nothing runs unless
 the daemon is up. See [Scheduled runs](./surfaces/scheduled.md).
+
+`jazz.log` records what the scheduler decided. With `logging.level: debug`, every schedule's
+decision is logged too.
+
+| Log line                                     | Means                                                                    |
+| -------------------------------------------- | ------------------------------------------------------------------------ |
+| `Workflow schedule installed`                | The schedule was written, with the scheduler that runs it                |
+| `Schedule metadata skipped`                  | A file under `~/.jazz/schedules/` could not be read, so it is not listed |
+| `Catch-up candidates found`                  | How many scheduled workflows missed a run and are offered for catch-up   |
+| `Scheduled workflow slots claimed`           | Which runs this process started, by run id                               |
+| `Scheduled workflow slot skipped`            | A slot missed by more than its catch-up window was recorded as skipped   |
+| `Abandoned workflow runs marked interrupted` | A run's process exited before it finished                                |
+| `Catch-up run failed`                        | The run started and failed; the error kind is logged                     |
+| `Markdown definition skipped`                | A `WORKFLOW.md` or `SKILL.md` is unreadable or missing `name`            |
+| `Spend cap blocked unattended run`           | A spend cap refused the run, naming the cap's scope and period           |
+| `Stale file lock reclaimed`                  | A lock left by a process that died was taken over                        |
+| `Corrupt state file quarantined`             | An unreadable state file was moved aside to `<file>.corrupt-<time>`      |
 
 ## Reporting a bug
 

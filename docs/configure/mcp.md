@@ -174,6 +174,22 @@ server the run is connected to, so the model reads it before its first tool call
 - A tool removed by a server is unregistered from the live process.
 - Invalid tool arguments are ultimately authoritative at the MCP server because JSON Schema conversion can be lossy.
 
+Every connection step is logged with the server name, so `grep '"serverName":"github"'` (JSON
+logs) or `grep 'serverName=github'` follows one server through a session:
+
+| Log line                     | Fields                                                                        |
+| ---------------------------- | ----------------------------------------------------------------------------- |
+| `MCP connect attempt failed` | `attempt`, `maxAttempts`, `durationMs`, `reason`, `willRetry`                 |
+| `MCP server connect failed`  | `attempts`, `durationMs`, `reason` after the last attempt                     |
+| `MCP server connected`       | `transportType`, `protocolEra`, `attempts`, `durationMs`, advertised features |
+| `MCP tool list changed`      | `toolCount` after the server announced a change                               |
+| `MCP tool call failed`       | `toolName`, `durationMs`, `reason` (`timeout` or `call_error`)                |
+| `MCP server disconnected`    | `transportType`, `durationMs`                                                 |
+
+`reason` is one of `auth_required`, `unauthorized`, `command_not_found`, `permission_denied`,
+`connection_refused`, `connection_reset`, `network_timeout`, `handshake_timeout` or `other`. The
+server's own error text is not logged.
+
 ## Configuration ownership
 
 Full server definitions belong only in `~/.agents/mcp.json` or `./.agents/mcp.json`. Jazz configuration may override an existing server's `enabled` state from the global or project config file, and its `trusted` state from the global file only. Command, URL, arguments, headers, and environment fields placed only in `~/.jazz/config.json` do not define a server.

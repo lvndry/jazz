@@ -22,7 +22,9 @@
 
 import { Effect, Option } from "effect";
 import { AgentServiceTag } from "@/core/interfaces/agent-service";
+import { logWhenProvided } from "@/core/interfaces/logger";
 import type { CostCaps, DaemonConfig } from "@/core/types/config";
+import { errorLogFields } from "@/core/utils/errors";
 import { getJazzHomeDirectory } from "@/core/utils/paths";
 import {
   checkAndReserveSpend,
@@ -148,7 +150,15 @@ export function listCapAgents(): Effect.Effect<readonly CapAgent[]> {
         ? Effect.succeed<readonly CapAgent[]>([])
         : service.value.listAgents().pipe(
             Effect.map((agents) => agents.map((agent) => ({ id: agent.id, name: agent.name }))),
-            Effect.catch(() => Effect.succeed<readonly CapAgent[]>([])),
+            Effect.catch((error) =>
+              logWhenProvided(
+                "warn",
+                "Cap agents could not be listed; agent caps match by id only",
+                {
+                  ...errorLogFields(error),
+                },
+              ).pipe(Effect.as<readonly CapAgent[]>([])),
+            ),
           ),
     ),
   );

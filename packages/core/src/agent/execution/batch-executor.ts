@@ -186,7 +186,7 @@ export function executeWithoutStreaming(
                       onRetry = Effect.sync(() => recordAttemptRetried(runMetrics, record)).pipe(
                         Effect.andThen(emitLLMRetry(runMetrics, error, record)),
                       );
-                      yield* logger.debug("Model attempt failed", {
+                      yield* logger.warn("Model attempt failed", {
                         attempt: record.index,
                         reason: record.reason,
                         mode: record.mode,

@@ -7,9 +7,11 @@ import { Effect } from "effect";
 import { z } from "zod";
 import { describeContextUsage } from "@/core/agent/context/context-usage";
 import {
+  isSafeToolCallId,
   readOffloadedToolResult,
   readOffloadedToolResultProvenance,
 } from "@/core/agent/context/tool-result-offload";
+import { LoggerServiceTag, type LoggerService } from "@/core/interfaces/logger";
 import type { Tool } from "@/core/interfaces/tool-registry";
 import type { ToolExecutionResult } from "@/core/types/tools";
 import { VERY_WIDE_PAYLOAD_MAX_CHARS } from "@/core/utils/tool-result-formatter";
@@ -161,8 +163,8 @@ type RetrieveToolResultArgs = z.infer<typeof retrieveToolResultParameters>;
  * or a body below the size floor) return an error telling the model to re-run
  * the original tool instead.
  */
-export function createRetrieveToolResultTool(): Tool<never> {
-  return defineTool<never, RetrieveToolResultArgs>({
+export function createRetrieveToolResultTool(): Tool<LoggerService> {
+  return defineTool<LoggerService, RetrieveToolResultArgs>({
     name: "retrieve_tool_result",
     disclosure: "private",
     description:
@@ -189,6 +191,13 @@ export function createRetrieveToolResultTool(): Tool<never> {
           args.tool_call_id,
         );
         if (contents === undefined) {
+          const logger = yield* LoggerServiceTag;
+          yield* logger.info("Offloaded tool result not found", {
+            agentId: context.agentId,
+            conversationId,
+            toolCallId: isSafeToolCallId(args.tool_call_id) ? args.tool_call_id : undefined,
+            reason: isSafeToolCallId(args.tool_call_id) ? "not stored" : "malformed tool_call_id",
+          });
           return {
             success: false,
             result: null,

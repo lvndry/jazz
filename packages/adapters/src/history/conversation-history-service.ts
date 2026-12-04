@@ -29,7 +29,6 @@
 import * as path from "node:path";
 import { assertConversationWritable } from "@jazz/core/agent/detach/ownership";
 import { MAX_CONVERSATION_HISTORY_PER_AGENT } from "@jazz/core/constants/agent";
-import { LoggerServiceTag } from "@jazz/core/interfaces/logger";
 import type { ChatApprovalMode } from "@jazz/core/types/config";
 import type { ChatMessage } from "@jazz/core/types/message";
 import { generateConversationId } from "@jazz/core/utils/conversation-id";
@@ -37,7 +36,7 @@ import { toError } from "@jazz/core/utils/errors";
 import { getHistoryDirectory } from "@jazz/core/utils/paths";
 import { stateDirectoryMode } from "@jazz/core/utils/private-mode";
 import { withLock } from "@jazz/core/utils/storage";
-import { Effect, FileSystem, Option } from "effect";
+import { Effect, FileSystem } from "effect";
 import { FileGoalStore } from "../storage/goal-store";
 import { FileLoopStore } from "../storage/loop-store";
 import { FileRunStore } from "../storage/run-store";
@@ -49,7 +48,9 @@ import {
   countConversationLogs,
   EMPTY_CONVERSATION_REVISION,
   getHistoryArchiveDirectory,
+  InvalidConversationTranscriptError,
   listConversationLogs,
+  logConversationEvent,
   readConversationLog,
   recordApprovalMode,
   recordConversationTranscript,
@@ -133,17 +134,26 @@ export interface SaveConversationOptions {
   readonly housekeeping?: boolean;
 }
 
-function logHousekeeping(
-  level: "info" | "warn",
-  message: string,
-  meta: Record<string, unknown>,
-): Effect.Effect<void> {
-  return Effect.flatMap(Effect.serviceOption(LoggerServiceTag), (logger) =>
-    Option.match(logger, {
-      onNone: () => Effect.void,
-      onSome: (service) => service[level](message, meta),
-    }),
-  );
+/** The conversation is handed off to a remote host, so this process may not write it. */
+class ConversationNotWritableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConversationNotWritableError";
+  }
+}
+
+/** Why a save failed, as a stable enum for the save outcome log. */
+function saveFailureReason(error: Error): string {
+  if (error instanceof ConversationChangedError) {
+    return "revision_conflict";
+  }
+  if (error instanceof InvalidConversationTranscriptError) {
+    return "invalid_transcript";
+  }
+  if (error instanceof ConversationNotWritableError) {
+    return "not_writable";
+  }
+  return "write_failed";
 }
 
 /**
@@ -169,7 +179,7 @@ function archiveBeyondRetention(
 
     const inUse = yield* conversationsInUse(agentId).pipe(Effect.result);
     if (inUse._tag === "Failure") {
-      yield* logHousekeeping(
+      yield* logConversationEvent(
         "warn",
         "Conversation retention skipped: goal, loop and run records could not be read",
         { agentId, error: inUse.failure.message },
@@ -187,7 +197,7 @@ function archiveBeyondRetention(
         continue;
       }
       archived.push(stale.conversationId);
-      yield* logHousekeeping("info", "Archived conversation beyond the retention limit", {
+      yield* logConversationEvent("info", "Archived conversation beyond the retention limit", {
         agentId: stale.agentId,
         conversationId: stale.conversationId,
         archivePath,
@@ -254,14 +264,14 @@ export function archiveLegacyHistory(
       moved.push(destination);
     }
     if (moved.length > 0) {
-      yield* logHousekeeping("info", "Moved unread legacy history files into the archive", {
+      yield* logConversationEvent("info", "Moved unread legacy history files into the archive", {
         moved,
       });
     }
     return moved;
   }).pipe(
     Effect.catch((error) =>
-      logHousekeeping("warn", "Legacy history cleanup failed", {
+      logConversationEvent("warn", "Legacy history cleanup failed", {
         error: toError(error).message,
       }).pipe(Effect.as([] as readonly string[])),
     ),
@@ -290,10 +300,17 @@ export function saveConversation(
           conversation.conversationId,
           options?.fenceHeldBy,
         ),
-      catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      catch: (error) => new ConversationNotWritableError(toError(error).message),
     });
-  return Effect.gen(function* () {
-    const housekeeping = options?.housekeeping !== false;
+  const housekeeping = options?.housekeeping !== false;
+  const outcomeMeta = (startedAt: number): Record<string, unknown> => ({
+    agentId: conversation.agentId,
+    conversationId: conversation.conversationId,
+    messageCount: conversation.messages.length,
+    housekeeping,
+    durationMs: Date.now() - startedAt,
+  });
+  const save = Effect.gen(function* () {
     yield* assertWritable();
     if (housekeeping) {
       yield* archiveLegacyHistory(dir);
@@ -328,6 +345,26 @@ export function saveConversation(
           yield* archiveBeyondRetention(conversation.agentId, dir, conversationsInUse);
         }
         return revision;
+      }),
+    );
+  });
+  return Effect.suspend(() => {
+    const startedAt = Date.now();
+    return save.pipe(
+      Effect.tap(() =>
+        logConversationEvent(
+          housekeeping ? "info" : "debug",
+          "Conversation saved",
+          outcomeMeta(startedAt),
+        ),
+      ),
+      Effect.tapError((error) => {
+        const reason = saveFailureReason(error);
+        return logConversationEvent(
+          reason === "revision_conflict" ? "debug" : "error",
+          "Conversation save failed",
+          { ...outcomeMeta(startedAt), reason, errorName: error.name },
+        );
       }),
     );
   });
@@ -416,7 +453,7 @@ export function loadHistory(
     for (const log of logs) {
       const conversation = yield* readConversationLog(log.agentId, log.conversationId, dir).pipe(
         Effect.catch((error) =>
-          logHousekeeping("warn", "Conversation left out of history: its log cannot be read", {
+          logConversationEvent("warn", "Conversation left out of history: its log cannot be read", {
             conversationId: log.conversationId,
             error: error.message,
           }).pipe(Effect.as(null)),
@@ -455,7 +492,14 @@ export function loadConversationOrNull(
   dir?: string,
 ): Effect.Effect<Conversation | null, never, FileSystem.FileSystem> {
   return loadConversation(agentId, conversationId, dir).pipe(
-    Effect.catch(() => Effect.succeed(null)),
+    Effect.catch((error) =>
+      logConversationEvent("warn", "Conversation unreadable; running the turn without it", {
+        agentId,
+        conversationId,
+        reason: "load_failed",
+        errorName: error.name,
+      }).pipe(Effect.as(null)),
+    ),
   );
 }
 
@@ -477,15 +521,25 @@ export function saveConversationOrFork(
       (error) => error instanceof ConversationChangedError,
       () => {
         const forkedId = generateConversationId();
-        return saveConversation(
-          {
-            ...conversation,
-            conversationId: forkedId,
-            startedAt: new Date().toISOString(),
-            basedOn: EMPTY_CONVERSATION_REVISION,
-          },
-          dir,
-        ).pipe(Effect.as(forkedId));
+        return logConversationEvent("warn", "Conversation saved as a fork after a conflict", {
+          agentId: conversation.agentId,
+          conversationId: conversation.conversationId,
+          forkedConversationId: forkedId,
+          reason: "revision_conflict",
+        }).pipe(
+          Effect.andThen(
+            saveConversation(
+              {
+                ...conversation,
+                conversationId: forkedId,
+                startedAt: new Date().toISOString(),
+                basedOn: EMPTY_CONVERSATION_REVISION,
+              },
+              dir,
+            ),
+          ),
+          Effect.as(forkedId),
+        );
       },
     ),
   );

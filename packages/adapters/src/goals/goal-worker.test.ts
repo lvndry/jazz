@@ -19,7 +19,7 @@ import {
 } from "@jazz/core/interfaces/fs";
 import { GoalStoreTag } from "@jazz/core/interfaces/goal-store";
 import { LLMServiceTag, type LLMService } from "@jazz/core/interfaces/llm";
-import { LoggerServiceTag } from "@jazz/core/interfaces/logger";
+import { LoggerServiceTag, type LoggerService } from "@jazz/core/interfaces/logger";
 import { RunStoreTag } from "@jazz/core/interfaces/run-store";
 import { recordSpend } from "@jazz/core/spend/ledger";
 import type { DaemonConfig } from "@jazz/core/types/config";
@@ -57,7 +57,32 @@ function configWithCaps(daemon?: DaemonConfig): AgentConfigService {
   });
 }
 
-function harness(repair?: string, caps?: DaemonConfig): Harness {
+interface LogEntry {
+  readonly level: "debug" | "info" | "warn" | "error";
+  readonly message: string;
+  readonly meta: Record<string, unknown>;
+}
+
+/** A logger that keeps every entry, for asserting what a decision logged. */
+function recordingLogger(entries: LogEntry[]): LoggerService {
+  const keep = (level: LogEntry["level"]) => (message: string, meta?: Record<string, unknown>) =>
+    Effect.sync(() => {
+      entries.push({ level, message, meta: meta ?? {} });
+    });
+  return {
+    ...silentLogger,
+    debug: keep("debug"),
+    info: keep("info"),
+    warn: keep("warn"),
+    error: keep("error"),
+  };
+}
+
+function harness(
+  repair?: string,
+  caps?: DaemonConfig,
+  logger: LoggerService = silentLogger,
+): Harness {
   const goals = new InMemoryGoalStore();
   const runs = new InMemoryRunStore();
   const agents = partialFake<AgentService>({
@@ -79,7 +104,7 @@ function harness(repair?: string, caps?: DaemonConfig): Harness {
     Layer.succeed(RunStoreTag, runs),
     Layer.succeed(AgentServiceTag, agents),
     Layer.succeed(LLMServiceTag, llm),
-    Layer.succeed(LoggerServiceTag, silentLogger),
+    Layer.succeed(LoggerServiceTag, logger),
     Layer.succeed(AgentConfigServiceTag, configWithCaps(caps)),
     Layer.succeed(
       FileSystemContextServiceTag,
@@ -605,6 +630,28 @@ describe("runDueGoals", () => {
     expect((await current(test)).state).toEqual({ kind: "budget-limited", limit: "cycles" });
     expect(test.prompts).toHaveLength(0);
   });
+
+  it("logs a refused claim by reason and error tag, never the store's message", async () => {
+    const entries: LogEntry[] = [];
+    const test = harness(undefined, undefined, recordingLogger(entries));
+    const goal = testGoal();
+    await run(test, test.goals.create(goal));
+    const refuse = spyOn(test.goals, "compareAndSet").mockImplementation(() =>
+      Effect.fail(new Error(`Goal "${goal.plan.objective}" cannot change.`)),
+    );
+    try {
+      await tick(test);
+    } finally {
+      refuse.mockRestore();
+    }
+
+    expect(entries).toContainEqual({
+      level: "warn",
+      message: "Goal cycle claim refused",
+      meta: { goalId: GOAL_ID, reason: "rejected", errorTag: "Error" },
+    });
+    expect(JSON.stringify(entries)).not.toContain(goal.plan.objective);
+  });
 });
 
 const APPROVAL = {
@@ -691,6 +738,19 @@ function resumedRunner(test: Harness, finalAnswer: string, midRun?: () => Promis
     ),
   );
 }
+
+describe("a goal waiting on a parked run", () => {
+  it("is left as it is by every later daemon tick", async () => {
+    const test = harness();
+    await parkedGoal(test);
+    const before = await current(test);
+    await tick(test);
+    await tick(test);
+    const after = await current(test);
+    expect(after.version).toBe(before.version);
+    expect(after.state).toEqual({ kind: "awaiting-input", reason: "approval" });
+  });
+});
 
 describe("answering a goal's parked run", () => {
   /**

@@ -6,6 +6,7 @@ import { Chunk, Effect } from "effect";
 import { partialFake } from "../test-support/fakes";
 import { selectParser } from "./reasoning";
 import {
+  classifyStreamFailure,
   isContentStreamPart,
   resolveStreamIdleTimeoutMs,
   StreamIdleTimeoutError,
@@ -17,6 +18,7 @@ describe("StreamProcessor", () => {
   const logged: string[] = [];
   const mockLogger = partialFake<LoggerService>({
     debug: mock((message: string) => Effect.sync(() => logged.push(`debug:${message}`))),
+    info: mock((message: string) => Effect.sync(() => logged.push(`info:${message}`))),
     warn: mock((message: string) => Effect.sync(() => logged.push(`warn:${message}`))),
   });
 
@@ -951,6 +953,7 @@ describe("resolveStreamIdleTimeoutMs", () => {
 describe("StreamProcessor tool call identity", () => {
   const silentLogger = partialFake<LoggerService>({
     debug: () => Effect.void,
+    info: () => Effect.void,
     warn: () => Effect.void,
   });
 
@@ -1066,5 +1069,74 @@ describe("StreamProcessor tool call identity", () => {
       events.push(...Chunk.toArray(Effect.runSync(effect))),
     ).catch(() => undefined);
     expect(events.some((event) => event.type === "tool_call")).toBe(false);
+  });
+});
+
+describe("stream outcome logs", () => {
+  it("names the timer that fired and its budget, never the provider's message", () => {
+    expect(classifyStreamFailure(new StreamIdleTimeoutError(300_000, "first-part"), false)).toEqual(
+      { reason: "idle_timeout", timer: "first_content", budgetMs: 300_000 },
+    );
+    expect(
+      classifyStreamFailure(new StreamIdleTimeoutError(120_000, "between-parts"), false),
+    ).toEqual({ reason: "idle_timeout", timer: "between_parts", budgetMs: 120_000 });
+    expect(
+      classifyStreamFailure(Object.assign(new Error("prompt echo"), { statusCode: 502 }), false),
+    ).toEqual({ reason: "provider_error", errorName: "Error", statusCode: 502 });
+    expect(classifyStreamFailure(new Error("prompt echo"), true)).toEqual({
+      reason: "aborted",
+      errorName: "Error",
+    });
+  });
+
+  it("logs how far a stalled stream got when the idle timer fires", async () => {
+    const lines: { level: string; message: string; meta: Record<string, unknown> }[] = [];
+    const record =
+      (level: string) =>
+      (message: string, meta?: Record<string, unknown>): Effect.Effect<void> =>
+        Effect.sync(() => {
+          lines.push({ level, message, meta: meta ?? {} });
+        });
+    const logger = partialFake<LoggerService>({
+      debug: record("debug"),
+      info: record("info"),
+      warn: record("warn"),
+    });
+    const processor = new StreamProcessor(
+      {
+        providerName: "nvidia",
+        modelName: "slow-model",
+        hasReasoningEnabled: false,
+        startTime: Date.now(),
+        streamIdleTimeoutMs: 30,
+      },
+      () => undefined,
+      logger,
+    );
+
+    await expect(
+      processor.process({
+        fullStream: (async function* () {
+          yield { type: "start" };
+          yield { type: "text-delta", text: "secret answer text" };
+          await new Promise(() => undefined);
+        })(),
+      } as any),
+    ).rejects.toThrow(StreamIdleTimeoutError);
+
+    const failure = lines.find((line) => line.message === "LLM stream failed");
+    expect(failure?.level).toBe("warn");
+    expect(failure?.meta).toMatchObject({
+      provider: "nvidia",
+      model: "slow-model",
+      reason: "idle_timeout",
+      timer: "between_parts",
+      budgetMs: 30,
+      partsReceived: 2,
+      textChars: "secret answer text".length,
+    });
+    expect(typeof failure?.meta["firstPartMs"]).toBe("number");
+    expect(typeof failure?.meta["firstContentMs"]).toBe("number");
+    expect(JSON.stringify(lines)).not.toContain("secret answer text");
   });
 });

@@ -17,17 +17,26 @@ export function jsonBigIntReplacer(_key: string, value: unknown): unknown {
 }
 
 /**
+ * Tool name field for a diagnostic record. Only a name the registry resolved is
+ * logged: a model-supplied name that matched no tool can carry arbitrary text.
+ */
+function toolNameField(registeredToolName: string | undefined): { toolName?: string } {
+  return registeredToolName === undefined ? {} : { toolName: registeredToolName };
+}
+
+/**
  * Record the start without copying model supplied arguments into a diagnostic
  * message. The separate local audit receipt records their safe shape.
  */
 export function logToolExecutionStart(
-  _toolName: string,
+  registeredToolName: string | undefined,
   _args?: Record<string, unknown>,
 ): Effect.Effect<void, never, LoggerService> {
   return Effect.gen(function* () {
     const logger = yield* LoggerServiceTag;
     yield* logger.debug("Tool execution started", {
       eventName: "tool.execution.started",
+      ...toolNameField(registeredToolName),
     });
   });
 }
@@ -37,7 +46,7 @@ export function logToolExecutionStart(
  * deliberately excluded because either can contain arbitrary user content.
  */
 export function logToolExecutionSuccess(
-  _toolName: string,
+  registeredToolName: string | undefined,
   durationMs: number,
   _resultSummary?: string,
   _fullResult?: unknown,
@@ -46,6 +55,7 @@ export function logToolExecutionSuccess(
     const logger = yield* LoggerServiceTag;
     yield* logger.info("Tool execution completed", {
       eventName: "tool.execution.completed",
+      ...toolNameField(registeredToolName),
       durationMs,
       status: "success",
     });
@@ -56,7 +66,7 @@ export function logToolExecutionSuccess(
  * Log tool execution error
  */
 export function logToolExecutionError(
-  _toolName: string,
+  registeredToolName: string | undefined,
   durationMs: number,
   _error: string,
 ): Effect.Effect<void, never, LoggerService> {
@@ -64,6 +74,7 @@ export function logToolExecutionError(
     const logger = yield* LoggerServiceTag;
     yield* logger.error("Tool execution failed", {
       eventName: "tool.execution.failed",
+      ...toolNameField(registeredToolName),
       durationMs,
       status: "failure",
     });
@@ -74,7 +85,7 @@ export function logToolExecutionError(
  * Log tool execution approval required
  */
 export function logToolExecutionApproval(
-  _toolName: string,
+  registeredToolName: string | undefined,
   durationMs: number,
   _approvalMessage: string,
 ): Effect.Effect<void, never, LoggerService> {
@@ -82,6 +93,7 @@ export function logToolExecutionApproval(
     const logger = yield* LoggerServiceTag;
     yield* logger.info("Tool approval required", {
       eventName: "tool.approval.required",
+      ...toolNameField(registeredToolName),
       durationMs,
       status: "awaiting_approval",
     });

@@ -9,11 +9,13 @@ import * as nodeFs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Effect } from "effect";
+import { logWhenProvided } from "@/core/interfaces/logger";
 import { type DurableWriteOptions, writeFileDurably } from "@/core/utils/durable-file";
 import { acquireFileLock, type FileLockOptions } from "@/core/utils/file-lock";
 import type { StorageConfig } from "../types";
-import { toError } from "./errors";
+import { errorLogFields, toError } from "./errors";
 import { getGlobalUserDataDirectory } from "./paths";
+import { processLog } from "./process-log";
 
 const AGENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -120,7 +122,15 @@ export function withLock<A, E, R>(
       catch: toError,
     }),
     () => operation,
-    (release) => Effect.promise(() => release().catch(() => undefined)),
+    (release) =>
+      Effect.promise(() =>
+        release().catch((error: unknown) => {
+          processLog("warn", "File lock release failed", {
+            lock: path.basename(lockPath),
+            ...errorLogFields(error),
+          });
+        }),
+      ),
   );
 }
 
@@ -153,6 +163,10 @@ export function quarantineCorruptFile(
   reason: string,
 ): Effect.Effect<string, Error> {
   const quarantinePath = `${filePath}.corrupt-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+  const quarantineFields = {
+    file: path.basename(filePath),
+    quarantinedAs: path.basename(quarantinePath),
+  };
   return Effect.tryPromise({
     try: async () => {
       try {
@@ -163,11 +177,19 @@ export function quarantineCorruptFile(
         }
         throw error;
       }
+      processLog("warn", "Corrupt state file quarantined", quarantineFields);
       console.error(
         `[jazz] ${filePath} could not be read (${reason}). It was moved to ${quarantinePath} and a fresh file will be started.`,
       );
       return quarantinePath;
     },
     catch: toError,
-  });
+  }).pipe(
+    Effect.tapError((error) =>
+      logWhenProvided("error", "Corrupt state file could not be quarantined", {
+        ...quarantineFields,
+        ...errorLogFields(error),
+      }),
+    ),
+  );
 }

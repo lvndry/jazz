@@ -143,7 +143,7 @@ import { saveModelGeneratedFiles } from "./generated-files";
 import type { GoldenRecorder } from "./golden/fixture";
 import { goldenRecorderFromEnv, summarizeRequest } from "./golden/record-env";
 import { generateImageCompletion, isImageEndpointModel } from "./image-generation";
-import { llmFetch } from "./llm-fetch";
+import { llmFetch, requestHost } from "./llm-fetch";
 import {
   resolveModelCapabilities,
   type ResolvedModelCapabilities,
@@ -165,6 +165,7 @@ import { extractReasoningParts } from "./reasoning-parts";
 import { resolveReasoningReplay } from "./reasoning-replay";
 import { orcaRouterResponseCostUSD, routerBilledCostUSD } from "./router-cost";
 import {
+  FIRST_CONTENT_TIMEOUT_MS,
   resolveStreamIdleTimeoutMs,
   StreamProcessor,
   type StreamTextResult,
@@ -2095,6 +2096,11 @@ function localRequestBaseUrl(
     : resolveLocalProviderBaseUrl(provider, llmConfig);
 }
 
+/** The local server's host and port as a log field; hosted providers log theirs per HTTP call. */
+function llmEndpointHost(baseUrl: string | undefined): { endpointHost?: string } {
+  return baseUrl === undefined ? {} : { endpointHost: requestHost(baseUrl) };
+}
+
 class AISDKService implements LLMService {
   private config: AISDKConfig;
   private readonly providerModels = PROVIDER_MODELS;
@@ -2286,16 +2292,47 @@ class AISDKService implements LLMService {
     signal?: AbortSignal,
     llmConfig?: LLMConfig,
   ): Promise<ModelInfo | undefined> {
+    const startedAt = Date.now();
+    const budgetMs = resolveStreamIdleTimeoutMs(this.config.llmConfig?.streamIdleTimeoutMs);
     const models = await Effect.runPromise(
       this.getProviderModels(providerName, llmConfig).pipe(
-        Effect.timeout(
-          Duration.millis(resolveStreamIdleTimeoutMs(this.config.llmConfig?.streamIdleTimeoutMs)),
+        Effect.timeout(Duration.millis(budgetMs)),
+        Effect.catch((error: { readonly _tag?: string }) =>
+          this.logger
+            .warn("Model listing unavailable; continuing without model metadata", {
+              provider: providerName,
+              model: modelId,
+              reason: error._tag === "TimeoutError" ? "timeout" : "listing_failed",
+              errorType: error._tag ?? "unknown",
+              budgetMs,
+              elapsedMs: Date.now() - startedAt,
+            })
+            .pipe(Effect.as([] as readonly ModelInfo[])),
         ),
-        Effect.catch(() => Effect.succeed([] as readonly ModelInfo[])),
       ),
       signal === undefined ? undefined : { signal },
-    ).catch((): readonly ModelInfo[] => []);
-    return models.find((model) => model.id === modelId);
+    ).catch((): readonly ModelInfo[] => {
+      Effect.runFork(
+        this.logger.debug("Model listing abandoned", {
+          provider: providerName,
+          model: modelId,
+          reason: signal?.aborted === true ? "aborted" : "interrupted",
+          elapsedMs: Date.now() - startedAt,
+        }),
+      );
+      return [];
+    });
+    const modelInfo = models.find((model) => model.id === modelId);
+    if (modelInfo === undefined && models.length > 0) {
+      Effect.runFork(
+        this.logger.debug("Model not in provider listing; using default capabilities", {
+          provider: providerName,
+          model: modelId,
+          listedModelCount: models.length,
+        }),
+      );
+    }
+    return modelInfo;
   }
 
   readonly getProvider = (
@@ -2424,7 +2461,7 @@ class AISDKService implements LLMService {
               Effect.runFork(
                 this.logger.debug("tool argument relaxed", {
                   tool: toolName,
-                  field: relaxation.field,
+                  ...(relaxation.reason === "unknown_field" ? {} : { field: relaxation.field }),
                   reason: relaxation.reason,
                 }),
               );
@@ -2516,6 +2553,7 @@ class AISDKService implements LLMService {
     options: ChatCompletionOptions,
   ): Effect.Effect<ChatCompletionResponse, LLMError> {
     let attemptedUrl: string | undefined;
+    let requestStartedAt: number | undefined;
     return Effect.tryPromise({
       try: async (signal) => {
         await this.refreshRuntimeConfigIfChanged();
@@ -2525,7 +2563,14 @@ class AISDKService implements LLMService {
         );
         attemptedUrl = localRequestBaseUrl(providerName, options.model, effectiveLLMConfig);
         const timingStart = Date.now();
-        Effect.runFork(this.logger.debug("LLM completion started", { provider: providerName }));
+        requestStartedAt = timingStart;
+        Effect.runFork(
+          this.logger.debug("LLM completion started", {
+            provider: providerName,
+            model: options.model,
+            ...llmEndpointHost(attemptedUrl),
+          }),
+        );
 
         if (isImageEndpointModel(providerName, options.model)) {
           return generateImageCompletion({
@@ -2657,7 +2702,11 @@ class AISDKService implements LLMService {
         Effect.runFork(
           this.logger.info("LLM completion finished", {
             provider: providerName,
+            model: options.model,
             durationMs: Date.now() - timingStart,
+            finishReason: result.finishReason,
+            inputTokens: result.totalUsage.inputTokens,
+            outputTokens: result.totalUsage.outputTokens,
           }),
         );
 
@@ -2771,10 +2820,13 @@ class AISDKService implements LLMService {
         const llmError = convertToLLMError(error, providerName, attemptedUrl);
 
         Effect.runFork(
-          this.logger.error(
-            "LLM request failed",
-            safeLLMErrorMetadata(error, providerName, llmError._tag),
-          ),
+          this.logger.error("LLM request failed", {
+            ...safeLLMErrorMetadata(error, providerName, llmError._tag),
+            model: options.model,
+            mode: "generate",
+            ...llmEndpointHost(attemptedUrl),
+            ...(requestStartedAt === undefined ? {} : { elapsedMs: Date.now() - requestStartedAt }),
+          }),
         );
 
         return llmError;
@@ -2887,10 +2939,11 @@ class AISDKService implements LLMService {
         catch: (error) => {
           const llmError = convertToLLMError(error, providerName, undefined);
           Effect.runFork(
-            this.logger.error(
-              "LLM request failed",
-              safeLLMErrorMetadata(error, providerName, llmError._tag),
-            ),
+            this.logger.error("LLM request failed", {
+              ...safeLLMErrorMetadata(error, providerName, llmError._tag),
+              model: options.model,
+              mode: "image",
+            }),
           );
           return llmError;
         },
@@ -2917,7 +2970,10 @@ class AISDKService implements LLMService {
         attemptedUrl = localRequestBaseUrl(providerName, options.model, effectiveLLMConfig);
         const timingStart = Date.now();
         Effect.runFork(
-          this.logger.debug("LLM streaming completion started", { provider: providerName }),
+          this.logger.debug("LLM streaming completion started", {
+            provider: providerName,
+            model: options.model,
+          }),
         );
 
         const modelSelectStart = Date.now();
@@ -3062,6 +3118,23 @@ class AISDKService implements LLMService {
                   );
                 }
 
+                const idleBudgetMs = resolveStreamIdleTimeoutMs(
+                  this.config.llmConfig?.streamIdleTimeoutMs,
+                );
+                Effect.runFork(
+                  this.logger.info("LLM stream started", {
+                    provider: providerName,
+                    model: options.model,
+                    ...llmEndpointHost(attemptedUrl),
+                    messageCount: coreMessages.length,
+                    toolCount: tools === undefined ? 0 : Object.keys(tools).length,
+                    reasoning: options.reasoning ?? "default",
+                    setupMs: Date.now() - timingStart,
+                    idleBudgetMs,
+                    firstContentBudgetMs: Math.max(idleBudgetMs, FIRST_CONTENT_TIMEOUT_MS),
+                    maxRetries: AI_SDK_MAX_RETRIES,
+                  }),
+                );
                 streamTextResult = streamText({
                   model,
                   messages: coreMessages,
@@ -3174,10 +3247,13 @@ class AISDKService implements LLMService {
 
                 const llmError = convertToLLMError(error, providerName, attemptedUrl);
                 Effect.runFork(
-                  this.logger.error(
-                    "LLM request failed",
-                    safeLLMErrorMetadata(error, providerName, llmError._tag),
-                  ),
+                  this.logger.error("LLM request failed", {
+                    ...safeLLMErrorMetadata(error, providerName, llmError._tag),
+                    model: options.model,
+                    mode: "stream",
+                    ...llmEndpointHost(attemptedUrl),
+                    elapsedMs: Date.now() - timingStart,
+                  }),
                 );
 
                 void emit(Effect.fail(Option.some(llmError)));
@@ -3199,6 +3275,16 @@ class AISDKService implements LLMService {
                 if (streamSettled) {
                   return;
                 }
+                Effect.runFork(
+                  this.logger.info("LLM stream abandoned by consumer", {
+                    ...(processorRef?.progress() ?? {
+                      provider: providerName,
+                      model: options.model,
+                      elapsedMs: Date.now() - timingStart,
+                    }),
+                    reason: "consumer_interrupted",
+                  }),
+                );
                 processorRef?.cancel();
                 abortController.abort();
               }),

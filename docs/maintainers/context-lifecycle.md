@@ -724,8 +724,24 @@ request's `complete` event. Jazz's token usage reports cache reads as part of `p
 the hit rate is `cacheReadTokens / promptTokens`; a provider that reports no cache field is
 unknown. See [reading the hit rate](../concepts/context-management.md#read-the-prompt-cache-hit-rate).
 
-And in the logs: `Conversation context approaching limit`, `Context compacted successfully`
-(with tokens saved), and trim decisions at debug level.
+And in the logs, in the order a compaction writes them (trim decisions are at debug level):
+
+| Log line                                                       | Means                                                                                        |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `Conversation context approaching limit`                       | Over the compaction threshold; a compaction starts                                           |
+| `Compacting history to preserve context...`                    | `tokensBefore`, and whether a plugin prunes first or the summary reuses the cached prefix    |
+| `Summarizing messages from conversation`                       | How many messages are summarized, kept verbatim and pinned                                   |
+| `Starting background context summarization`                    | Which summarizer model will write the summary                                                |
+| `Cache-aligned compaction summary requested`                   | One request that reuses the conversation's cached prefix, with its `timeoutSeconds`          |
+| `Compaction summary reused the conversation's request prefix`  | That request produced the summary, in `durationMs`                                           |
+| `Cache-aligned compaction summary fell back to the summarizer` | It did not (`reason`, `durationMs`); the stand-alone summarizer runs next                    |
+| `Summarizer chunk started` / `Summarizer chunk finished`       | Chunk `chunk` of `chunkCount`; a long gap between the two is the summarizer model's own time |
+| `Summarizer chunk failed`                                      | That chunk's error category; the compaction fails with it                                    |
+| `Compaction summary skipped`                                   | Nothing was old enough to summarize (`reason`)                                               |
+| `Context compacted successfully`                               | Tokens saved and the whole compaction's `durationMs`                                         |
+| `Automatic compaction failed; history left unchanged`          | `errorType`, `errorCategory`, `durationMs`; the run trims instead                            |
+| `Tool results could not be saved for retrieval`                | `failedWrites` large results were stubbed without a copy `retrieve_tool_result` can read     |
+| `Background memory pass finished`                              | The memory pass that runs beside a compaction, with `durationMs`                             |
 
 ---
 

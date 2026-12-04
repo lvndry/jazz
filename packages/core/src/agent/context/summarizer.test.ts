@@ -15,6 +15,7 @@ import { LLMRequestError } from "../../types/errors";
 import type { ChatMessage, ConversationMessages } from "../../types/message";
 import { frameUntrusted, UNTRUSTED_DATA_INSTRUCTION } from "../../utils/untrusted-content";
 import { createEgressTaint, taintedEgressNeedsApproval } from "../execution/egress-taint";
+import { recordingLogger } from "../test-logger";
 import { collectUnlockedToolNames } from "../tools/unlocked-tools";
 import type { AgentResponse } from "../types";
 import type { ReduceToolResultsFn } from "./advised-tool-clearing";
@@ -149,9 +150,10 @@ const mockPresentationService: PresentationService = {
 function createTestLayer(overrides?: {
   readonly llm?: LLMService;
   readonly presentation?: PresentationService;
+  readonly logger?: LoggerService;
 }) {
   return Layer.mergeAll(
-    Layer.succeed(LoggerServiceTag, mockLogger),
+    Layer.succeed(LoggerServiceTag, overrides?.logger ?? mockLogger),
     Layer.succeed(AgentConfigServiceTag, mockAgentConfigService),
     Layer.succeed(LLMServiceTag, overrides?.llm ?? mockLLMService),
     Layer.succeed(PresentationServiceTag, overrides?.presentation ?? mockPresentationService),
@@ -1642,5 +1644,48 @@ describe("bounded summarizer input", () => {
       ) as Effect.Effect<ChatMessage, Error, never>,
     );
     expect(chunks.length).toBeGreaterThan(1);
+  });
+
+  it("logs each chunk's position and duration without the transcript or summary text", async () => {
+    const llm: LLMService = {
+      ...mockLLMService,
+      resolveLocalProviderBaseUrl: () => "http://localhost:8000/v1",
+      fetchVllmServerModel: () => Effect.succeed({ modelId: "served-model", contextWindow: 512 }),
+    };
+    const agent = createMockAgent({
+      config: { llm: { provider: "vllm", model: "served-model" }, persona: "default", tools: [] },
+    });
+    const transcript = messages(8, 400).map((message) => ({
+      ...message,
+      content: `PRIVATE-TRANSCRIPT ${message.content}`,
+    }));
+    let calls = 0;
+    const runner: RecursiveRunner = () => {
+      calls += 1;
+      return Effect.succeed({ content: "PRIVATE-SUMMARY", conversationId: "test-conv" });
+    };
+    const { logger, entries } = recordingLogger();
+
+    await Effect.runPromise(
+      Summarizer.summarizeHistory(transcript, agent, "conv-1", runner).pipe(
+        Effect.provide(createTestLayer({ llm, logger })),
+      ) as Effect.Effect<ChatMessage, Error, never>,
+    );
+
+    const started = entries.filter((entry) => entry.message === "Summarizer chunk started");
+    const finished = entries.filter((entry) => entry.message === "Summarizer chunk finished");
+    expect(calls).toBeGreaterThan(1);
+    expect(started.map((entry) => entry.meta?.["chunk"])).toEqual(
+      Array.from({ length: calls }, (_, index) => index + 1),
+    );
+    expect(finished.map((entry) => entry.meta?.["chunkCount"])).toEqual(
+      Array.from({ length: calls }, () => calls),
+    );
+    expect(finished.every((entry) => typeof entry.meta?.["durationMs"] === "number")).toBe(true);
+    expect(started[0]?.meta?.["mergesIntoSummary"]).toBe(false);
+    expect(started[1]?.meta?.["mergesIntoSummary"]).toBe(true);
+    const logged = JSON.stringify(entries);
+    expect(logged).not.toContain("PRIVATE-TRANSCRIPT");
+    expect(logged).not.toContain("PRIVATE-SUMMARY");
   });
 });

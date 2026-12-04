@@ -83,7 +83,11 @@ import {
 import { extractRunProgress } from "../context/run-progress";
 import { Summarizer, type AutoCompaction, type RecursiveRunner } from "../context/summarizer";
 import { hydrateTokenCalibration, saveTokenCalibration } from "../context/token-calibration-state";
-import { clearToolResults, toolResultsProtectFromIndex } from "../context/tool-result-clearing";
+import {
+  clearToolResults,
+  newlyClearedIds,
+  toolResultsProtectFromIndex,
+} from "../context/tool-result-clearing";
 import { persistLargeToolResults, writeToolResult } from "../context/tool-result-offload";
 import {
   closeUnansweredToolCalls,
@@ -730,13 +734,24 @@ function finalizeRun(
       yield* observer.onEmptyResponse(agentName);
     }
 
-    yield* logger.debug("Finalizing agent run", {
+    yield* logger.info("Finalizing agent run", {
+      agentId: runMetrics.agentId,
+      conversationId: runMetrics.conversationId,
+      runId: runMetrics.runId,
       interrupted,
       ...(interrupted ? { cancelCause: IN_LOOP_CANCEL_CAUSE } : {}),
       finished,
       costCapped,
       tokenCapped,
       durationCapped,
+      stalled,
+      iterationLimited,
+      iterationsUsed,
+      requests: runMetrics.totalRequests,
+      toolCalls: runMetrics.toolCalls,
+      promptTokens: runMetrics.totalPromptTokens,
+      completionTokens: runMetrics.totalCompletionTokens,
+      durationMs: Date.now() - runMetrics.startedAt.getTime(),
     });
 
     const finalizeFiber = yield* finalizeAgentRun(runMetrics, {
@@ -1204,14 +1219,31 @@ function reportCheckpoint(
   state: LoopState,
   options: LoopDeps["options"],
   egressTaint: EgressTaint | undefined,
+  logger: LoggerService,
 ): Effect.Effect<void> {
   const onCheckpoint = options.onCheckpoint;
   if (onCheckpoint === undefined || options.internal === true) {
     return Effect.void;
   }
-  return Effect.suspend(() =>
-    onCheckpoint(handOffTranscript(state, egressTaint, "the run stopped"), "iteration"),
-  ).pipe(Effect.ignore);
+  const startedAt = Date.now();
+  const transcript = handOffTranscript(state, egressTaint, "the run stopped");
+  const logFields = {
+    agentId: options.agent.id,
+    conversationId: state.response.conversationId,
+    messageCount: transcript.length,
+  };
+  return Effect.suspend(() => onCheckpoint(transcript, "iteration")).pipe(
+    Effect.matchEffect({
+      onSuccess: () =>
+        logger.debug("Checkpoint saved", { ...logFields, durationMs: Date.now() - startedAt }),
+      onFailure: (error) =>
+        logger.warn("Checkpoint save failed; continuing the run", {
+          ...logFields,
+          durationMs: Date.now() - startedAt,
+          errorCategory: telemetryErrorCategory(error),
+        }),
+    }),
+  );
 }
 
 /**
@@ -1363,6 +1395,8 @@ function handleToolPhase(
           : "Meltdown detected: injecting recovery signal",
         {
           agentId: agent.id,
+          conversationId: actualConversationId,
+          iteration: iterationIndex + 1,
           recentToolCount: Math.min(state.recentToolCalls.length, 10),
         },
       );
@@ -1443,10 +1477,14 @@ function handleToolPhase(
     // identical arguments cannot mean two things, while a mutating one might.
     const registry = yield* ToolRegistryTag;
     const dedupableNames = new Set<string>();
+    const registeredNames = new Map<string, string>();
     for (const toolName of new Set(
       toolCalls.filter((tc) => tc.type === "function").map((tc) => tc.function.name),
     )) {
       const tool = yield* Effect.option(registry.getTool(toolName));
+      if (Option.isSome(tool)) {
+        registeredNames.set(toolName, tool.value.name);
+      }
       if (Option.isSome(tool) && tool.value.riskLevel === "read-only") {
         dedupableNames.add(toolName);
       }
@@ -1485,6 +1523,14 @@ function handleToolPhase(
             },
           }))
       : [];
+    if (withheld.length > 0) {
+      yield* logger.info("Tool calls withheld behind a goal proposal", {
+        agentId: agent.id,
+        conversationId: actualConversationId,
+        iteration: iterationIndex + 1,
+        withheldCount: withheld.length,
+      });
+    }
 
     const ledger = new ToolBatchLedger(toolCalls);
     for (const outcome of withheld) {
@@ -1510,7 +1556,8 @@ function handleToolPhase(
             conversationId: actualConversationId,
             iteration: iterationIndex + 1,
             mutatingCalls: mayChangeState.length,
-            error: error.message,
+            durationMs: Date.now() - startedAt,
+            errorCategory: telemetryErrorCategory(error),
           }),
         ),
         Effect.mapError(
@@ -1525,7 +1572,16 @@ function handleToolPhase(
         conversationId: actualConversationId,
         iteration: iterationIndex + 1,
         mutatingCalls: mayChangeState.length,
-        toolNames: [...new Set(mayChangeState.map((toolCall) => toolCall.function.name))],
+        toolNames: [
+          ...new Set(
+            mayChangeState
+              .map((toolCall) => registeredNames.get(toolCall.function.name))
+              .filter((toolName) => toolName !== undefined),
+          ),
+        ],
+        unregisteredCalls: mayChangeState.filter(
+          (toolCall) => !registeredNames.has(toolCall.function.name),
+        ).length,
         durationMs: Date.now() - startedAt,
       });
     }
@@ -1757,7 +1813,11 @@ function handleToolPhase(
           if (renderer) {
             yield* renderer.reset();
           }
-          yield* logger.debug("Tool execution interrupted, breaking loop");
+          yield* logger.info("Tool execution interrupted, breaking loop", {
+            agentId: agent.id,
+            conversationId: actualConversationId,
+            iteration: iterationIndex + 1,
+          });
           return "interrupted" as const;
         }),
     ),
@@ -1855,14 +1915,46 @@ function recoverFromContextOverflow(
       undefined,
       undefined,
       deps.context.egressTaint,
-    ).pipe(Effect.catch(() => Effect.succeed(undefined)));
+    ).pipe(
+      Effect.catch((error) =>
+        deps.logger
+          .warn("Overflow compaction failed; trimming instead", {
+            agentId: agent.id,
+            conversationId: actualConversationId,
+            errorCategory: telemetryErrorCategory(error),
+          })
+          .pipe(Effect.as(undefined)),
+      ),
+    );
     if (compacted !== undefined && compacted.tokensAfter < compacted.tokensBefore) {
       state.currentMessages = compacted.messages;
       state.compactedSinceLastRequest = true;
+      yield* deps.logger.info("Context overflow recovered", {
+        agentId: agent.id,
+        conversationId: actualConversationId,
+        recovery: "compacted",
+        tokensBefore: compacted.tokensBefore,
+        tokensAfter: compacted.tokensAfter,
+      });
       return true;
     }
     const estimatedTokens = deps.runContextWindowManager.totalRequestTokens(state.currentMessages);
-    return yield* trimHistory(state, deps, Math.floor(estimatedTokens * OVERFLOW_TRIM_RATIO));
+    const trimmed = yield* trimHistory(
+      state,
+      deps,
+      Math.floor(estimatedTokens * OVERFLOW_TRIM_RATIO),
+    );
+    yield* deps.logger.info(
+      trimmed ? "Context overflow recovered" : "Context overflow not recoverable",
+      {
+        agentId: agent.id,
+        conversationId: actualConversationId,
+        recovery: trimmed ? "trimmed" : "nothing to remove",
+        tokensBefore: estimatedTokens,
+        tokensAfter: deps.runContextWindowManager.totalRequestTokens(state.currentMessages),
+      },
+    );
+    return trimmed;
   });
 }
 
@@ -1993,12 +2085,38 @@ function runIteration(
             currentTokens: before,
             budgetTokens: runContextWindowManager.contextBudgetTokens,
           });
+      const clearedBy = advisedClear?.answered ? "plugin" : "deterministic";
+      if (cleared.clearedCount === 0) {
+        yield* logger.info("Tool result clear skipped", {
+          agentId: agent.id,
+          conversationId: actualConversationId,
+          reason: "no eligible result outside the protected window",
+          clearedBy,
+          currentTokens: before,
+          budgetTokens: runContextWindowManager.contextBudgetTokens,
+          protectedFromIndex,
+          messageCount: state.currentMessages.length,
+        });
+      }
       if (cleared.clearedCount > 0) {
         toolResultsCleared = true;
+        const newlyClearedToolCallIds = newlyClearedIds(state.currentMessages, cleared.messages);
         state.currentMessages = [
           state.currentMessages[0],
           ...cleared.messages.slice(1),
         ] as typeof state.currentMessages;
+        yield* logger.info("Tool results cleared", {
+          agentId: agent.id,
+          conversationId: actualConversationId,
+          clearedBy,
+          clearedCount: cleared.clearedCount,
+          clearedToolCallIds: newlyClearedToolCallIds,
+          retrievableCount: newlyClearedToolCallIds.filter((toolCallId) =>
+            retrievableIds.has(toolCallId),
+          ).length,
+          protectedFromIndex,
+          messageCount: state.currentMessages.length,
+        });
         const reclaimed =
           before - runContextWindowManager.totalRequestTokens(state.currentMessages);
         yield* logContextRung(logger, {
@@ -2078,7 +2196,11 @@ function runIteration(
           );
     if (Option.isNone(compacted)) {
       yield* observer.onInterrupted(agent.name);
-      yield* logger.debug("Interrupted during compaction, breaking loop");
+      yield* logger.info("Interrupted during compaction, breaking loop", {
+        agentId: agent.id,
+        conversationId: actualConversationId,
+        iteration: iterationIndex + 1,
+      });
       return { kind: "interrupted" } as const;
     }
     const autoCompaction = compacted.value;
@@ -2118,15 +2240,8 @@ function runIteration(
       yield* observer.onThinking(agent.name, false);
     }
 
-    let lastUserContent: string | undefined;
-    for (let messageIndex = state.currentMessages.length - 1; messageIndex >= 0; messageIndex--) {
-      if (state.currentMessages[messageIndex]?.role === "user") {
-        lastUserContent = state.currentMessages[messageIndex]?.content;
-        break;
-      }
-    }
-
     yield* logger.debug("Sending LLM request", {
+      agentId: agent.id,
       conversationId: actualConversationId,
       iteration: iterationIndex + 1,
       provider,
@@ -2134,7 +2249,7 @@ function runIteration(
       messageCount: state.currentMessages.length,
       toolsAvailable: tools.length,
       reasoningEffort: agent.config.llm.reasoning,
-      lastUserMessage: lastUserContent,
+      finalAnswerStep: finalAnswerReason !== undefined,
     });
 
     // Both nudges are ephemeral: appended to this request only, never pushed into
@@ -2294,6 +2409,9 @@ function runIteration(
       yield* logger.warn("Provider rejected the request as too long; shrinking history to retry", {
         agentId: agent.id,
         conversationId: actualConversationId,
+        iteration: iterationIndex + 1,
+        messageCount: state.currentMessages.length,
+        estimatedTokens: runContextWindowManager.totalRequestTokens(state.currentMessages),
       });
       if (!options.internal) {
         yield* observer.onContextOverflow(agent.name);
@@ -2337,7 +2455,13 @@ function runIteration(
         });
       }
       yield* observer.onInterrupted(agent.name);
-      yield* logger.debug("Interruption handled, breaking loop");
+      yield* logger.info("Interruption handled, breaking loop", {
+        agentId: agent.id,
+        conversationId: actualConversationId,
+        iteration: iterationIndex + 1,
+        durationMs: completionDurationMs,
+        partialContentLength: completion.content.length,
+      });
       return { kind: "interrupted" } as const;
     }
 
@@ -2351,8 +2475,10 @@ function runIteration(
       agentId: agent.id,
       conversationId: actualConversationId,
       iteration: iterationIndex + 1,
+      durationMs: completionDurationMs,
       contentLength: completion.content.length,
       toolCallsCount: completion.toolCalls?.length ?? 0,
+      finishReason: completion.finishReason,
       tokenUsage: completion.usage,
     });
 
@@ -2373,7 +2499,9 @@ function runIteration(
       runMetrics.usageMissing = true;
       yield* logger.warn("Model response carried no token usage; run cost is incomplete", {
         agentId: agent.id,
+        conversationId: actualConversationId,
         provider,
+        model,
       });
     }
     yield* reportRunSpend(deps);
@@ -2595,7 +2723,18 @@ export function executeAgentLoop(
         const modelMetadata = yield* Effect.tryPromise({
           try: () => getModelsDevMetadata(model, provider),
           catch: () => new Error("Failed to fetch model metadata"),
-        }).pipe(Effect.catch(() => Effect.succeed(undefined)));
+        }).pipe(
+          Effect.catch(() =>
+            logger
+              .debug("Model metadata unavailable; context window and pricing fall back", {
+                agentId: agent.id,
+                conversationId: actualConversationId,
+                provider,
+                model,
+              })
+              .pipe(Effect.as(undefined)),
+          ),
+        );
 
         const effectiveContextWindow = resolveEffectiveContextWindow({
           provider,
@@ -2631,7 +2770,9 @@ export function executeAgentLoop(
           modelHint: { provider, modelId: model },
         });
 
-        yield* logger.debug("Using model context window", {
+        yield* logger.info("Using model context window", {
+          agentId: agent.id,
+          conversationId: actualConversationId,
           model,
           provider,
           contextWindow: contextWindowMaxTokens,
@@ -2761,7 +2902,7 @@ export function executeAgentLoop(
         }
 
         deps.context = withoutResolvedInputs(deps.context);
-        yield* reportCheckpoint(state, options, deps.context.egressTaint);
+        yield* reportCheckpoint(state, options, deps.context.egressTaint, logger);
 
         for (
           let iterationIndex = 0;
@@ -2830,7 +2971,7 @@ export function executeAgentLoop(
           } finally {
             yield* Effect.sync(() => completeIteration(runMetrics));
           }
-          yield* reportCheckpoint(state, options, deps.context.egressTaint);
+          yield* reportCheckpoint(state, options, deps.context.egressTaint, logger);
 
           // Soft checkpoint, not a preemptive interrupt: checked once between
           // iterations, same timing as the iteration budget above. A single
@@ -2916,6 +3057,25 @@ export function executeAgentLoop(
                   : tokenCapped
                     ? "the token budget is used up"
                     : "the iteration budget is used up";
+        if (stoppedReason !== undefined || interrupted) {
+          yield* logger.info("Run loop stopped", {
+            agentId: agent.id,
+            conversationId: actualConversationId,
+            stopReason: interrupted
+              ? "interrupted"
+              : stalled
+                ? "stalled"
+                : durationCapped
+                  ? "time budget"
+                  : costCapped
+                    ? "cost budget"
+                    : tokenCapped
+                      ? "token budget"
+                      : "iteration budget",
+            requests: runMetrics.totalRequests,
+            finalAnswerRequested: stoppedReason !== undefined && timeLeftMs(deps, "answer") !== 0,
+          });
+        }
         if (stoppedReason !== undefined && timeLeftMs(deps, "answer") !== 0) {
           state.finalAnswerReason = stoppedReason;
           // Every stop but the iteration limit records the iterations it used; that one used them all.
@@ -2938,7 +3098,7 @@ export function executeAgentLoop(
             yield* logger.warn("Final answer request failed; returning what the run had", {
               agentId: agent.id,
               conversationId: runContext.actualConversationId,
-              error: String(finalStep.failure),
+              errorCategory: telemetryErrorCategory(finalStep.failure),
             });
           } else if (Option.isNone(finalStep.success)) {
             yield* logger.warn("Final answer ran out of time; returning what the run had", {
@@ -2948,7 +3108,7 @@ export function executeAgentLoop(
           } else if (finalStep.success.value.kind === "interrupted") {
             interrupted = true;
           }
-          yield* reportCheckpoint(state, options, deps.context.egressTaint);
+          yield* reportCheckpoint(state, options, deps.context.egressTaint, logger);
         }
 
         // Before finalizeRun, which may rewrite the transcript: whether a

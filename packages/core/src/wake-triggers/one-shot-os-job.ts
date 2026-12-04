@@ -10,7 +10,8 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Effect, Option } from "effect";
-import { toError } from "@/core/utils/errors";
+import { logWhenProvided } from "@/core/interfaces/logger";
+import { errorLogFields, toError } from "@/core/utils/errors";
 import { stateDirectoryMode } from "@/core/utils/private-mode";
 import { AgentConfigServiceTag } from "../interfaces/agent-config";
 import type { SchedulerMode } from "../types/config";
@@ -135,6 +136,13 @@ class LaunchdOneShotScheduler implements OneShotOsScheduler {
         });
 
         yield* execCommand("launchctl", ["load", plistFilePath]);
+        yield* logWhenProvided("info", "One-shot OS job installed", {
+          scheduler: "launchd",
+          job: this.config.labelPrefix,
+          agentId,
+          itemId,
+          fireAt: fireDate.toISOString(),
+        });
 
         return {};
       }.bind(this),
@@ -146,12 +154,36 @@ class LaunchdOneShotScheduler implements OneShotOsScheduler {
       function* (this: LaunchdOneShotScheduler) {
         const plistFilePath = jobPlistPath(this.config, agentId, itemId);
         yield* execCommand("launchctl", ["unload", plistFilePath]).pipe(
-          Effect.catch(() => Effect.void),
+          Effect.catch((error) =>
+            logWhenProvided("debug", "launchctl unload failed; continuing", {
+              job: this.config.labelPrefix,
+              itemId,
+              ...errorLogFields(error),
+            }),
+          ),
         );
-        yield* Effect.tryPromise({
+        const removed = yield* Effect.tryPromise({
           try: () => fs.unlink(plistFilePath),
           catch: toError,
-        }).pipe(Effect.catch(() => Effect.void));
+        }).pipe(
+          Effect.as(true),
+          Effect.catch((error) =>
+            errorLogFields(error).errorCode === "ENOENT"
+              ? Effect.succeed(false)
+              : logWhenProvided("warn", "One-shot OS job plist could not be removed", {
+                  job: this.config.labelPrefix,
+                  itemId,
+                  ...errorLogFields(error),
+                }).pipe(Effect.as(false)),
+          ),
+        );
+        yield* logWhenProvided("debug", "One-shot OS job cancelled", {
+          scheduler: "launchd",
+          job: this.config.labelPrefix,
+          agentId,
+          itemId,
+          plistRemoved: removed,
+        });
       }.bind(this),
     );
   }
@@ -206,6 +238,12 @@ class AtOneShotScheduler implements OneShotOsScheduler {
         );
 
         if (result.exitCode !== 0) {
+          yield* logWhenProvided("warn", "One-shot OS job install failed", {
+            scheduler: "at",
+            job: this.config.labelPrefix,
+            itemId,
+            exitCode: result.exitCode,
+          });
           return yield* Effect.fail(
             new Error(`at failed (exit ${result.exitCode}): ${result.stderr || result.stdout}`),
           );
@@ -215,6 +253,15 @@ class AtOneShotScheduler implements OneShotOsScheduler {
         // parsed, cancelFire below just becomes a no-op — the in-process ticker or the stale
         // `at` job remain the safety net, so this never blocks registration.
         const jobId = parseAtJobId(result.stderr) ?? parseAtJobId(result.stdout);
+        yield* logWhenProvided(jobId === undefined ? "warn" : "info", "One-shot OS job installed", {
+          scheduler: "at",
+          job: this.config.labelPrefix,
+          agentId,
+          itemId,
+          fireAt: new Date(fireAt).toISOString(),
+          osSchedulerJobId: jobId,
+          ...(jobId === undefined ? { reason: "job_id_unparsed_cancel_is_noop" } : {}),
+        });
         return jobId !== undefined ? { osSchedulerJobId: jobId } : {};
       }.bind(this),
     );
@@ -222,13 +269,35 @@ class AtOneShotScheduler implements OneShotOsScheduler {
 
   cancelFire(
     _agentId: string,
-    _itemId: string,
+    itemId: string,
     osSchedulerJobId: string | undefined,
   ): Effect.Effect<void, Error> {
     if (osSchedulerJobId === undefined) {
-      return Effect.void;
+      return logWhenProvided("debug", "One-shot OS job cancel skipped", {
+        scheduler: "at",
+        job: this.config.labelPrefix,
+        itemId,
+        reason: "no_job_id",
+      });
     }
-    return execCommand("atrm", [osSchedulerJobId]).pipe(Effect.catch(() => Effect.void));
+    return execCommand("atrm", [osSchedulerJobId]).pipe(
+      Effect.andThen(
+        logWhenProvided("debug", "One-shot OS job cancelled", {
+          scheduler: "at",
+          job: this.config.labelPrefix,
+          itemId,
+          osSchedulerJobId,
+        }),
+      ),
+      Effect.catch((error) =>
+        logWhenProvided("debug", "atrm failed; the job may have already run", {
+          job: this.config.labelPrefix,
+          itemId,
+          osSchedulerJobId,
+          ...errorLogFields(error),
+        }),
+      ),
+    );
   }
 }
 
@@ -283,14 +352,20 @@ export function createOneShotOsScheduler(
 ): Effect.Effect<OneShotOsScheduler> {
   return Effect.gen(function* () {
     const mode = yield* resolveSchedulerMode();
+    const selected = (scheduler: OneShotOsScheduler, reason: string) =>
+      logWhenProvided("debug", "One-shot OS scheduler selected", {
+        job: config.labelPrefix,
+        scheduler: scheduler.getType(),
+        reason,
+      }).pipe(Effect.as(scheduler));
     if (mode === "in-process") {
-      return new NoopOneShotScheduler("in-process");
+      return yield* selected(new NoopOneShotScheduler("in-process"), "in_process_mode");
     }
 
     const platform = process.platform;
 
     if (platform === "darwin") {
-      return new LaunchdOneShotScheduler(config);
+      return yield* selected(new LaunchdOneShotScheduler(config), "platform_darwin");
     }
 
     if (platform === "linux") {
@@ -298,9 +373,11 @@ export function createOneShotOsScheduler(
         Effect.map(() => true),
         Effect.catch(() => Effect.succeed(false)),
       );
-      return hasAt ? new AtOneShotScheduler(config) : new NoopOneShotScheduler("in-process");
+      return hasAt
+        ? yield* selected(new AtOneShotScheduler(config), "platform_linux")
+        : yield* selected(new NoopOneShotScheduler("in-process"), "at_binary_missing");
     }
 
-    return new NoopOneShotScheduler("unsupported");
+    return yield* selected(new NoopOneShotScheduler("unsupported"), "platform_unsupported");
   });
 }

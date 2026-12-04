@@ -286,7 +286,7 @@ export function startBackgroundMemoryPass<R>(
           const taken = flattenPendingSlice(registered.pending);
           return run(taken).pipe(
             Effect.andThen(
-              logger.debug("Background memory pass finished", {
+              logger.info("Background memory pass finished", {
                 passId: id,
                 conversationId,
                 messages: taken.messages.length,

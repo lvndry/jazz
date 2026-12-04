@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { z } from "zod";
 import { convertMCPSchemaToZod, unwrapMCPJsonSchema } from "./mcp-schema-converter";
+import { setProcessLogWriter } from "./process-log";
 
 describe("MCP Schema Converter", () => {
   describe("Basic Types", () => {
@@ -245,19 +246,26 @@ describe("MCP Schema Converter", () => {
       expect(zodSchema.description).toContain("format: email");
     });
 
-    it("should handle $ref with warning", () => {
-      const originalWarn = console.warn;
-      const warnings: string[] = [];
-      console.warn = (msg: string) => warnings.push(msg);
+    it("should handle $ref with a logged warning", () => {
+      const warnings: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+      setProcessLogWriter((level, message, meta) => {
+        if (level === "warn") {
+          warnings.push({ message, ...(meta !== undefined ? { meta } : {}) });
+        }
+      });
 
-      const schema = { $ref: "#/definitions/User" };
-      const zodSchema = convertMCPSchemaToZod(schema, "test_tool");
+      try {
+        const schema = { $ref: "#/definitions/User" };
+        const zodSchema = convertMCPSchemaToZod(schema, "test_tool");
 
-      console.warn = originalWarn;
-
-      // Should return unknown and log warning
-      expect(zodSchema.safeParse("anything").success).toBe(true);
-      expect(warnings.some((warning) => warning.includes("$ref not supported"))).toBe(true);
+        expect(zodSchema.safeParse("anything").success).toBe(true);
+        expect(warnings).toContainEqual({
+          message: "MCP schema $ref not supported; accepting any value",
+          meta: { ref: "#/definitions/User", toolName: "test_tool" },
+        });
+      } finally {
+        setProcessLogWriter(undefined);
+      }
     });
 
     it("should unwrap MCP SDK's nested jsonSchema format", () => {
