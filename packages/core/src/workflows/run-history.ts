@@ -16,6 +16,7 @@ import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import { Effect } from "effect";
 import { z } from "zod";
+import { logWhenProvided } from "@/core/interfaces/logger";
 import { getGlobalUserDataDirectory } from "@/core/utils/paths";
 import { currentProcessOwner, localOwnerStatus, type ProcessOwner } from "@/core/utils/process";
 import { readStateFile, recordListKind, writeStateFile } from "@/core/utils/state-file";
@@ -223,8 +224,8 @@ function materialize(record: NewWorkflowRunRecord): WorkflowRunRecord {
 function interruptAbandoned(
   history: readonly WorkflowRunRecord[],
   now: Date,
-): { readonly history: WorkflowRunRecord[]; readonly interrupted: number } {
-  let interrupted = 0;
+): { readonly history: WorkflowRunRecord[]; readonly interruptedRunIds: readonly string[] } {
+  const interruptedRunIds: string[] = [];
   const next = history.map((record) => {
     if (
       record.status !== "running" ||
@@ -233,7 +234,7 @@ function interruptAbandoned(
     ) {
       return record;
     }
-    interrupted += 1;
+    interruptedRunIds.push(record.id);
     return {
       ...withoutOwner(record),
       status: "interrupted" as const,
@@ -241,7 +242,18 @@ function interruptAbandoned(
       error: "The process running this workflow exited before it finished.",
     };
   });
-  return { history: next, interrupted };
+  return { history: next, interruptedRunIds };
+}
+
+function logInterrupted(interruptedRunIds: readonly string[]): Effect.Effect<void> {
+  if (interruptedRunIds.length === 0) {
+    return Effect.void;
+  }
+  return logWhenProvided("info", "Abandoned workflow runs marked interrupted", {
+    count: interruptedRunIds.length,
+    runIds: interruptedRunIds,
+    reason: "owner_process_gone",
+  });
 }
 
 /**
@@ -252,11 +264,12 @@ export function markInterruptedRuns(now: Date = new Date()): Effect.Effect<numbe
   return withLock(
     getLockPath(),
     Effect.gen(function* () {
-      const { history, interrupted } = interruptAbandoned(yield* readRunHistoryLocked(), now);
-      if (interrupted > 0) {
+      const { history, interruptedRunIds } = interruptAbandoned(yield* readRunHistoryLocked(), now);
+      if (interruptedRunIds.length > 0) {
         yield* saveRunHistory(history);
+        yield* logInterrupted(interruptedRunIds);
       }
-      return interrupted;
+      return interruptedRunIds.length;
     }),
   );
 }
@@ -273,10 +286,11 @@ export function recordRunsUnderLock(
   return withLock(
     getLockPath(),
     Effect.gen(function* () {
-      const { history, interrupted } = interruptAbandoned(yield* readRunHistoryLocked(), now);
+      const { history, interruptedRunIds } = interruptAbandoned(yield* readRunHistoryLocked(), now);
       const added = select(history).map(materialize);
-      if (added.length > 0 || interrupted > 0) {
+      if (added.length > 0 || interruptedRunIds.length > 0) {
         yield* saveRunHistory([...history, ...added]);
+        yield* logInterrupted(interruptedRunIds);
       }
       return added;
     }),
@@ -308,6 +322,11 @@ export function updateRunRecord(
       const index = history.findIndex((record) => record.id === runId);
       const record = history[index];
       if (record === undefined) {
+        yield* logWhenProvided("debug", "Workflow run record update skipped", {
+          runId,
+          status: update.status,
+          reason: "record_not_found",
+        });
         return;
       }
       const stillRunning = (update.status ?? record.status) === "running";

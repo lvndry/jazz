@@ -44,6 +44,13 @@ process.env["JAZZ_HOME"] ??= mkdtempSync(path.join(tmpdir(), "jazz-test-home-"))
 const suiteJazzHome = process.env["JAZZ_HOME"];
 
 /**
+ * The logger resolves its directory once per process. Pinned to the suite's home, a log line
+ * written while a test points `JAZZ_HOME` at a temporary directory does not fix every later
+ * line to that directory, which the test then deletes.
+ */
+process.env["JAZZ_LOG_DIR"] ??= path.join(suiteJazzHome, "logs");
+
+/**
  * A test that clears `JAZZ_HOME` instead of restoring it sends every later test in the process to
  * `~/.jazz`. Putting the throwaway home back after each test keeps one forgetful teardown from
  * reaching the developer's real history; a test that sets its own home is left alone.

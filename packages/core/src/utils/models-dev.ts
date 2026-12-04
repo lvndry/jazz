@@ -15,8 +15,10 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isZeroCostLocalModel } from "@/core/constants/local-providers";
 import { DEFAULT_CONTEXT_WINDOW } from "@/core/constants/models";
+import { errorLogFields } from "@/core/utils/errors";
 import { getUserDataDirectory } from "@/core/utils/paths";
 import { stateDirectoryMode, stateFileMode } from "@/core/utils/private-mode";
+import { processLog } from "@/core/utils/process-log";
 import { isOfflineMode } from "@/core/utils/runtime";
 
 const MODELS_DEV_API_URL = "https://models.dev/api.json";
@@ -280,7 +282,7 @@ async function writeDiskCache(api: ModelsDevApi, path: string): Promise<void> {
     // Best-effort mirror — an unwritable cache dir must never break model listing,
     // but a silent failure here would leave operators unable to diagnose why
     // offline mode has no snapshot to fall back on.
-    console.warn(`Could not write models.dev disk cache: ${String(error)}`);
+    processLog("warn", "Model catalog disk cache not written", errorLogFields(error));
   }
 }
 
@@ -292,13 +294,21 @@ async function loadFromDiskCache(
     const raw = await readFile(cache.path, "utf8");
     const api = JSON.parse(raw) as ModelsDevApi;
     if (!api || typeof api !== "object") {
+      processLog("warn", "Model catalog disk cache unusable", {
+        reason: "not_an_object",
+        inMemoryFallback: cache.data !== null,
+      });
       return cache.data;
     }
 
     cache.data = buildData(api);
     cache.expiry = expiresAt;
     return cache.data;
-  } catch {
+  } catch (error) {
+    processLog("warn", "Model catalog disk cache unusable", {
+      ...errorLogFields(error),
+      inMemoryFallback: cache.data !== null,
+    });
     return cache.data;
   }
 }
@@ -361,33 +371,54 @@ async function fetchAndCacheModelsDevData(
   now: number,
 ): Promise<ModelsDevData | null> {
   if (isOfflineMode()) {
+    processLog("info", "Model catalog loaded from disk", { reason: "offline_mode" });
     return loadFromDiskCache(cache, now + CACHE_TTL_MS);
   }
 
   const fresh = await loadFreshDiskCache(cache, now);
   if (fresh !== null) {
+    processLog("debug", "Model catalog loaded from disk", { reason: "disk_cache_fresh" });
     return fresh;
   }
 
+  const fetchStartedAt = Date.now();
   try {
     const response = await fetch(cache.sourceUrl, {
       headers: { Accept: "application/json" },
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
     if (!response.ok) {
+      processLog("warn", "Model catalog fetch failed; falling back to disk", {
+        reason: "http_status",
+        status: response.status,
+        durationMs: Date.now() - fetchStartedAt,
+      });
       return loadFromDiskCache(cache, now + CACHE_TTL_MS);
     }
 
     const api = (await response.json()) as ModelsDevApi;
     if (!api || typeof api !== "object") {
+      processLog("warn", "Model catalog fetch failed; falling back to disk", {
+        reason: "invalid_payload",
+        durationMs: Date.now() - fetchStartedAt,
+      });
       return loadFromDiskCache(cache, now + CACHE_TTL_MS);
     }
 
     cache.data = buildData(api);
     cache.expiry = now + CACHE_TTL_MS;
+    processLog("info", "Model catalog fetched", {
+      providers: Object.keys(api).length,
+      durationMs: Date.now() - fetchStartedAt,
+    });
     await writeDiskCache(api, cache.path);
     return cache.data;
-  } catch {
+  } catch (error) {
+    processLog("warn", "Model catalog fetch failed; falling back to disk", {
+      reason: "request_failed",
+      ...errorLogFields(error),
+      durationMs: Date.now() - fetchStartedAt,
+    });
     return loadFromDiskCache(cache, now + CACHE_TTL_MS);
   }
 }

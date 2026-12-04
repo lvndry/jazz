@@ -12,7 +12,7 @@ import { AgentConfigServiceTag } from "@/core/interfaces/agent-config";
 import { LoggerServiceTag } from "@/core/interfaces/logger";
 import { deliverWorkflowResult, notifyWorkflowNotRun } from "@/core/notify/workflow-delivery";
 import { normalizeCronExpression } from "@/core/utils/cron";
-import { toError } from "@/core/utils/errors";
+import { errorLogFields, toError } from "@/core/utils/errors";
 import {
   lastCompletedRunAt,
   loadRunHistory,
@@ -157,10 +157,19 @@ function formatAgentRunId(entry: ScheduledWorkflow, now: Date): string {
  */
 export function getCatchUpCandidates() {
   return Effect.gen(function* () {
+    const logger = yield* LoggerServiceTag;
     const scheduler = yield* SchedulerServiceTag;
     const workflowService = yield* WorkflowServiceTag;
 
-    const scheduled = yield* scheduler.listScheduled().pipe(Effect.catch(() => Effect.succeed([])));
+    const scheduled = yield* scheduler
+      .listScheduled()
+      .pipe(
+        Effect.catch((error) =>
+          logger
+            .warn("Catch-up check skipped: schedules could not be listed", errorLogFields(error))
+            .pipe(Effect.as([] as readonly ScheduledWorkflow[])),
+        ),
+      );
     if (scheduled.length === 0) {
       return [];
     }
@@ -177,6 +186,10 @@ export function getCatchUpCandidates() {
         .pipe(Effect.catch(() => Effect.succeed(undefined)));
 
       if (!workflow) {
+        yield* logger.debug("Catch-up candidate skipped", {
+          schedule: scheduleId(entry),
+          reason: "workflow_not_found",
+        });
         continue;
       }
 
@@ -187,12 +200,22 @@ export function getCatchUpCandidates() {
         now,
         snapshot?.lastRunStatus,
       );
+      yield* logger.debug("Catch-up decision", {
+        schedule: scheduleId(entry),
+        shouldRun: decision.shouldRun,
+        reason: decision.reason,
+        lastRunStatus: snapshot?.lastRunStatus,
+      });
 
       if (decision.shouldRun) {
         candidates.push({ entry, workflow, decision });
       }
     }
 
+    yield* logger.info("Catch-up candidates found", {
+      scheduled: scheduled.length,
+      candidates: candidates.length,
+    });
     return candidates;
   });
 }
@@ -232,13 +255,18 @@ export function claimWorkflowRuns(
     const known: Array<{ readonly entry: ScheduledWorkflow; readonly workflow: WorkflowMetadata }> =
       [];
     for (const entry of entries) {
-      const workflow = yield* workflowService
-        .getWorkflow(entry.workflowName)
-        .pipe(Effect.catch(() => Effect.succeed(undefined)));
+      const workflow = yield* workflowService.getWorkflow(entry.workflowName).pipe(
+        Effect.catch((error) =>
+          logger
+            .warn("Catch-up skipped: workflow not found", {
+              workflow: entry.workflowName,
+              schedule: scheduleId(entry),
+              ...errorLogFields(error),
+            })
+            .pipe(Effect.as(undefined)),
+        ),
+      );
       if (workflow === undefined) {
-        yield* logger.warn("Catch-up skipped: workflow not found", {
-          workflow: entry.workflowName,
-        });
         continue;
       }
       known.push({ entry, workflow });
@@ -249,6 +277,7 @@ export function claimWorkflowRuns(
 
     const now = new Date();
     let historyAtClaim: readonly WorkflowRunRecord[] = [];
+    const decisions: Array<{ readonly schedule: string; readonly reason: string }> = [];
     const added = yield* recordRunsUnderLock((history) => {
       historyAtClaim = history;
       const lastRunMap = getLastRunSnapshot(history);
@@ -262,6 +291,7 @@ export function claimWorkflowRuns(
           snapshot?.lastRunStatus,
           options.ignoreCatchUpSetting === true,
         );
+        decisions.push({ schedule: scheduleId(entry), reason: decision.reason });
         if (decision.shouldRun) {
           records.push({
             workflowName: entry.workflowName,
@@ -285,11 +315,15 @@ export function claimWorkflowRuns(
       return records;
     }, now);
 
+    for (const decision of decisions) {
+      yield* logger.debug("Scheduled workflow slot decision", decision);
+    }
     const claims: ClaimedWorkflowRun[] = [];
     for (const record of added) {
       if (record.status === "skipped") {
         yield* logger.info("Scheduled workflow slot skipped", {
           schedule: runScheduleKey(record),
+          runId: record.id,
           reason: "missed window",
         });
         continue;
@@ -298,6 +332,14 @@ export function claimWorkflowRuns(
       if (match !== undefined) {
         claims.push({ ...match, record, history: historyAtClaim });
       }
+    }
+    if (claims.length > 0) {
+      yield* logger.info("Scheduled workflow slots claimed", {
+        considered: known.length,
+        claimed: claims.length,
+        runIds: claims.map((claim) => claim.record.id),
+        ignoreCatchUpSetting: options.ignoreCatchUpSetting === true,
+      });
     }
     return claims;
   });
@@ -326,7 +368,9 @@ export function runClaimedWorkflow(claim: ClaimedWorkflowRun) {
         Effect.catch((error) =>
           logger.warn("Workflow run record could not be updated", {
             workflow: entry.workflowName,
-            error: toError(error).message,
+            runId: record.id,
+            status: update.status,
+            ...errorLogFields(error),
           }),
         ),
       );
@@ -357,7 +401,9 @@ export function runClaimedWorkflow(claim: ClaimedWorkflowRun) {
     yield* logger.info("Running workflow catch-up", {
       schedule: scheduleId(entry),
       agent: entry.agent,
+      runId: record.id,
     });
+    const runStartedAt = Date.now();
 
     const approval = resolveWorkflowApprovalPolicy(workflow);
     if (!approval.ok) {
@@ -400,6 +446,13 @@ export function runClaimedWorkflow(claim: ClaimedWorkflowRun) {
           : Effect.succeed(response);
       }),
       Effect.tap(() => finish({ status: "completed" })),
+      Effect.tap(() =>
+        logger.info("Workflow catch-up run completed", {
+          schedule: scheduleId(entry),
+          runId: record.id,
+          durationMs: Date.now() - runStartedAt,
+        }),
+      ),
       Effect.tap((response) =>
         deliverWorkflowResult({
           config: notifyConfig,
@@ -413,7 +466,10 @@ export function runClaimedWorkflow(claim: ClaimedWorkflowRun) {
       Effect.catch((error) =>
         logger.warn("Catch-up run failed", {
           workflow: entry.workflowName,
-          error: toError(error).message,
+          schedule: scheduleId(entry),
+          runId: record.id,
+          durationMs: Date.now() - runStartedAt,
+          ...errorLogFields(error),
         }),
       ),
     );
@@ -431,7 +487,14 @@ export function runCatchUpForWorkflows(entries: readonly ScheduledWorkflow[]) {
   }
   return claimWorkflowRuns(entries).pipe(
     Effect.flatMap((claims) => Effect.forEach(claims, runClaimedWorkflow, { discard: true })),
-    Effect.catch(() => Effect.void),
+    Effect.catch((error) =>
+      Effect.flatMap(LoggerServiceTag, (logger) =>
+        logger.warn("Workflow catch-up aborted", {
+          entries: entries.length,
+          ...errorLogFields(error),
+        }),
+      ),
+    ),
   );
 }
 
@@ -443,8 +506,17 @@ export function runCatchUpForWorkflows(entries: readonly ScheduledWorkflow[]) {
  */
 export function claimInProcessScheduledWorkflows() {
   return Effect.gen(function* () {
+    const logger = yield* LoggerServiceTag;
     const scheduler = yield* SchedulerServiceTag;
-    const scheduled = yield* scheduler.listScheduled().pipe(Effect.catch(() => Effect.succeed([])));
+    const scheduled = yield* scheduler
+      .listScheduled()
+      .pipe(
+        Effect.catch((error) =>
+          logger
+            .warn("Scheduler tick skipped: schedules could not be listed", errorLogFields(error))
+            .pipe(Effect.as([] as readonly ScheduledWorkflow[])),
+        ),
+      );
     if (scheduled.length === 0) {
       return [] as ClaimedWorkflowRun[];
     }

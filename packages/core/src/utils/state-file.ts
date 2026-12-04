@@ -20,8 +20,10 @@
  */
 
 import * as nodeFs from "node:fs/promises";
+import * as path from "node:path";
 import { Effect } from "effect";
 import type { z } from "zod";
+import { logWhenProvided } from "@/core/interfaces/logger";
 import { toError } from "@/core/utils/errors";
 import { isRecord } from "@/core/utils/is-record";
 import { quarantineCorruptFile, writeFileStringAtomic } from "@/core/utils/storage";
@@ -73,10 +75,18 @@ export class CorruptStateFileError extends Error {
   }
 }
 
+/** Why a state file is unreadable, as a value safe to log (the reason text can quote content). */
+export type CorruptStateFileCategory =
+  "invalid_json" | "invalid_schema_version" | "invalid_content";
+
 /** What a state file's text decodes to, before anything is done about it. */
 export type DecodedStateFile<Content> =
   | { readonly status: "ok"; readonly content: Content }
-  | { readonly status: "corrupt"; readonly reason: string }
+  | {
+      readonly status: "corrupt";
+      readonly reason: string;
+      readonly category: CorruptStateFileCategory;
+    }
   | { readonly status: "newer"; readonly error: NewerStateFileError };
 
 /**
@@ -93,14 +103,22 @@ export function decodeStateFile<Content>(
   try {
     document = JSON.parse(raw);
   } catch (error) {
-    return { status: "corrupt", reason: `invalid JSON (${toError(error).message})` };
+    return {
+      status: "corrupt",
+      reason: `invalid JSON (${toError(error).message})`,
+      category: "invalid_json",
+    };
   }
   const version =
     isRecord(document) && document["schemaVersion"] !== undefined
       ? document["schemaVersion"]
       : undefined;
   if (version !== undefined && (!Number.isSafeInteger(version) || (version as number) < 1)) {
-    return { status: "corrupt", reason: "invalid schemaVersion" };
+    return {
+      status: "corrupt",
+      reason: "invalid schemaVersion",
+      category: "invalid_schema_version",
+    };
   }
   if (typeof version === "number" && version > kind.schemaVersion) {
     return {
@@ -111,7 +129,7 @@ export function decodeStateFile<Content>(
   const parsed = kind.parse(document, version as number | undefined);
   return parsed.ok
     ? { status: "ok", content: parsed.content }
-    : { status: "corrupt", reason: parsed.error };
+    : { status: "corrupt", reason: parsed.error, category: "invalid_content" };
 }
 
 /** The text a state file holds for `content`, stamped with the kind's `schemaVersion`. */
@@ -151,8 +169,20 @@ export function readStateFile<Content>(
       return decoded.content;
     }
     if (decoded.status === "newer") {
+      yield* logWhenProvided("warn", "State file written by a newer Jazz refused", {
+        kind: kind.noun,
+        file: path.basename(filePath),
+        fileSchemaVersion: decoded.error.schemaVersion,
+        supportedSchemaVersion: kind.schemaVersion,
+      });
       return yield* Effect.fail(decoded.error);
     }
+    yield* logWhenProvided("warn", "Corrupt state file found", {
+      kind: kind.noun,
+      file: path.basename(filePath),
+      category: decoded.category,
+      action: options.onCorrupt,
+    });
     if (options.onCorrupt === "fail") {
       return yield* Effect.fail(new CorruptStateFileError(filePath, decoded.reason));
     }

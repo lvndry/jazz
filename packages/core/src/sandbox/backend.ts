@@ -20,6 +20,7 @@ import { spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { processLog } from "@/core/utils/process-log";
 import { type BwrapDeviceMode, SANDBOX_EXEC_PATH, bwrapArgv, seatbeltArgv } from "./launchers";
 import { canonicalizePath } from "./write-policy";
 
@@ -265,7 +266,16 @@ let cachedStatus: ConfinementStatus | undefined;
 
 /** The process's confinement status, probed on first use and cached for the rest of the run. */
 export function getConfinementStatus(): ConfinementStatus {
-  cachedStatus ??= probeConfinement({ platform: process.platform });
+  if (cachedStatus === undefined) {
+    const probeStartedAt = Date.now();
+    cachedStatus = probeConfinement({ platform: process.platform });
+    processLog(cachedStatus.level === "none" ? "warn" : "info", "Write confinement probed", {
+      level: cachedStatus.level,
+      backend: cachedStatus.backend,
+      ...(cachedStatus.devices !== undefined ? { devices: cachedStatus.devices } : {}),
+      durationMs: Date.now() - probeStartedAt,
+    });
+  }
   return cachedStatus;
 }
 

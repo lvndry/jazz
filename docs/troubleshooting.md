@@ -171,6 +171,23 @@ with launchd runs missed sleep slots once on wake; cron skips them. The next int
 `jazz` offers to catch up on missed runs. With `scheduler.mode` set to `in-process`, nothing runs unless
 the daemon is up. See [Scheduled runs](./surfaces/scheduled.md).
 
+`jazz.log` records what the scheduler decided. With `logging.level: debug`, every schedule's
+decision is logged too.
+
+| Log line                                     | Means                                                                    |
+| -------------------------------------------- | ------------------------------------------------------------------------ |
+| `Workflow schedule installed`                | The schedule was written, with the scheduler that runs it                |
+| `Schedule metadata skipped`                  | A file under `~/.jazz/schedules/` could not be read, so it is not listed |
+| `Catch-up candidates found`                  | How many scheduled workflows missed a run and are offered for catch-up   |
+| `Scheduled workflow slots claimed`           | Which runs this process started, by run id                               |
+| `Scheduled workflow slot skipped`            | A slot missed by more than its catch-up window was recorded as skipped   |
+| `Abandoned workflow runs marked interrupted` | A run's process exited before it finished                                |
+| `Catch-up run failed`                        | The run started and failed; the error kind is logged                     |
+| `Markdown definition skipped`                | A `WORKFLOW.md` or `SKILL.md` is unreadable or missing `name`            |
+| `Spend cap blocked unattended run`           | A spend cap refused the run, naming the cap's scope and period           |
+| `Stale file lock reclaimed`                  | A lock left by a process that died was taken over                        |
+| `Corrupt state file quarantined`             | An unreadable state file was moved aside to `<file>.corrupt-<time>`      |
+
 ## Reporting a bug
 
 Open an [issue](https://github.com/lvndry/jazz/issues) with `jazz --version`, your operating

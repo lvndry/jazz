@@ -29,12 +29,15 @@
 import * as path from "node:path";
 import { Effect } from "effect";
 import { z } from "zod";
+import { logWhenProvided } from "@/core/interfaces/logger";
 import { NotificationServiceTag } from "@/core/interfaces/notification";
 import type { AppConfig } from "@/core/types/config";
 import type { NotifyTarget, NotifyTargetKind } from "@/core/types/notify";
 import { DeliveryStateSchema, type DeliveryState, hasStoppedRetrying } from "@/core/utils/delivery";
+import { errorLogFields } from "@/core/utils/errors";
 import { isRecord } from "@/core/utils/is-record";
 import { getJazzHomeDirectory } from "@/core/utils/paths";
+import { processLog } from "@/core/utils/process-log";
 import { readStateFile, type StateFileKind, writeStateFile } from "@/core/utils/state-file";
 import { withLock } from "@/core/utils/storage";
 import { type NotifyEvent, NotifyEventSchema, upgradeStoredNotifyEvent } from "./events";
@@ -109,6 +112,10 @@ export const OUTBOX_FILE_KIND: StateFileKind<OutboxItem[]> = {
       process.stderr.write(
         `[jazz] Dropped ${dropped.length} unreadable queued notification(s): ${dropped.join("; ")}\n`,
       );
+      processLog("warn", "Unreadable queued notifications dropped", {
+        dropped: dropped.length,
+        kept: items.length,
+      });
     }
     return { ok: true, content: items };
   },
@@ -383,7 +390,18 @@ export function enqueueNotification(
       desktopAvailable ? [] : targets.filter(isImplicitDesktopTarget).map((target) => target.name),
     );
     const chosen = routed.targets.filter((name) => !skipped.has(name));
+    const routing = {
+      kind: event.kind,
+      routed: routed.targets.length,
+      missing,
+      skippedDesktop: routed.targets.filter((name) => skipped.has(name)).length,
+      deduped: options.dedupeKey !== undefined,
+    };
     if (chosen.length === 0) {
+      yield* logWhenProvided("debug", "Notification not queued", {
+        ...routing,
+        reason: routed.targets.length === 0 ? "no_target_routes" : "desktop_unavailable",
+      });
       return { queued: [], missing, duplicate: false };
     }
     const home = options.home ?? getJazzHomeDirectory();
@@ -394,8 +412,19 @@ export function enqueueNotification(
         ? { ...(yield* appendToEach(baseDirectory, chosen, event, now)), duplicate: false }
         : yield* appendOncePerKey(home, baseDirectory, chosen, event, options.dedupeKey, now);
     if (report.failures.length > 0) {
+      yield* logWhenProvided("warn", "Notification could not be queued on every target", {
+        ...routing,
+        queued: report.queued,
+        failedTargets: report.failures.map((failure) => failure.target),
+        errorTags: report.failures.map((failure) => errorLogFields(failure.error).errorTag),
+      });
       return yield* Effect.fail(new NotificationQueueError(report.queued, report.failures));
     }
+    yield* logWhenProvided("debug", "Notification queued", {
+      ...routing,
+      queued: report.queued,
+      duplicate: report.duplicate,
+    });
     return { queued: report.queued, missing, duplicate: report.duplicate };
   });
 }

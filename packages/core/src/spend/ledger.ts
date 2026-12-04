@@ -30,10 +30,12 @@ import * as nodeFs from "node:fs/promises";
 import * as path from "node:path";
 import { Effect } from "effect";
 import { z } from "zod";
+import { logWhenProvided } from "@/core/interfaces/logger";
 import { toError } from "@/core/utils/errors";
 import { getJazzHomeDirectory } from "@/core/utils/paths";
 import { stateDirectoryMode, stateFileMode } from "@/core/utils/private-mode";
 import { isProcessAlive } from "@/core/utils/process";
+import { processLog } from "@/core/utils/process-log";
 import { readStateFile, type StateFileKind, writeStateFile } from "@/core/utils/state-file";
 import { isValidStorageKey, withLock, writeFileStringAtomic } from "@/core/utils/storage";
 import { SPEND_SOURCES, type SpendSource } from "./sources";
@@ -406,6 +408,7 @@ function compactLocked(home: string, today: string): Effect.Effect<void, Error> 
       delete next[day];
     }
     const compacted: string[] = [];
+    const unreadableDays: string[] = [];
     for (const day of stale) {
       if (next[day] !== undefined) {
         compacted.push(day);
@@ -417,6 +420,7 @@ function compactLocked(home: string, today: string): Effect.Effect<void, Error> 
       });
       const parsed = parseDayFile(content ?? "");
       if (parsed.entries.length === 0 && parsed.unreadable > 0) {
+        unreadableDays.push(day);
         continue;
       }
       next[day] = parsed.entries.reduce(addEntryToDay, EMPTY_DAY);
@@ -427,6 +431,16 @@ function compactLocked(home: string, today: string): Effect.Effect<void, Error> 
       yield* Effect.tryPromise({
         try: () => nodeFs.rm(path.join(daysDirectory(home), `${day}.jsonl`), { force: true }),
         catch: toError,
+      });
+    }
+    yield* logWhenProvided("debug", "Spend ledger compacted", {
+      compactedDays: compacted.length,
+      expiredDays: expired.length,
+    });
+    if (unreadableDays.length > 0) {
+      yield* logWhenProvided("warn", "Spend ledger day files left uncompacted", {
+        days: unreadableDays,
+        reason: "every_line_unreadable",
       });
     }
   });
@@ -568,6 +582,7 @@ async function liveInFlightRuns(home: string, now: number): Promise<InFlightRun[
     throw error;
   }
   const live: InFlightRun[] = [];
+  let dropped = 0;
   for (const name of names.filter((candidate) => candidate.endsWith(".json"))) {
     const filePath = path.join(inFlightDirectory(home), name);
     const content = await readFileOrUndefined(filePath);
@@ -578,8 +593,16 @@ async function liveInFlightRuns(home: string, now: number): Promise<InFlightRun[
     if (run !== undefined && isLive(run, now)) {
       live.push(run);
     } else {
+      dropped += 1;
       await nodeFs.rm(filePath, { force: true });
     }
+  }
+  if (dropped > 0) {
+    processLog("info", "Stale spend reservations dropped", {
+      dropped,
+      live: live.length,
+      reason: "unreadable_or_owner_gone_or_expired",
+    });
   }
   return live;
 }
