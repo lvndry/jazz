@@ -14,11 +14,13 @@ interface WorkflowStep {
 
 interface WorkflowJob {
   readonly if: string;
+  readonly permissions?: unknown;
   readonly steps: readonly WorkflowStep[];
 }
 
 interface GateWorkflow {
   readonly on: Readonly<Record<string, { readonly types: readonly string[] }>>;
+  readonly permissions: Readonly<Record<string, string>>;
   readonly jobs: { readonly gate: WorkflowJob; readonly close: WorkflowJob };
 }
 
@@ -29,24 +31,21 @@ const workflow = Bun.YAML.parse(
 const sameRepositoryGuard = "github.event.pull_request.head.repo.full_name == github.repository";
 
 /**
- * Full job conditions, compared exactly: a substring check would still pass if an `||` branch
- * let fork or bot events through.
+ * Full job conditions, compared exactly after collapsing whitespace: a substring check would still
+ * pass if an `||` branch let fork or bot events through.
  */
 const expectedJobConditions = {
   gate: [
-    "github.event.action != 'closed' &&",
-    "github.event.pull_request.draft == false &&",
-    `${sameRepositoryGuard} &&`,
+    "github.event.action != 'closed'",
+    "github.event.pull_request.draft == false",
+    sameRepositoryGuard,
     "github.event.sender.type != 'Bot'",
-  ],
-  close: [`github.event.action == 'closed' && ${sameRepositoryGuard}`],
+  ].join(" && "),
+  close: `github.event.action == 'closed' && ${sameRepositoryGuard}`,
 } as const;
 
-function conditionLines(condition: string): string[] {
-  return condition
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+function canonicalExpression(expression: string): string {
+  return expression.trim().replace(/\s+/g, " ");
 }
 
 describe("jazz-review-gate.yml", () => {
@@ -59,6 +58,17 @@ describe("jazz-review-gate.yml", () => {
       "reopened",
       "synchronize",
     ]);
+  });
+
+  test("grants the token only what dispatching and cancelling reviews needs", () => {
+    expect(workflow.permissions).toEqual({
+      contents: "read",
+      actions: "write",
+      "pull-requests": "write",
+      issues: "write",
+    });
+    expect(workflow.jobs.gate.permissions).toBeUndefined();
+    expect(workflow.jobs.close.permissions).toBeUndefined();
   });
 
   test.each(["gate", "close"] as const)(
@@ -77,9 +87,7 @@ describe("jazz-review-gate.yml", () => {
   test.each(["gate", "close"] as const)(
     "%s job runs only for same-repository pull requests",
     (jobName) => {
-      expect(conditionLines(workflow.jobs[jobName].if)).toEqual([
-        ...expectedJobConditions[jobName],
-      ]);
+      expect(canonicalExpression(workflow.jobs[jobName].if)).toBe(expectedJobConditions[jobName]);
     },
   );
 });
