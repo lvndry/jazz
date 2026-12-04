@@ -52,12 +52,12 @@ function conditionLines(condition: string): string[] {
 describe("jazz-review-gate.yml", () => {
   test("triggers on pull_request only, for every activity the gate and close jobs handle", () => {
     expect(Object.keys(workflow.on)).toEqual(["pull_request"]);
-    expect(workflow.on["pull_request"]?.types).toEqual([
-      "opened",
-      "reopened",
-      "ready_for_review",
-      "synchronize",
+    expect([...(workflow.on["pull_request"]?.types ?? [])].sort()).toEqual([
       "closed",
+      "opened",
+      "ready_for_review",
+      "reopened",
+      "synchronize",
     ]);
   });
 
