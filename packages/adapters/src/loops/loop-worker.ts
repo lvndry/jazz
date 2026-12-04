@@ -14,6 +14,7 @@ import {
   claimLoopRun,
   endLoopRequest,
   isLoopDue,
+  loopLimitReached,
   loopRunCaps,
   loopRunPrompt,
   settleLoopRun,
@@ -39,9 +40,14 @@ import { nextCycleBlockedBySpend } from "@jazz/core/spend/run-accounting";
 import type { ChatMessage } from "@jazz/core/types/message";
 import { getJazzInstanceId } from "@jazz/core/utils/instance-id";
 import { currentProcessOwner } from "@jazz/core/utils/process";
-import { Cause, Effect, Fiber } from "effect";
+import { Effect, Fiber } from "effect";
 import { withConversationTurn } from "@/adapters/history/conversation-lease";
 import { claimOwnerStatus, inFlight } from "@/adapters/runs/runs-in-flight";
+import {
+  causeLogFields,
+  errorLogFields,
+  refusedWriteReason,
+} from "@/adapters/runs/worker-log-fields";
 import {
   loadConversationOrNull,
   saveRunTranscript,
@@ -53,17 +59,27 @@ function writeLoop(loop: LoopRecord, next: LoopRecordInput, purpose: string) {
   return Effect.gen(function* () {
     const loops = yield* LoopStoreTag;
     const logger = yield* LoggerServiceTag;
-    return yield* loops.compareAndSet(loop.loopId, loop.version, next).pipe(
-      Effect.map((saved): LoopRecord | undefined => saved),
-      Effect.catch((error) =>
-        logger
-          .warn(`Could not update loop to ${purpose}`, {
-            loopId: loop.loopId,
-            error: error.message,
-          })
-          .pipe(Effect.as(undefined)),
-      ),
-    );
+    const written = yield* loops.compareAndSet(loop.loopId, loop.version, next).pipe(Effect.result);
+    if (written._tag === "Success") {
+      yield* logger.debug("Loop updated", {
+        loopId: loop.loopId,
+        purpose,
+        from: loop.state.kind,
+        to: next.state.kind,
+        version: written.success.version,
+      });
+      return written.success;
+    }
+    const stored = yield* loops.get(loop.loopId);
+    yield* logger.warn("Loop update refused", {
+      loopId: loop.loopId,
+      purpose,
+      from: loop.state.kind,
+      to: next.state.kind,
+      reason: refusedWriteReason(stored, loop.version),
+      ...errorLogFields(written.failure),
+    });
+    return undefined;
   });
 }
 
@@ -71,11 +87,28 @@ function writeLoop(loop: LoopRecord, next: LoopRecordInput, purpose: string) {
 function settle(loopId: string, runId: string, end: LoopRunEnd) {
   return Effect.gen(function* () {
     const loops = yield* LoopStoreTag;
+    const logger = yield* LoggerServiceTag;
     const loop = yield* loops.get(loopId);
     if (loop?.run?.runId !== runId) {
+      yield* logger.debug("Loop run settle skipped", {
+        loopId,
+        runId,
+        reason: loop === undefined ? "loop-missing" : "run-moved-on",
+      });
       return;
     }
-    yield* writeLoop(loop, settleLoopRun(loop, end, new Date()), "settle its run");
+    const next = settleLoopRun(loop, end, new Date());
+    yield* logger.info("Loop run settled", {
+      loopId,
+      runId,
+      outcome: end.outcome,
+      endRequested: end.endRequested !== undefined,
+      spendKnown: end.spend !== undefined,
+      from: loop.state.kind,
+      to: next.state.kind,
+      runs: next.usage.runs,
+    });
+    yield* writeLoop(loop, next, "settle its run");
   });
 }
 
@@ -89,9 +122,16 @@ function spendOf(runId: string) {
 
 function runLoop(loop: LoopRecord, runId: string) {
   return Effect.gen(function* () {
+    const logger = yield* LoggerServiceTag;
     const agents = yield* AgentServiceTag;
     const agent = yield* agents.getAgent(loop.agentId).pipe(Effect.result);
     if (agent._tag === "Failure") {
+      yield* logger.warn("Loop agent unavailable", {
+        loopId: loop.loopId,
+        runId,
+        agentId: loop.agentId,
+        ...errorLogFields(agent.failure),
+      });
       yield* settle(loop.loopId, runId, {
         outcome: "failed",
         text: `Its agent ${loop.agentId} no longer exists.`,
@@ -103,6 +143,11 @@ function runLoop(loop: LoopRecord, runId: string) {
       .setCwd({ agentId: loop.agentId, conversationId: loop.conversationId }, loop.workingDirectory)
       .pipe(Effect.result);
     if (placed._tag === "Failure") {
+      yield* logger.warn("Loop working directory unavailable", {
+        loopId: loop.loopId,
+        runId,
+        ...errorLogFields(placed.failure),
+      });
       yield* settle(loop.loopId, runId, {
         outcome: "failed",
         text: `Its directory, ${loop.workingDirectory}, is gone or unreadable.`,
@@ -111,6 +156,11 @@ function runLoop(loop: LoopRecord, runId: string) {
     }
     const caps = loopRunCaps(loop);
     if (caps.kind === "limit") {
+      yield* logger.info("Loop run blocked by its budget", {
+        loopId: loop.loopId,
+        runId,
+        limit: caps.limit,
+      });
       yield* settle(loop.loopId, runId, {
         outcome: "failed",
         text: `Its ${caps.limit} budget was used up before the run started.`,
@@ -124,6 +174,14 @@ function runLoop(loop: LoopRecord, runId: string) {
       loop.conversationId,
       Effect.gen(function* () {
         const prior = yield* loadConversationOrNull(loop.agentId, loop.conversationId);
+        yield* logger.info("Loop run started", {
+          loopId: loop.loopId,
+          runId,
+          agentId: loop.agentId,
+          conversationId: loop.conversationId,
+          priorMessages: prior?.messages.length ?? 0,
+        });
+        const runStartedAt = Date.now();
         const outcome = yield* runToOutcome(
           AgentRunner.run({
             agent: agent.success,
@@ -140,8 +198,21 @@ function runLoop(loop: LoopRecord, runId: string) {
             origin: { source: "loop", name: loop.name },
           }),
         );
+        yield* logger.info("Loop run ended", {
+          loopId: loop.loopId,
+          runId,
+          outcome: outcome.kind,
+          durationMs: Date.now() - runStartedAt,
+        });
         yield* finishLoopRun(loop, runId, prior, outcome);
       }),
+      {
+        onBusy: logger.info("Loop run waiting for its conversation", {
+          loopId: loop.loopId,
+          runId,
+          conversationId: loop.conversationId,
+        }),
+      },
     );
   });
 }
@@ -178,9 +249,11 @@ function finishLoopRun(
       messages,
     }).pipe(
       Effect.catch((error) =>
-        logger.warn("Could not save the loop transcript", {
+        logger.warn("Loop transcript not saved", {
           loopId: loop.loopId,
-          error: error.message,
+          conversationId: loop.conversationId,
+          messageCount: messages.length,
+          ...errorLogFields(error),
         }),
       ),
     );
@@ -206,13 +279,23 @@ function settleClaim(loop: LoopRecord) {
       return;
     }
     const runs = yield* RunStoreTag;
+    const logger = yield* LoggerServiceTag;
     const run = yield* runs.get(claim.runId);
     const runOwner = run?.state.kind === "working" ? run.state.owner : undefined;
     const status = claimOwnerStatus(runOwner ?? claim.owner, claim.runId);
     if (status === "alive") {
+      yield* logger.debug("Loop skipped", {
+        loopId: loop.loopId,
+        runId: claim.runId,
+        reason: "run-in-flight",
+      });
       return;
     }
     if (status === "unverifiable") {
+      yield* logger.warn("Loop run owner unverifiable", {
+        loopId: loop.loopId,
+        runId: claim.runId,
+      });
       yield* writeLoop(
         loop,
         {
@@ -228,24 +311,47 @@ function settleClaim(loop: LoopRecord) {
       return;
     }
     if (run === undefined || run.state.kind === "submitted") {
+      yield* logger.info("Loop run never started", {
+        loopId: loop.loopId,
+        runId: claim.runId,
+        runState: run?.state.kind ?? "missing",
+      });
       yield* settle(loop.loopId, claim.runId, { outcome: "missing" });
       return;
     }
+    yield* logger.debug("Loop claim settling from its run record", {
+      loopId: loop.loopId,
+      runId: run.runId,
+      runState: run.state.kind,
+      stopAfter: claim.stopAfter ?? null,
+    });
     const spend = runSpend(run);
     switch (run.state.kind) {
       case "input-required":
         if (claim.stopAfter !== undefined) {
-          yield* dropParkedRun(loop, run.runId);
+          yield* dropParkedRun(loop, run.runId, "stop-requested");
         }
         return;
       case "working":
+        yield* logger.info("Loop run process stopped", {
+          loopId: loop.loopId,
+          runId: run.runId,
+        });
         yield* runs
           .transition(run.runId, {
             kind: "failed",
             cause: "interrupted",
             error: "the process running it stopped",
           })
-          .pipe(Effect.catch(() => Effect.void));
+          .pipe(
+            Effect.catch((error) =>
+              logger.warn("Loop run not marked interrupted", {
+                loopId: loop.loopId,
+                runId: run.runId,
+                ...errorLogFields(error),
+              }),
+            ),
+          );
         yield* settle(loop.loopId, claim.runId, { outcome: "interrupted", spend });
         return;
       case "completed":
@@ -270,12 +376,24 @@ function settleClaim(loop: LoopRecord) {
 }
 
 /** Cancel a loop's parked run and settle the loop without it, counting what it spent. */
-function dropParkedRun(loop: LoopRecord, runId: string) {
+function dropParkedRun(
+  loop: LoopRecord,
+  runId: string,
+  reason: "stop-requested" | "budget-exhausted",
+) {
   return Effect.gen(function* () {
     const runs = yield* RunStoreTag;
-    yield* runs
-      .transition(runId, { kind: "canceled", at: "parked" })
-      .pipe(Effect.catch(() => Effect.void));
+    const logger = yield* LoggerServiceTag;
+    yield* logger.info("Loop parked run dropped", { loopId: loop.loopId, runId, reason });
+    yield* runs.transition(runId, { kind: "canceled", at: "parked" }).pipe(
+      Effect.catch((error) =>
+        logger.warn("Loop parked run not canceled", {
+          loopId: loop.loopId,
+          runId,
+          ...errorLogFields(error),
+        }),
+      ),
+    );
     yield* settle(loop.loopId, runId, { outcome: "canceled", ...(yield* spendOrNothing(runId)) });
   });
 }
@@ -289,12 +407,19 @@ export function resumeLoopRun(options: ResumeRunOptions) {
   return Effect.gen(function* () {
     const loops = yield* LoopStoreTag;
     const runs = yield* RunStoreTag;
+    const logger = yield* LoggerServiceTag;
     const active = yield* loops.list({ ownerInstanceId: getJazzInstanceId(), states: ["active"] });
     const loop = active.find((candidate) => candidate.run?.runId === options.runId);
     if (loop === undefined) {
       return undefined;
     }
     if (loop.run?.stopAfter !== undefined) {
+      yield* logger.info("Loop run answer refused", {
+        loopId: loop.loopId,
+        runId: options.runId,
+        reason: "stop-requested",
+        stopAfter: loop.run.stopAfter,
+      });
       return {
         kind: "blocked",
         reason: `Loop ${loop.name} was asked to ${loop.run.stopAfter}; its waiting run is dropped instead of answered.`,
@@ -303,12 +428,20 @@ export function resumeLoopRun(options: ResumeRunOptions) {
     const run = yield* runs.get(options.runId);
     const caps = loopRunCaps(loop, run === undefined ? undefined : runSpend(run));
     if (caps.kind === "limit") {
-      yield* dropParkedRun(loop, options.runId);
+      yield* logger.info("Loop run answer refused", {
+        loopId: loop.loopId,
+        runId: options.runId,
+        reason: "budget-exhausted",
+        limit: caps.limit,
+      });
+      yield* dropParkedRun(loop, options.runId, "budget-exhausted");
       return {
         kind: "blocked",
         reason: `Loop ${loop.name} reached its ${caps.limit} budget while waiting, so its run was dropped; \`jazz loop resume ${loop.name}\` extends the budget.`,
       } as const;
     }
+    yield* logger.info("Loop parked run resumed", { loopId: loop.loopId, runId: options.runId });
+    const resumedAt = Date.now();
     const outcome = yield* withConversationTurn(
       loop.agentId,
       loop.conversationId,
@@ -320,11 +453,24 @@ export function resumeLoopRun(options: ResumeRunOptions) {
             const settled = yield* runToOutcome(
               resumeRun({ ...options, ...caps.caps, startedBy: "loop" }),
             );
+            yield* logger.info("Loop resumed run ended", {
+              loopId: loop.loopId,
+              runId: options.runId,
+              outcome: settled.kind,
+              durationMs: Date.now() - resumedAt,
+            });
             yield* finishLoopRun(loop, options.runId, prior, settled);
             return settled;
           }),
         );
       }),
+      {
+        onBusy: logger.info("Loop resumed run waiting for its conversation", {
+          loopId: loop.loopId,
+          runId: options.runId,
+          conversationId: loop.conversationId,
+        }),
+      },
     );
     return { kind: "resumed", owner: { loopId: loop.loopId }, outcome } as const;
   });
@@ -350,11 +496,21 @@ export function runDueLoops(options: { readonly startNew?: boolean } = {}) {
         yield* settleClaim(loop);
         continue;
       }
-      if (!isLoopDue(loop, now) || options.startNew === false) {
+      if (!isLoopDue(loop, now)) {
+        yield* logger.debug("Loop skipped", { loopId: loop.loopId, reason: "not-due" });
+        continue;
+      }
+      if (options.startNew === false) {
+        yield* logger.debug("Loop skipped", { loopId: loop.loopId, reason: "daemon-paused" });
         continue;
       }
       const stopped = stopAtLimit(loop);
       if (stopped !== undefined) {
+        yield* logger.info("Loop stopped at its limit", {
+          loopId: loop.loopId,
+          limit: loopLimitReached(loop) ?? null,
+          to: stopped.state.kind,
+        });
         yield* writeLoop(loop, stopped, "stop it at a limit it reached");
         continue;
       }
@@ -366,6 +522,14 @@ export function runDueLoops(options: { readonly startNew?: boolean } = {}) {
         appConfig: yield* (yield* AgentConfigServiceTag).appConfig,
       });
       if (spendBlock !== undefined) {
+        yield* logger.debug("Loop skipped", {
+          loopId: loop.loopId,
+          reason: "spend-cap",
+          capState: spendBlock.check.kind,
+          capScope: spendBlock.check.scope.kind,
+          capPeriod: spendBlock.check.period,
+          capMeasure: spendBlock.check.measure,
+        });
         continue;
       }
       const runId = randomUUID();
@@ -377,18 +541,40 @@ export function runDueLoops(options: { readonly startNew?: boolean } = {}) {
       if (claimed === undefined) {
         continue;
       }
+      yield* logger.info("Loop run claimed", {
+        loopId: loop.loopId,
+        runId,
+        agentId: loop.agentId,
+        conversationId: loop.conversationId,
+        runs: claimed.usage.runs,
+      });
+      const claimedAt = Date.now();
       started.push(
         yield* inFlight(runId, runLoop(claimed, runId)).pipe(
-          Effect.catchCause((cause) =>
-            logger.warn("Loop run failed to settle", {
+          Effect.tap(() =>
+            logger.info("Loop run finished", {
               loopId: loop.loopId,
-              error: Cause.pretty(cause),
+              runId,
+              durationMs: Date.now() - claimedAt,
+            }),
+          ),
+          Effect.catchCause((cause) =>
+            logger.error("Loop run failed to settle", {
+              loopId: loop.loopId,
+              runId,
+              durationMs: Date.now() - claimedAt,
+              ...causeLogFields(cause),
             }),
           ),
           Effect.forkDetach,
         ),
       );
     }
+    yield* logger.debug("Loop tick", {
+      candidates: candidates.length,
+      started: started.length,
+      startNew: options.startNew !== false,
+    });
     return started;
   });
 }
