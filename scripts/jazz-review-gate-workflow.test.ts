@@ -60,6 +60,10 @@ describe("jazz-review-gate.yml", () => {
     ]);
   });
 
+  test("has only the gate and close jobs", () => {
+    expect(Object.keys(workflow.jobs).sort()).toEqual(["close", "gate"]);
+  });
+
   test("grants the token only what dispatching and cancelling reviews needs", () => {
     expect(workflow.permissions).toEqual({
       contents: "read",
@@ -77,7 +81,7 @@ describe("jazz-review-gate.yml", () => {
       const job = workflow.jobs[jobName];
       const checkouts = job.steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
       expect(checkouts).toHaveLength(1);
-      expect(checkouts[0]?.with).toMatchObject({
+      expect(checkouts[0]?.with).toEqual({
         ref: "${{ github.event.repository.default_branch }}",
         "persist-credentials": false,
       });
