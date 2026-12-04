@@ -17,6 +17,7 @@ import { redactHeldUserSecrets, redactHeldUserSecretsDeep } from "@jazz/core/sec
 import type { LoggingConfig } from "@jazz/core/types/config";
 import { getJazzHomeDirectory } from "@jazz/core/utils/paths";
 import { stateFileMode } from "@jazz/core/utils/private-mode";
+import { setProcessLogWriter } from "@jazz/core/utils/process-log";
 import { Context, Effect, Layer } from "effect";
 import {
   LOG_PRUNE_INTERVAL_MS,
@@ -561,6 +562,12 @@ export function logDebug(message: string, meta?: Record<string, unknown>): void 
   }
   void writeFormattedLogToFile("debug", message, meta);
 }
+
+setProcessLogWriter((level, message, meta) => {
+  if (shouldLog(level)) {
+    writeFormattedLogToFile(level, message, meta);
+  }
+});
 
 /**
  * Shared helper to write a formatted log line to file

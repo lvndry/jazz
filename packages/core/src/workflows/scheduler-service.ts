@@ -16,9 +16,10 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Context, Effect, Layer, Option } from "effect";
-import { toError } from "@/core/utils/errors";
+import { errorLogFields, toError } from "@/core/utils/errors";
 import { stateDirectoryMode, stateFileMode } from "@/core/utils/private-mode";
 import { AgentConfigServiceTag } from "../interfaces/agent-config";
+import { logWhenProvided } from "../interfaces/logger";
 import type { SchedulerMode } from "../types/config";
 import { describeCronSchedule, isValidCronExpression } from "../utils/cron";
 import { getGlobalUserDataDirectory } from "../utils/paths";
@@ -466,13 +467,26 @@ function readStoredSchedules(): Effect.Effect<readonly StoredSchedule[], Error> 
       const content = yield* Effect.tryPromise({
         try: () => fs.readFile(file, "utf-8"),
         catch: toError,
-      }).pipe(Effect.catch(() => Effect.succeed(null)));
+      }).pipe(
+        Effect.catch((error) =>
+          logWhenProvided("warn", "Schedule metadata skipped", {
+            file: name,
+            reason: "unreadable",
+            ...errorLogFields(error),
+          }).pipe(Effect.as(null)),
+        ),
+      );
       if (content === null) {
         continue;
       }
       const parsed = parseScheduledWorkflow(content);
       if (parsed) {
         stored.push({ entry: parsed.entry, file, legacy: parsed.legacy });
+      } else {
+        yield* logWhenProvided("warn", "Schedule metadata skipped", {
+          file: name,
+          reason: "invalid_content",
+        });
       }
     }
     return stored;
@@ -501,18 +515,29 @@ abstract class MetadataScheduler implements SchedulerService {
   schedule(request: ScheduleRequest): Effect.Effect<ScheduledWorkflow, Error> {
     return Effect.gen(
       function* (this: MetadataScheduler) {
+        const startedAt = Date.now();
+        const id = scheduleId(request);
         const schedule = request.schedule.trim();
+        const reject = (reason: string) =>
+          logWhenProvided("info", "Workflow schedule rejected", {
+            schedule: id,
+            scheduler: this.getSchedulerType(),
+            reason,
+          });
         if (schedule.length === 0) {
+          yield* reject("missing_cron");
           return yield* Effect.fail(
             new Error(`Schedule ${scheduleId(request)} has no cron expression`),
           );
         }
         if (!isValidCronExpression(schedule)) {
+          yield* reject("invalid_cron");
           return yield* Effect.fail(
             new Error(`Schedule ${scheduleId(request)} has invalid cron expression: ${schedule}`),
           );
         }
         if (!VALID_SCHEDULE_LABEL.test(request.label)) {
+          yield* reject("invalid_label");
           return yield* Effect.fail(
             new Error(
               `"${request.label}" is not a valid schedule label: use lowercase letters, digits, and hyphens`,
@@ -549,8 +574,23 @@ abstract class MetadataScheduler implements SchedulerService {
             }),
           catch: toError,
         });
+        yield* logWhenProvided("info", "Workflow schedule installed", {
+          schedule: id,
+          scheduler: this.getSchedulerType(),
+          agentId: entry.agent,
+          runAtLoad: stored.runAtLoad,
+          durationMs: Date.now() - startedAt,
+        });
         return stored;
       }.bind(this),
+    ).pipe(
+      Effect.tapError((error) =>
+        logWhenProvided("warn", "Workflow schedule install failed", {
+          schedule: scheduleId(request),
+          scheduler: this.getSchedulerType(),
+          ...errorLogFields(error),
+        }),
+      ),
     );
   }
 
@@ -559,11 +599,26 @@ abstract class MetadataScheduler implements SchedulerService {
       function* (this: MetadataScheduler) {
         const { workflowName, label } = parseScheduleId(id);
         yield* this.removeArtifact(id);
-        yield* Effect.tryPromise({
+        const metadataRemoved = yield* Effect.tryPromise({
           try: () =>
             fs.unlink(this.metadataPath({ workflowName, label: label ?? DEFAULT_SCHEDULE_LABEL })),
           catch: toError,
-        }).pipe(Effect.catch(() => Effect.void));
+        }).pipe(
+          Effect.as(true),
+          Effect.catch((error) =>
+            errorLogFields(error).errorCode === "ENOENT"
+              ? Effect.succeed(false)
+              : logWhenProvided("warn", "Schedule metadata could not be removed", {
+                  schedule: id,
+                  ...errorLogFields(error),
+                }).pipe(Effect.as(false)),
+          ),
+        );
+        yield* logWhenProvided("info", "Workflow schedule removed", {
+          schedule: id,
+          scheduler: this.getSchedulerType(),
+          metadataRemoved,
+        });
       }.bind(this),
     );
   }
@@ -577,7 +632,19 @@ abstract class MetadataScheduler implements SchedulerService {
           return stored.map((record) => record.entry);
         }
         for (const record of legacy) {
-          yield* this.migrateLegacy(record).pipe(Effect.catch(() => Effect.void));
+          yield* this.migrateLegacy(record).pipe(
+            Effect.tap(() =>
+              logWhenProvided("info", "Legacy workflow schedule migrated", {
+                schedule: scheduleId(record.entry),
+              }),
+            ),
+            Effect.catch((error) =>
+              logWhenProvided("warn", "Legacy workflow schedule migration failed", {
+                workflow: record.entry.workflowName,
+                ...errorLogFields(error),
+              }),
+            ),
+          );
         }
         return (yield* readStoredSchedules())
           .filter((record) => !record.legacy)
@@ -640,9 +707,23 @@ class LaunchdScheduler extends MetadataScheduler {
 
   private unloadAndRemove(plistPath: string): Effect.Effect<void, Error> {
     return Effect.gen(function* () {
-      yield* execCommand("launchctl", ["unload", plistPath]).pipe(Effect.catch(() => Effect.void));
+      yield* execCommand("launchctl", ["unload", plistPath]).pipe(
+        Effect.catch((error) =>
+          logWhenProvided("debug", "launchctl unload failed; continuing", {
+            plist: path.basename(plistPath),
+            ...errorLogFields(error),
+          }),
+        ),
+      );
       yield* Effect.tryPromise({ try: () => fs.unlink(plistPath), catch: toError }).pipe(
-        Effect.catch(() => Effect.void),
+        Effect.catch((error) =>
+          errorLogFields(error).errorCode === "ENOENT"
+            ? Effect.void
+            : logWhenProvided("warn", "Launchd plist could not be removed", {
+                plist: path.basename(plistPath),
+                ...errorLogFields(error),
+              }),
+        ),
       );
     });
   }
@@ -691,7 +772,12 @@ class CronScheduler extends MetadataScheduler {
 
   private getCurrentCrontab(): Effect.Effect<string, Error> {
     return execCommand("crontab", ["-l"]).pipe(
-      Effect.catch(() => Effect.succeed("")), // No crontab returns error
+      Effect.catch((error) =>
+        logWhenProvided("debug", "crontab -l failed; treating the crontab as empty", {
+          reason: "no_crontab_or_unreadable",
+          ...errorLogFields(error),
+        }).pipe(Effect.as("")),
+      ),
     );
   }
 
@@ -820,10 +906,18 @@ export const SchedulerServiceLayer = Layer.effect(
     const appConfig = Option.isSome(configServiceOption)
       ? yield* configServiceOption.value.appConfig
       : undefined;
-    const mode =
-      process.env["JAZZ_SCHEDULER"] === "in-process" || appConfig?.scheduler?.mode === "in-process"
-        ? "in-process"
-        : "auto";
-    return createScheduler(mode);
+    const modeSource =
+      process.env["JAZZ_SCHEDULER"] === "in-process"
+        ? "env"
+        : appConfig?.scheduler?.mode === "in-process"
+          ? "config"
+          : "platform";
+    const scheduler = createScheduler(modeSource === "platform" ? "auto" : "in-process");
+    yield* logWhenProvided("debug", "Workflow scheduler selected", {
+      scheduler: scheduler.getSchedulerType(),
+      modeSource,
+      platform: process.platform,
+    });
+    return scheduler;
   }),
 );

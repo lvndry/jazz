@@ -43,3 +43,17 @@ export interface LoggerService {
 }
 
 export const LoggerServiceTag = Context.Service<LoggerService>("LoggerService");
+
+/**
+ * Log through the `LoggerService` when the context provides one, and do nothing otherwise: for
+ * core helpers whose callers (tests, bridges, one-shot commands) do not all provide a logger.
+ */
+export function logWhenProvided(
+  level: "debug" | "info" | "warn" | "error",
+  message: string,
+  meta?: Record<string, unknown>,
+): Effect.Effect<void> {
+  return Effect.flatMap(Effect.serviceOption(LoggerServiceTag), (logger) =>
+    logger._tag === "Some" ? logger.value[level](message, meta) : Effect.void,
+  );
+}

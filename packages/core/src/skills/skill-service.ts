@@ -7,6 +7,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { Context, Effect, Layer, Option, Ref } from "effect";
 import matter from "gray-matter";
+import { logWhenProvided } from "@/core/interfaces/logger";
 import { toError } from "@/core/utils/errors";
 import { PluginRuntimeServiceTag } from "../interfaces/plugin-runtime.js";
 import { loadCachedIndex, mergeByName, scanMarkdownIndex } from "../utils/markdown-index.js";
@@ -183,6 +184,7 @@ export class SkillsLive implements SkillService {
           return mergeByName(pluginSkills, cached);
         }
 
+        const scanStartedAt = Date.now();
         // 1. Get Built-in Skills (shipped with Jazz)
         const builtinSkills = yield* this.getBuiltinSkills();
 
@@ -198,6 +200,15 @@ export class SkillsLive implements SkillService {
         // 5. Merge (Local > Agents > Global > Built-in by name; last arg wins)
         const onDisk = mergeByName(builtinSkills, globalSkills, agentsSkills, localSkills);
         yield* Ref.set(this.skillsListCache, onDisk);
+        yield* logWhenProvided("debug", "Skills discovered", {
+          builtin: builtinSkills.length,
+          global: globalSkills.length,
+          agents: agentsSkills.length,
+          local: localSkills.length,
+          plugin: pluginSkills.length,
+          merged: onDisk.length,
+          durationMs: Date.now() - scanStartedAt,
+        });
 
         // 6. Plugin skills are global and lowest priority: anything else of the same name wins.
         return mergeByName(pluginSkills, onDisk);
@@ -232,6 +243,11 @@ export class SkillsLive implements SkillService {
         const allSkills = yield* this.listSkills();
         const metadata = allSkills.find((skill: SkillMetadata) => skill.name === skillName);
         if (!metadata) {
+          yield* logWhenProvided("info", "Skill load refused", {
+            skill: skillName,
+            reason: "not_found",
+            available: allSkills.length,
+          });
           return yield* Effect.fail(new Error(`Skill not found: ${skillName}`));
         }
 
@@ -243,6 +259,11 @@ export class SkillsLive implements SkillService {
             : [];
           const found = pluginSkills.find((skill) => skill.name === skillName);
           if (!found) {
+            yield* logWhenProvided("warn", "Skill load refused", {
+              skill: skillName,
+              source: "plugin",
+              reason: Option.isSome(runtimeOption) ? "plugin_skill_gone" : "plugin_runtime_absent",
+            });
             return yield* Effect.fail(new Error(`Skill not found: ${skillName}`));
           }
           const pluginContent: SkillContent = {
@@ -272,6 +293,11 @@ export class SkillsLive implements SkillService {
 
         // Cache in memory
         yield* Ref.update(this.loadedSkills, (map) => new Map(map).set(skillName, skillContent));
+        yield* logWhenProvided("debug", "Skill loaded", {
+          skill: skillName,
+          source: metadata.source,
+          bodyChars: skillContent.core.length,
+        });
 
         return skillContent;
       }.bind(this),
@@ -293,6 +319,10 @@ export class SkillsLive implements SkillService {
 
         // Ensure the resolved path is within the skill directory (prevent path traversal)
         if (!sectionPath.startsWith(skillDir + path.sep) && sectionPath !== skillDir) {
+          yield* logWhenProvided("warn", "Skill section refused", {
+            skill: skillName,
+            reason: "path_traversal",
+          });
           return yield* Effect.fail(
             new Error(`Invalid section path: ${sectionName} - path traversal not allowed`),
           );
@@ -302,6 +332,11 @@ export class SkillsLive implements SkillService {
         const allowedExtensions = [".md", ".txt", ".json", ".yaml", ".yml"];
         const ext = path.extname(sectionPath).toLowerCase();
         if (!allowedExtensions.includes(ext)) {
+          yield* logWhenProvided("info", "Skill section refused", {
+            skill: skillName,
+            reason: "extension_not_allowed",
+            extension: ext,
+          });
           return yield* Effect.fail(
             new Error(
               `Invalid section file type: ${ext}. Allowed: ${allowedExtensions.join(", ")}`,

@@ -9,8 +9,9 @@
  */
 
 import { Effect } from "effect";
+import { logWhenProvided } from "@/core/interfaces/logger";
 import type { AppConfig } from "@/core/types/config";
-import { toError } from "@/core/utils/errors";
+import { errorLogFields, toError } from "@/core/utils/errors";
 import { enqueueNotification, notifyTargets } from "./outbox";
 
 function warnMissing(workflow: string, missing: readonly string[]): Effect.Effect<void> {
@@ -21,7 +22,14 @@ function warnMissing(workflow: string, missing: readonly string[]): Effect.Effec
     process.stderr.write(
       `[jazz] Workflow "${workflow}" delivers to ${missing.map((name) => `"${name}"`).join(", ")}, but no such notify target is configured (notify.targets).\n`,
     );
-  });
+  }).pipe(
+    Effect.andThen(
+      logWhenProvided("warn", "Workflow delivery names unknown notify targets", {
+        workflow,
+        missing,
+      }),
+    ),
+  );
 }
 
 function warnQueueFailure(workflow: string, error: unknown): Effect.Effect<void> {
@@ -29,7 +37,14 @@ function warnQueueFailure(workflow: string, error: unknown): Effect.Effect<void>
     process.stderr.write(
       `[jazz] Could not queue the notification for workflow "${workflow}": ${toError(error).message}\n`,
     );
-  });
+  }).pipe(
+    Effect.andThen(
+      logWhenProvided("warn", "Workflow notification could not be queued", {
+        workflow,
+        ...errorLogFields(error),
+      }),
+    ),
+  );
 }
 
 /** Queue a workflow's answer on its `deliver:` targets. Returns the targets it went to. */
@@ -41,7 +56,10 @@ export function deliverWorkflowResult(input: {
   readonly answer: string;
 }): Effect.Effect<readonly string[]> {
   if (input.deliver === undefined || input.deliver.length === 0) {
-    return Effect.succeed([]);
+    return logWhenProvided("debug", "Workflow result not delivered", {
+      workflow: input.workflow,
+      reason: "no_deliver_targets",
+    }).pipe(Effect.as([] as readonly string[]));
   }
   return enqueueNotification(
     notifyTargets(input.config),
