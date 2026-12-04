@@ -14,6 +14,7 @@ import {
   claimBatchFanIn,
   listUndeliveredConversationBatches,
 } from "@jazz/adapters/job-queue-service";
+import { logDebug, logWarning } from "@jazz/adapters/logger";
 import {
   claimWakeTrigger,
   listDueConversationWakeTriggers,
@@ -27,6 +28,7 @@ import { wakeTriggerFireArgs } from "@jazz/core/wake-triggers/wake-trigger-os-sc
 import { finishBatchFanIn, jobBatchDirectory, summarizeBatch } from "@jazz/daemon/job-worker";
 import { wakeTriggerDirectory, wakeTriggerTurnPrompt } from "@jazz/daemon/trigger-runner";
 import { Duration, Effect, FileSystem } from "effect";
+import { errorTypeOf } from "@/cli/utils/error-type";
 
 /** A claimed item, ready to run as the chat's next turn and to be settled with how it ended. */
 export interface ConversationDelivery {
@@ -124,7 +126,16 @@ export function claimOwedDelivery(
     );
     for (const candidate of batches) {
       const batch = yield* claimBatchFanIn(jobBatchDirectory(), agentId, candidate.id).pipe(
-        Effect.catch(() => Effect.succeed(null)),
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            logDebug("Could not claim a finished batch; trying the next", {
+              conversationId,
+              batchId: candidate.id,
+              errorType: errorTypeOf(error),
+            });
+            return null;
+          }),
+        ),
       );
       if (batch === null) {
         continue;
@@ -134,7 +145,19 @@ export function claimOwedDelivery(
         announcement: `Background wait finished: ${batch.reason}`,
         prompt: summarizeBatch(batch, known),
         origin: { source: "job", name: batch.id },
-        settle: (outcome) => finishBatchFanIn(agentId, batch.id, outcome).pipe(Effect.ignore),
+        settle: (outcome) =>
+          finishBatchFanIn(agentId, batch.id, outcome).pipe(
+            Effect.catch((error) =>
+              Effect.sync(() =>
+                logWarning("Could not settle a delivered batch", {
+                  conversationId,
+                  batchId: batch.id,
+                  delivered: outcome.delivered,
+                  errorType: errorTypeOf(error),
+                }),
+              ),
+            ),
+          ),
       } satisfies ConversationDelivery;
     }
 
@@ -145,7 +168,16 @@ export function claimOwedDelivery(
     );
     for (const candidate of triggers) {
       const trigger = yield* claimWakeTrigger(wakeTriggerDirectory(), agentId, candidate.id).pipe(
-        Effect.catch(() => Effect.succeed(undefined)),
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            logDebug("Could not claim a due wake trigger; trying the next", {
+              conversationId,
+              triggerId: candidate.id,
+              errorType: errorTypeOf(error),
+            });
+            return undefined;
+          }),
+        ),
       );
       if (trigger === undefined) {
         continue;
@@ -156,7 +188,16 @@ export function claimOwedDelivery(
         origin: { source: "wake-trigger", name: trigger.id },
         settle: (outcome) =>
           settleWakeTrigger(wakeTriggerDirectory(), agentId, trigger.id, outcome).pipe(
-            Effect.ignore,
+            Effect.catch((error) =>
+              Effect.sync(() =>
+                logWarning("Could not settle a delivered wake trigger", {
+                  conversationId,
+                  triggerId: trigger.id,
+                  delivered: outcome.delivered,
+                  errorType: errorTypeOf(error),
+                }),
+              ),
+            ),
           ),
       } satisfies ConversationDelivery;
     }

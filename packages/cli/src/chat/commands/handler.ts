@@ -12,7 +12,7 @@ import {
   displayConversationTitle,
   loadConversationOrNull,
 } from "@jazz/adapters/history/conversation-history-service";
-import { getLogsDirectory } from "@jazz/adapters/logger";
+import { getLogsDirectory, logDebug } from "@jazz/adapters/logger";
 import { authorizeServer, clearServerAuth, hasStoredAuth } from "@jazz/adapters/mcp/oauth";
 import {
   AgentRunner,
@@ -140,6 +140,7 @@ import { store } from "@/cli/ui/store";
 import { applyTheme, listThemes, themeWarnings, type ThemeListing } from "@/cli/ui/theme";
 import { pickThemeInteractively } from "@/cli/ui/theme-picker-prompt";
 import { getUserThemesDirectory } from "@/cli/ui/themes/registry";
+import { errorTypeOf } from "@/cli/utils/error-type";
 import * as fmt from "@/cli/utils/list-format";
 import { truncate } from "@/cli/utils/string-utils";
 import { reviewMemorySuggestions } from "../../memory-review";
@@ -1468,6 +1469,14 @@ function handleCompactCommand(
       Effect.catch((error) =>
         Effect.gen(function* () {
           compactionFailed = true;
+          const logger = yield* LoggerServiceTag;
+          yield* logger.warn("Manual compaction failed", {
+            conversationId,
+            messages: conversationHistory.length,
+            contextWindow,
+            durationMs: Date.now() - startedAt,
+            errorType: errorTypeOf(error),
+          });
           yield* terminal.error(`Failed to compact history: ${error.message}`);
           return null;
         }),
@@ -1500,6 +1509,15 @@ function handleCompactCommand(
     }
 
     const tokensSaved = outcome.tokensBefore - outcome.tokensAfter;
+    yield* (yield* LoggerServiceTag).info("Manual compaction finished", {
+      conversationId,
+      messagesBefore: conversationHistory.length,
+      messagesAfter: outcome.messages.length,
+      tokensBefore: outcome.tokensBefore,
+      tokensAfter: outcome.tokensAfter,
+      contextWindow,
+      durationMs: Date.now() - startedAt,
+    });
     yield* terminal.success(
       `Compacted ${conversationHistory.length} → ${outcome.messages.length} messages (saved ~${tokensSaved.toLocaleString()} tokens)`,
     );
@@ -3340,8 +3358,18 @@ function getModelContextWindowEffect(
       const meta = await getModelsDevMetadata(modelId, providerId);
       return meta?.contextWindow;
     },
-    catch: () => new Error("Failed to fetch model metadata"),
-  }).pipe(Effect.catch(() => Effect.succeed(undefined)));
+    catch: (error) => error,
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        logDebug("Model context window lookup failed; using the default window", {
+          provider: providerId ?? null,
+          errorType: errorTypeOf(error),
+        });
+        return undefined;
+      }),
+    ),
+  );
 }
 
 /**

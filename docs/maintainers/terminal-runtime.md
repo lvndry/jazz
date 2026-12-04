@@ -54,6 +54,19 @@ fallback diagnostic identifies failure without echoing conversation content.
 The pinned React reconciler also has its own console error callbacks; its public
 root API does not expose a replacement for those diagnostics.
 
+## Reading the renderer in the logs
+
+`jazz.log` says which interface owns the terminal, so a key or paint bug can be
+read against the right input pipeline:
+
+| Log line                                        | Means                                                                                                                      |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `Interface selected`                            | Startup decision: `interface` (fullscreen, ink, plain, quiet) and `fullscreenDeclined` (ci, screen-reader, too-small, ...) |
+| `Terminal renderer mounted`                     | The renderer that took the terminal, with `reason`, `screenReader`, size, chalk `colorLevel`, `TERM` and `TERM_PROGRAM`    |
+| `Fullscreen renderer failed; switching to Ink`  | The fallback above ran; `errorType` is the failure's class, never its message                                              |
+| `Run interrupt requested`                       | A key stopped the running turn: `trigger` (ctrl+c, double-esc, ctrl+enter), `renderer`, `conversationId`, `queuedMessages` |
+| `Ink UI component failed; showing the fallback` | An Ink error boundary caught a render error, with the component stack                                                      |
+
 ## Qualification
 
 The [terminal-output oracle](./terminal-rendering-tests.md) interprets real native

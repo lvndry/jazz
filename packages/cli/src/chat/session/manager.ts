@@ -6,7 +6,7 @@
 
 import { appendFile, mkdir } from "node:fs/promises";
 import path from "node:path";
-import { getLogsDirectory } from "@jazz/adapters/logger";
+import { getLogsDirectory, logWarning } from "@jazz/adapters/logger";
 import {
   FileSystemContextServiceTag,
   type FileSystemContextService,
@@ -17,6 +17,7 @@ import type { ChatMessage } from "@jazz/core/types/message";
 import { conversationLogGroup } from "@jazz/core/utils/log-group";
 import { stateDirectoryMode, stateFileMode } from "@jazz/core/utils/private-mode";
 import { Effect, type FileSystem } from "effect";
+import { errorTypeOf } from "@/cli/utils/error-type";
 
 /**
  * Initialize a chat session by setting up the file system context.
@@ -29,8 +30,15 @@ export function initializeSession(
     const agentKey = { agentId: agent.id, conversationId };
     const fileSystemContext = yield* FileSystemContextServiceTag;
     const logger = yield* LoggerServiceTag;
-    yield* fileSystemContext.setCwd(agentKey, process.cwd()).pipe(Effect.catch(() => Effect.void));
-    yield* logger.info("Agent working directory initialized");
+    yield* fileSystemContext.setCwd(agentKey, process.cwd()).pipe(
+      Effect.catch((error) =>
+        logger.warn("Could not set the conversation's working directory", {
+          ...agentKey,
+          errorType: errorTypeOf(error),
+        }),
+      ),
+    );
+    yield* logger.info("Agent working directory initialized", agentKey);
   });
 }
 
@@ -77,6 +85,17 @@ export function logMessageToSession(
       const line = `[${timestamp}] [${role}] ${content}\n`;
       await appendFile(logFilePath, line, { encoding: "utf8", mode: stateFileMode() });
     },
-    catch: () => undefined, // Silently fail - logging should not break the chat session
-  }).pipe(Effect.catch(() => Effect.void));
+    catch: (error) => error,
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.sync(() =>
+        logWarning("Could not append a message to the conversation log", {
+          agentId,
+          conversationId,
+          role: message.role,
+          errorType: errorTypeOf(error),
+        }),
+      ),
+    ),
+  );
 }

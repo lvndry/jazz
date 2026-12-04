@@ -9,11 +9,13 @@
 
 import { loadConversationOrNull } from "@jazz/adapters/history/conversation-history-service";
 import { listConversationLogs } from "@jazz/adapters/history/conversation-log";
+import { logWarning } from "@jazz/adapters/logger";
 import type { Agent } from "@jazz/core/types";
 import type { ChatApprovalMode } from "@jazz/core/types/config";
 import { ValidationError } from "@jazz/core/types/errors";
 import type { ChatMessage } from "@jazz/core/types/message";
 import { Effect, type FileSystem } from "effect";
+import { errorTypeOf } from "@/cli/utils/error-type";
 
 export interface ContinueOptions {
   /** Continue a saved conversation. */
@@ -60,7 +62,15 @@ export function continuedSessionOptions(
       options.conversation ??
       (yield* listConversationLogs(agent.id, historyDirectory).pipe(
         Effect.map((logs) => logs[0]?.conversationId),
-        Effect.catch(() => Effect.succeed(undefined)),
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            logWarning("Could not list saved conversations for --continue", {
+              agentId: agent.id,
+              errorType: errorTypeOf(error),
+            });
+            return undefined;
+          }),
+        ),
       ));
     if (conversationId === undefined) {
       return yield* Effect.fail(

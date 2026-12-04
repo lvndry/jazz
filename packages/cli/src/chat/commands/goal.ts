@@ -18,6 +18,7 @@ import {
   listOwnedGoals,
   proposedGoals,
 } from "@jazz/adapters/goals/goal-actions";
+import { logWarning } from "@jazz/adapters/logger";
 import type { RunAnswer } from "@jazz/adapters/runs/resume-owned-run";
 import { makeFileGoalStoreLayer } from "@jazz/adapters/storage/goal-store";
 import { makeFileRunStoreLayer } from "@jazz/adapters/storage/run-store";
@@ -31,6 +32,7 @@ import { currentProcessOwner } from "@jazz/core/utils/process";
 import { Effect } from "effect";
 import { describeGoalNow, describePlan, goalHandle } from "@/cli/goals/describe-goal";
 import { describeDaemonStart, ensureDaemonRunning } from "@/cli/helpers/daemon-launch";
+import { errorTypeOf } from "@/cli/utils/error-type";
 import { builtinUsage } from "./constants";
 import type { CommandContext, CommandResult } from "./types";
 
@@ -325,9 +327,13 @@ export function handleGoalCommand(
     goalLayers(effect).pipe(
       Effect.as<CommandResult>({ shouldContinue: true }),
       Effect.catch((error) =>
-        Effect.flatMap(TerminalServiceTag, (terminal) =>
-          terminal.warn(`Goal command failed: ${String(error)}`),
-        ).pipe(Effect.as<CommandResult>({ shouldContinue: true })),
+        Effect.flatMap(TerminalServiceTag, (terminal) => {
+          logWarning("Goal command failed", {
+            conversationId: context.conversationId,
+            errorType: errorTypeOf(error),
+          });
+          return terminal.warn(`Goal command failed: ${String(error)}`);
+        }).pipe(Effect.as<CommandResult>({ shouldContinue: true })),
       ),
     ) as Effect.Effect<CommandResult, never, never>;
   const attend = <E, R>(effect: Effect.Effect<string | undefined, E, R>) =>
@@ -338,9 +344,13 @@ export function handleGoalCommand(
           : { shouldContinue: true, attendGoal: goalId },
       ),
       Effect.catch((error) =>
-        Effect.flatMap(TerminalServiceTag, (terminal) =>
-          terminal.warn(`Goal command failed: ${String(error)}`),
-        ).pipe(Effect.as<CommandResult>({ shouldContinue: true })),
+        Effect.flatMap(TerminalServiceTag, (terminal) => {
+          logWarning("Goal command failed", {
+            conversationId: context.conversationId,
+            errorType: errorTypeOf(error),
+          });
+          return terminal.warn(`Goal command failed: ${String(error)}`);
+        }).pipe(Effect.as<CommandResult>({ shouldContinue: true })),
       ),
     ) as Effect.Effect<CommandResult, never, never>;
   const withGoal = <A, E, R>(

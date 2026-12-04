@@ -9,10 +9,11 @@ import { TerminalServiceTag, type TerminalService } from "@jazz/core/interfaces/
 import { getUserDataDirectory } from "@jazz/core/utils/paths";
 import { stateDirectoryMode, stateFileMode } from "@jazz/core/utils/private-mode";
 import { getJazzSchedulerInvocation, isRunningInDevelopmentMode } from "@jazz/core/utils/runtime";
-import { Effect, FileSystem } from "effect";
+import { Cause, Effect, FileSystem } from "effect";
 import { checkForUpdate, isPatchUpdate } from "./commands/update";
 import { getGlyphs } from "./ui/glyphs";
 import { releaseUpdateInstallClaim, tryClaimUpdateInstall } from "./update-claim";
+import { errorTypeOf } from "./utils/error-type";
 
 const UPDATE_CHECK_INTERVAL_DAYS = 1;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -62,13 +63,14 @@ export function autoCheckForUpdate(): Effect.Effect<
     // Perform the check with a timeout to avoid blocking startup for too long
     const result = yield* checkForUpdate().pipe(
       Effect.timeout(2000), // 2 seconds timeout
-      Effect.catch(() => {
-        // Log error but don't fail the program
-        return Effect.gen(function* () {
-          yield* logger.debug("Auto-update check failed", { errorType: "check_failed" });
-          return null; // Return null to indicate failure/timeout
-        });
-      }),
+      Effect.catch((error) =>
+        logger
+          .debug("Auto-update check failed", {
+            reason: Cause.isTimeoutError(error) ? "timeout" : "check_failed",
+            errorType: errorTypeOf(error),
+          })
+          .pipe(Effect.as(null)),
+      ),
     );
 
     const writeCheckTimestamp = (timestamp: number): Effect.Effect<void> =>
@@ -90,6 +92,7 @@ export function autoCheckForUpdate(): Effect.Effect<
       return;
     }
     if (!result.hasUpdate) {
+      yield* logger.debug("No update available", { currentVersion: result.currentVersion });
       return;
     }
     let installingInBackground = false;
@@ -115,6 +118,12 @@ export function autoCheckForUpdate(): Effect.Effect<
       }
     }
     const destination = updateBannerDestination(terminal.isInteractive, process.stderr.isTTY);
+    yield* logger.info("Update available", {
+      currentVersion: result.currentVersion,
+      latestVersion: result.latestVersion,
+      installingInBackground,
+      banner: destination,
+    });
     if (destination === "none") {
       return;
     }

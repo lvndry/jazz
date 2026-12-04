@@ -1,3 +1,4 @@
+import { interruptRun, type InterruptTrigger } from "./run-interrupt";
 import { store } from "./store";
 
 export type ForceSendOutcome = "sent" | "nothing-to-send" | "no-run";
@@ -8,7 +9,11 @@ export type ForceSendOutcome = "sent" | "nothing-to-send" | "no-run";
  * interrupt handler is registered, so the caller can treat the key as plain Enter
  * instead of queueing a message that then waits for the run to finish.
  */
-export function forceSendQueue(draft: string, interrupt: (() => void) | null): ForceSendOutcome {
+export function forceSendQueue(
+  draft: string,
+  interrupt: (() => void) | null,
+  trigger: InterruptTrigger = "ctrl+enter",
+): ForceSendOutcome {
   if (interrupt === null) {
     return "no-run";
   }
@@ -21,6 +26,6 @@ export function forceSendQueue(draft: string, interrupt: (() => void) | null): F
   store.requestFlushQueue();
   store.printOutput({ type: "warn", message: "Interrupting…", timestamp: new Date() });
   store.collapseAllEphemeral();
-  interrupt();
+  interruptRun(interrupt, trigger, "ink");
   return "sent";
 }

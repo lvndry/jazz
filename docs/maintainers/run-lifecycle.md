@@ -359,6 +359,22 @@ Every line carries `agentId` and `conversationId`, so `grep` on either follows o
 | `Cancelling a sub-agent`                               | A child was cancelled: `cancelCause` is `user` or `parent`                                                |
 | `Sub-agent stopped with its run`                       | A child still working when its run or conversation ended                                                  |
 
+In a chat, the conversation's log also records what the chat loop around each run decided.
+`turn` counts the conversation's turns this session, so lines about one run share it:
+
+| Log line                                          | Means                                                                                                                  |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `Chat session started`                            | Conversation opened: `resumed`, `historyMessages`, `approvalMode` and where it came from                               |
+| `Chat turn started`                               | A run begins: `turn`, `origin` (typed, queued, goal, delivery, subagents-finished, background-results, retry, command) |
+| `Queued input delivered into the running turn`    | Messages typed mid-run (`userMessages`) or finished background calls entered the running `turn`                        |
+| `Run interrupt requested`                         | A key stopped the run (in `jazz.log`): `trigger`, `renderer`, `queuedMessages`                                         |
+| `Agent run interrupted` / `Agent execution error` | The run ended early: an interrupt with its `reason`, or a failure with its `errorType`                                 |
+| `Chat turn stopped by shutdown`                   | SIGINT, SIGTERM or SIGHUP stopped the session mid-turn; `savesCheckpoint` says whether its work was saved              |
+| `Chat turn finished`                              | `outcome` (completed, failed, interrupted), `cancelCause`, `durationMs`                                                |
+| `Slash command ran`                               | A command's name and what it changed: conversation, history, agent, or chat end                                        |
+| `Leaving conversation` / `Conversation switched`  | `/new`, `/resume`, `/fork` and similar moved the chat; each file names the other conversation                          |
+| `Chat session ending` / `Chat session ended`      | Why the chat closed (`exit`, `end-of-input`, `command`) and how many turns it ran                                      |
+
 ---
 
 ## Related

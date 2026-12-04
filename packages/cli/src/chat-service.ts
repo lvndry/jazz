@@ -176,6 +176,7 @@ import {
   updateWorkingDirectoryInStore,
 } from "./chat/session";
 import { chatTabTitle } from "./chat/tab-title";
+import { causeTypeOf, errorTypeOf } from "./utils/error-type";
 
 /**
  * Chat service implementation for managing interactive chat sessions with AI agents
@@ -304,6 +305,12 @@ export class ChatServiceImpl implements ChatService {
       // Logs and todos are keyed by the conversation, so this is re-pointed whenever the
       // conversation changes rather than bound once for the whole sitting.
       yield* logger.setLogGroup(conversationLogGroup(agent.id, conversationId));
+      /**
+       * A plain callback runs its effect in a fresh fiber, which carries no log scope; this
+       * points that fiber at the open conversation's log so its lines do not land in jazz.log.
+       */
+      const inConversationLog = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        Effect.andThen(logger.setLogGroup(conversationLogGroup(agent.id, conversationId)), effect);
 
       // Initialize session before the loop
       const fileSystemContext = yield* FileSystemContextServiceTag;
@@ -391,9 +398,16 @@ export class ChatServiceImpl implements ChatService {
         });
         yield* Effect.gen(function* () {
           while (chatActive) {
-            const batches = yield* jobQueue
-              .listActiveBatches(agent.id)
-              .pipe(Effect.catch(() => Effect.succeed([])));
+            const batches = yield* jobQueue.listActiveBatches(agent.id).pipe(
+              Effect.catch((error) =>
+                logger
+                  .debug("Background work poll failed; showing none", {
+                    conversationId,
+                    errorType: errorTypeOf(error),
+                  })
+                  .pipe(Effect.as([])),
+              ),
+            );
             store.setBackgroundItems(backgroundItems(batches, conversationId));
             yield* Effect.sleep(BACKGROUND_WORK_POLL_INTERVAL_MS);
           }
@@ -611,7 +625,13 @@ export class ChatServiceImpl implements ChatService {
             ...(data !== undefined ? { data } : {}),
           });
         }).pipe(
-          Effect.catch(() => Effect.void),
+          Effect.catch((error) =>
+            logger.warn("Plugin lifecycle event failed", {
+              event,
+              conversationId,
+              errorType: errorTypeOf(error),
+            }),
+          ),
           Effect.forkDetach,
           Effect.asVoid,
         );
@@ -631,12 +651,28 @@ export class ChatServiceImpl implements ChatService {
       let pendingSuggestionCount = 0;
       if (!ephemeral) {
         pendingSuggestionCount = yield* announcePendingSuggestions().pipe(
-          Effect.catchCause(() => Effect.succeed(pendingSuggestionCount)),
+          Effect.catchCause((cause) =>
+            logger
+              .warn("Could not check pending memory suggestions", {
+                conversationId,
+                errorType: causeTypeOf(cause),
+              })
+              .pipe(Effect.as(pendingSuggestionCount)),
+          ),
         );
       }
       const memoryAtSessionStart = ephemeral
         ? undefined
-        : yield* snapshotMemoryState().pipe(Effect.catchCause(() => Effect.succeed(undefined)));
+        : yield* snapshotMemoryState().pipe(
+            Effect.catchCause((cause) =>
+              logger
+                .warn("Could not snapshot memory at session start; /memory diff is unavailable", {
+                  conversationId,
+                  errorType: causeTypeOf(cause),
+                })
+                .pipe(Effect.as(undefined)),
+            ),
+          );
       if (!ephemeral && conversationHistory.length > 0) {
         yield* announceWaitingGoals(conversationId).pipe(Effect.ignore);
         yield* announceWaitingLoops(conversationId).pipe(Effect.ignore);
@@ -652,11 +688,18 @@ export class ChatServiceImpl implements ChatService {
           : {};
       const initialApprovalMode = startingChatMode(options?.initialApprovalMode, appConfig.chat);
       let autoApprovePolicy: AutoApprovePolicy = policyForChatMode(initialApprovalMode);
-      yield* logger.debug("Chat approval mode at session start", {
+      yield* logger.info("Chat session started", {
+        agentId: agent.id,
         conversationId,
-        mode: initialApprovalMode,
-        recordedMode: options?.initialApprovalMode ?? null,
-        configuredDefault: appConfig.chat?.defaultApprovalMode ?? null,
+        resumed: conversationHistory.length > 0,
+        historyMessages: conversationHistory.length,
+        ephemeral,
+        interactive: terminal.isInteractive,
+        takesDeliveries,
+        hasInitialMessage: options?.initialMessage !== undefined,
+        approvalMode: initialApprovalMode,
+        recordedApprovalMode: options?.initialApprovalMode ?? null,
+        configuredDefaultApprovalMode: appConfig.chat?.defaultApprovalMode ?? null,
       });
       let autoApprovedCommands: string[] = [];
       const autoApprovedTools: string[] = [];
@@ -769,6 +812,10 @@ export class ChatServiceImpl implements ChatService {
         ];
         loggedMessageCount = conversationHistory.length;
         savedRevision = conversationRevision(latest.messages);
+        yield* logger.info("Picked up turns another session saved to this conversation", {
+          conversationId,
+          savedMessages: latest.messages.length,
+        });
         yield* terminal.info("Picked up what another session added to this conversation.");
       });
 
@@ -799,7 +846,12 @@ export class ChatServiceImpl implements ChatService {
             }
             yield* Effect.forkDetach(
               recordCommandApproval(command, conversationId).pipe(
-                Effect.catch(() => Effect.void),
+                Effect.catch((error) =>
+                  logger.warn("Could not record a command approval", {
+                    conversationId,
+                    errorType: errorTypeOf(error),
+                  }),
+                ),
                 Effect.provide(fileSystemLayer),
               ),
             );
@@ -812,15 +864,20 @@ export class ChatServiceImpl implements ChatService {
         checkQueuedMessage: () => {
           const steering = store.takeQueuedProse();
           const queued = steering.join("\n");
-          if (steering.length > 0) {
+          const detached = detachedResults.take();
+          if (steering.length > 0 || detached.length > 0) {
             Effect.runSync(
-              logger.debug("Queued messages steer the running turn", {
-                steering: steering.length,
-                heldForAfterTurn: followUpCount(store.getMessageQueueSnapshot()),
-              }),
+              inConversationLog(
+                logger.info("Queued input delivered into the running turn", {
+                  conversationId,
+                  turn: sessionTurnCount,
+                  userMessages: steering.length,
+                  backgroundResults: detached.length,
+                  heldForAfterTurn: followUpCount(store.getMessageQueueSnapshot()),
+                }),
+              ),
             );
           }
-          const detached = detachedResults.take();
           if (queued.length > 0) {
             Effect.runSync(terminal.user(queued));
           }
@@ -845,12 +902,14 @@ export class ChatServiceImpl implements ChatService {
           () => (acceptingDetachedResults ? conversationId : ""),
           (result) =>
             Effect.runSync(
-              logger.debug(
-                "Dropped a background result for a conversation that is no longer open",
-                {
-                  conversationId,
-                  toolName: result.toolName,
-                },
+              inConversationLog(
+                logger.debug(
+                  "Dropped a background result for a conversation that is no longer open",
+                  {
+                    conversationId,
+                    toolName: result.toolName,
+                  },
+                ),
               ),
             ),
         ),
@@ -860,7 +919,13 @@ export class ChatServiceImpl implements ChatService {
       const jazzState = yield* JazzStateServiceTag;
       const lastUsedAgentId = yield* jazzState.get("wizard.lastUsedAgentId").pipe(
         Effect.map((value) => (typeof value === "string" ? value : null)),
-        Effect.catch(() => Effect.succeed(null)),
+        Effect.catch((error) =>
+          logger
+            .debug("Could not read the last-used agent; /agents keeps its default order", {
+              errorType: errorTypeOf(error),
+            })
+            .pipe(Effect.as(null)),
+        ),
       );
 
       /**
@@ -875,11 +940,13 @@ export class ChatServiceImpl implements ChatService {
         }
         const recordedFor = conversationId;
         Effect.runFork(
-          saveConversationApprovalMode({
-            agentId: agent.id,
-            conversationId: recordedFor,
-            mode,
-          }).pipe(
+          inConversationLog(
+            saveConversationApprovalMode({
+              agentId: agent.id,
+              conversationId: recordedFor,
+              mode,
+            }),
+          ).pipe(
             Effect.tap((written) =>
               logger.debug(
                 written
@@ -956,10 +1023,21 @@ export class ChatServiceImpl implements ChatService {
         store.pushInputHistory(text);
         const panelTerminal = commandPanelTerminal(terminal, text);
         Effect.runForkWith(commandServices)(
-          handleSpecialCommand(command, commandContext()).pipe(
-            Effect.catch((error) => panelTerminal.error(toError(error).message)),
-            Effect.provideService(TerminalServiceTag, panelTerminal),
-          ),
+          logger
+            .info("Slash command ran beside the turn", { command: command.type, conversationId })
+            .pipe(
+              Effect.andThen(handleSpecialCommand(command, commandContext())),
+              Effect.catch((error) =>
+                logger
+                  .warn("Slash command failed", {
+                    command: command.type,
+                    conversationId,
+                    errorType: errorTypeOf(error),
+                  })
+                  .pipe(Effect.andThen(panelTerminal.error(toError(error).message))),
+              ),
+              Effect.provideService(TerminalServiceTag, panelTerminal),
+            ),
         );
         return true;
       });
@@ -1004,6 +1082,7 @@ export class ChatServiceImpl implements ChatService {
 
       while (chatActive) {
         let userMessage: string | undefined;
+        let turnOrigin: ChatTurnOrigin = "typed";
         const queued = store.peekQueue();
         // A flush (Esc with queued messages during a run) takes priority over the
         // error path: even though the prior turn was interrupted, the user asked
@@ -1020,9 +1099,15 @@ export class ChatServiceImpl implements ChatService {
           deliveryOwedAtLastLook = false;
         }
         if (deliveryTurn !== undefined) {
+          turnOrigin = "delivery";
+          yield* logger.info("Took a delivery owed to this conversation", {
+            conversationId,
+            origin: deliveryTurn.origin.source,
+          });
           yield* terminal.info(deliveryTurn.announcement);
           userMessage = deliveryTurn.prompt;
         } else if (firstMessage !== undefined) {
+          turnOrigin = "initial-message";
           // Typed on home before the session existed: it goes exactly as a typed message would,
           // echoed into the transcript and recallable with ↑.
           userMessage = firstMessage;
@@ -1033,16 +1118,38 @@ export class ChatServiceImpl implements ChatService {
           goalContinues = false;
           const goalId = attendedGoalId;
           goalTurn = yield* goalLayers(claimChatGoalTurn(goalId)).pipe(
-            Effect.catch(() => Effect.succeed(undefined)),
+            Effect.catch((error) =>
+              logger
+                .warn("Could not claim the goal's next turn", {
+                  conversationId,
+                  goalId,
+                  errorType: errorTypeOf(error),
+                })
+                .pipe(Effect.as(undefined)),
+            ),
           );
           if (goalTurn === undefined) {
             const next = yield* goalLayers(Effect.flatMap(getOwnedGoal(goalId), settledHere)).pipe(
-              Effect.catch(() => Effect.succeed(undefined)),
+              Effect.catch((error) =>
+                logger
+                  .warn("Could not re-read the goal; leaving it", {
+                    conversationId,
+                    goalId,
+                    errorType: errorTypeOf(error),
+                  })
+                  .pipe(Effect.as(undefined)),
+              ),
             );
+            yield* logger.info("Goal turn not claimed", {
+              conversationId,
+              goalId,
+              stillAttending: next !== undefined,
+            });
             attendedGoalId = next;
             goalContinues = next !== undefined;
             continue;
           }
+          turnOrigin = "goal";
           yield* announceGoalTurn(goalTurn.goal);
           userMessage = goalTurn.prompt;
         } else if (
@@ -1055,7 +1162,9 @@ export class ChatServiceImpl implements ChatService {
           // interactively typed messages.
           const nextLane = store.getMessageQueueSnapshot()[0]?.lane;
           const entries = store.takeQueuedTurn();
-          yield* logger.debug("Queued messages start a turn", {
+          turnOrigin = "queued";
+          yield* logger.info("Queued messages start a turn", {
+            conversationId,
             lane: nextLane,
             entries: entries.length,
             afterInterruptedOrFailedTurn: flushRequested && lastTurnErrored,
@@ -1074,7 +1183,8 @@ export class ChatServiceImpl implements ChatService {
         } else {
           const draft = queued.length > 0 ? queued : draftToRestore;
           if (queued.length > 0) {
-            yield* logger.debug("Queued messages returned to the composer after a failed turn", {
+            yield* logger.info("Queued messages returned to the composer after a failed turn", {
+              conversationId,
               entries: store.getMessageQueueSnapshot().length,
               followUps: followUpCount(store.getMessageQueueSnapshot()),
             });
@@ -1094,7 +1204,12 @@ export class ChatServiceImpl implements ChatService {
               ) {
                 // Exit gracefully on Ctrl+C - return /exit to trigger normal exit flow
                 // The exit check below will handle the goodbye message and cleanup
-                return Effect.succeed("/exit");
+                return logger
+                  .info("Prompt cancelled; leaving the chat", {
+                    conversationId,
+                    reason: error.name === "ExitPromptError" ? "prompt-exit" : "sigint",
+                  })
+                  .pipe(Effect.as("/exit"));
               }
               // Re-throw other errors, ensuring it's an Error instance
               return Effect.fail(toError(error));
@@ -1134,7 +1249,11 @@ export class ChatServiceImpl implements ChatService {
                       : subagentsFinished,
                   ),
                 );
+          if (idle.kind !== "typed") {
+            yield* logger.info("Idle prompt gave way", { conversationId, reason: idle.kind });
+          }
           if (idle.kind === "subagents-finished") {
+            turnOrigin = "subagents-finished";
             const finished = subagents.takeFinished();
             yield* terminal.info(
               `${finished.map((child) => `${child.name} ${child.status}`).join(", ")}; back to the agent.`,
@@ -1142,6 +1261,7 @@ export class ChatServiceImpl implements ChatService {
             userMessage = subagentWakeMessage(finished);
             hostWake = true;
           } else if (idle.kind === "detached-finished") {
+            turnOrigin = "background-results";
             const finished = detachedResults.take();
             yield* terminal.info(detachedResultsNotice(finished));
             userMessage = detachedResultsMessage(finished);
@@ -1165,12 +1285,28 @@ export class ChatServiceImpl implements ChatService {
         const trimmedMessage = (userMessage ?? "").trim();
         if (input.kind === "exit" || input.kind === "end-of-input") {
           endReason = input.kind;
+          yield* logger.info("Chat session ending", {
+            conversationId,
+            reason: input.kind,
+            turns: sessionTurnCount,
+            messagesReceived,
+            attendingGoal: attendedGoalId !== undefined,
+          });
           if (attendedGoalId !== undefined) {
             yield* pauseOnExit(attendedGoalId).pipe(Effect.ignore);
           }
           yield* offerGoalHandoffs().pipe(
             Effect.catch((error) =>
-              terminal.warn(`Could not hand paused goals to the daemon: ${error.message}`),
+              logger
+                .warn("Could not hand paused goals to the daemon", {
+                  conversationId,
+                  errorType: errorTypeOf(error),
+                })
+                .pipe(
+                  Effect.andThen(
+                    terminal.warn(`Could not hand paused goals to the daemon: ${error.message}`),
+                  ),
+                ),
             ),
           );
           yield* closeOutRunningDetached;
@@ -1235,16 +1371,31 @@ export class ChatServiceImpl implements ChatService {
           } else if (passThroughMessage !== null) {
             // Send the trailing text (e.g. "create") as the user message so the agent can guide
             messageForAgent = passThroughMessage;
+            turnOrigin = "command";
             // Fall through to agent run below (do not continue)
           } else {
             trustMessageAsMemorySource = false;
             const latestConfig = yield* configService.appConfig;
             const context = commandContext(latestConfig.autoApprovedCommands);
             const uiTranscriptBeforeCommand = uiTranscriptFromStore();
+            const commandStartedAt = Date.now();
             const commandResult: CommandResult = yield* handleSpecialCommand(
               specialCommand,
               context,
             );
+            yield* logger.info("Slash command ran", {
+              command: specialCommand.type,
+              conversationId,
+              durationMs: Date.now() - commandStartedAt,
+              switchesConversation: commandResult.newConversationId !== undefined,
+              replacesHistory: commandResult.newHistory !== undefined,
+              historyCompacted: commandResult.historyCompacted === true,
+              switchesAgent: commandResult.newAgent !== undefined,
+              sendsToAgent:
+                commandResult.resendMessage !== undefined ||
+                commandResult.messageForAgent !== undefined,
+              endsChat: !commandResult.shouldContinue,
+            });
 
             // A command that switches conversations brings the next conversation's title; it is
             // applied with the switch below, so the conversation being left is saved under its own.
@@ -1296,6 +1447,13 @@ export class ChatServiceImpl implements ChatService {
               if (!ephemeral && sessionTurnCount > 0) {
                 yield* reflectInBackground(agent.id, conversationId, configPath);
               }
+              const previousConversationId = conversationId;
+              yield* logger.info("Leaving conversation", {
+                conversationId,
+                toConversationId: commandResult.newConversationId,
+                command: specialCommand.type,
+                turns: sessionTurnCount,
+              });
               conversationId = commandResult.newConversationId;
               const previousApprovalMode = chatModeForPolicy(autoApprovePolicy);
               const switchedApprovalMode = startingChatMode(
@@ -1305,6 +1463,7 @@ export class ChatServiceImpl implements ChatService {
               autoApprovePolicy = policyForChatMode(switchedApprovalMode);
               store.setModeIsYolo(switchedApprovalMode === "yolo");
               yield* logger.debug("Chat approval mode after switching conversations", {
+                fromConversationId: previousConversationId,
                 conversationId,
                 mode: switchedApprovalMode,
                 previousMode: previousApprovalMode,
@@ -1341,6 +1500,14 @@ export class ChatServiceImpl implements ChatService {
               // Logs follow the conversation, so /start starts a new file rather than
               // appending the next conversation to the previous one's.
               yield* logger.setLogGroup(conversationLogGroup(agent.id, conversationId));
+              yield* logger.info("Conversation switched", {
+                agentId: agent.id,
+                conversationId,
+                fromConversationId: previousConversationId,
+                command: specialCommand.type,
+                historyMessages: commandResult.newHistory?.length ?? 0,
+                approvalMode: switchedApprovalMode,
+              });
               startedAt = new Date().toISOString();
               sessionUsage = { requests: 0, promptTokens: 0, completionTokens: 0 };
               sessionTurnCount = 0;
@@ -1480,7 +1647,12 @@ export class ChatServiceImpl implements ChatService {
 
               yield* Effect.forkDetach(
                 recordCommandApproval(commandResult.addAutoApprovedCommand, conversationId).pipe(
-                  Effect.catch(() => Effect.void),
+                  Effect.catch((error) =>
+                    logger.warn("Could not record a command approval", {
+                      conversationId,
+                      errorType: errorTypeOf(error),
+                    }),
+                  ),
                   Effect.provide(fileSystemLayer),
                 ),
               );
@@ -1507,17 +1679,32 @@ export class ChatServiceImpl implements ChatService {
               // /retry — fall through to the agent run with the replayed
               // message instead of prompting again.
               messageForAgent = commandResult.resendMessage;
+              turnOrigin = "retry";
               yield* terminal.user(messageForAgent);
             } else if (commandResult.messageForAgent !== undefined) {
               // A leading `!` executes locally first; only the command result is
               // sent into the model turn, not the shell escape syntax itself.
               messageForAgent = commandResult.messageForAgent;
+              turnOrigin = "command";
             } else {
               if (!commandResult.shouldContinue) {
                 chatActive = false;
+                yield* logger.info("Chat session ending", {
+                  conversationId,
+                  reason: "command",
+                  command: specialCommand.type,
+                  turns: sessionTurnCount,
+                  messagesReceived,
+                });
                 store.registerModeSwitchHandler(null);
                 const mcpManager = yield* MCPServerManagerTag;
-                yield* mcpManager.disconnectAllServers().pipe(Effect.catch(() => Effect.void));
+                yield* mcpManager
+                  .disconnectAllServers()
+                  .pipe(
+                    Effect.catch((error) =>
+                      logger.debug("MCP cleanup failed", { errorType: errorTypeOf(error) }),
+                    ),
+                  );
               }
               continue;
             }
@@ -1537,7 +1724,16 @@ export class ChatServiceImpl implements ChatService {
           });
           const inlined = yield* Effect.tryPromise(() =>
             inlineMentionedTextFiles(typedMessage, workingDirectory),
-          ).pipe(Effect.catch(() => Effect.succeed({ message: typedMessage, skipped: [] })));
+          ).pipe(
+            Effect.catch((error) =>
+              logger
+                .warn("Could not inline mentioned files; sending the message as typed", {
+                  conversationId,
+                  errorType: errorTypeOf(error.cause),
+                })
+                .pipe(Effect.as({ message: typedMessage, skipped: [] })),
+            ),
+          );
           for (const note of inlined.skipped) {
             yield* terminal.warn(note);
           }
@@ -1553,6 +1749,11 @@ export class ChatServiceImpl implements ChatService {
           });
           if (exceeded.length > 0) {
             const proceed = yield* confirmSessionLimitOverage(terminal, exceeded);
+            yield* logger.info("Session limit reached before a turn", {
+              conversationId,
+              limits: exceeded.map((overage) => overage.metric),
+              proceed,
+            });
             if (!proceed) {
               if (deliveryTurn !== undefined) {
                 yield* deliveryTurn
@@ -1627,6 +1828,17 @@ export class ChatServiceImpl implements ChatService {
           };
 
           // Run the agent with proper error handling
+          const turnStartedAt = Date.now();
+          let turnErrorType: string | undefined;
+          yield* logger.info("Chat turn started", {
+            agentId: agent.id,
+            conversationId,
+            turn: sessionTurnCount,
+            origin: turnOrigin,
+            historyMessages: conversationHistory.length,
+            approvalMode: chatModeForPolicy(autoApprovePolicy),
+            queuedAfter: store.getMessageQueueSnapshot().length,
+          });
           yield* emitLifecycle("user-prompt", { prompt: trimmedMessage.slice(0, 2000) });
           // The tab title and cwd-aware terminal tooling track where the run lives;
           // idempotent per turn, skipped when stdout is piped.
@@ -1645,19 +1857,29 @@ export class ChatServiceImpl implements ChatService {
                 // streaming started, so nothing else will reset the activity.
                 store.setActivity({ phase: "idle" });
 
+                turnErrorType = errorTypeOf(error);
                 const errorDetails: Record<string, unknown> = {
-                  errorType: "agent_execution_failed",
+                  conversationId,
+                  turn: sessionTurnCount,
+                  errorType: turnErrorType,
                 };
                 if (
                   error instanceof LLMRateLimitError ||
                   error instanceof LLMRequestError ||
                   error instanceof LLMAuthenticationError
                 ) {
-                  errorDetails["errorType"] = error._tag;
                   errorDetails["provider"] = error.provider;
                 }
 
-                yield* logger.error("Agent execution error", errorDetails);
+                if (error instanceof GenerationInterruptedError) {
+                  yield* logger.info("Agent run interrupted", {
+                    conversationId,
+                    turn: sessionTurnCount,
+                    reason: error.reason,
+                  });
+                } else {
+                  yield* logger.error("Agent execution error", errorDetails);
+                }
                 yield* emitLifecycle("run-failed", { error: String(error).slice(0, 2000) });
 
                 yield* terminal.log("");
@@ -1722,6 +1944,22 @@ export class ChatServiceImpl implements ChatService {
             ),
             Effect.ensuring(Effect.sync(() => store.setChatBusy(false))),
           );
+
+          const cancelCause = "cancelCause" in response ? response.cancelCause : undefined;
+          yield* logger.info("Chat turn finished", {
+            conversationId: response.conversationId,
+            turn: sessionTurnCount,
+            outcome: chatTurnOutcome({
+              interrupted: "interrupted" in response && response.interrupted === true,
+              errored: lastTurnErrored,
+              errorType: turnErrorType,
+            }),
+            ...(cancelCause !== undefined ? { cancelCause } : {}),
+            ...(turnErrorType !== undefined ? { errorType: turnErrorType } : {}),
+            keptFailedWork: failedTurnMessages !== undefined,
+            durationMs: Date.now() - turnStartedAt,
+            messages: response.messages?.length ?? 0,
+          });
 
           // Store the conversation ID for continuity
           conversationId = response.conversationId;
@@ -1846,12 +2084,37 @@ export class ChatServiceImpl implements ChatService {
             const claimed = goalTurn;
             const next = yield* goalLayers(
               Effect.flatMap(settleChatGoalTurn(claimed.goal, claimed.runId, outcome), settledHere),
-            ).pipe(Effect.catch(() => Effect.succeed(undefined)));
+            ).pipe(
+              Effect.catch((error) =>
+                logger
+                  .warn("Could not settle the goal turn; leaving the goal", {
+                    conversationId,
+                    goalId: claimed.goal.goalId,
+                    runId: claimed.runId,
+                    errorType: errorTypeOf(error),
+                  })
+                  .pipe(Effect.as(undefined)),
+              ),
+            );
+            yield* logger.info("Goal turn settled", {
+              conversationId,
+              goalId: claimed.goal.goalId,
+              runId: claimed.runId,
+              outcome: outcome.kind,
+              continues: next !== undefined,
+            });
             attendedGoalId = next ?? attendedGoalId;
             goalContinues = next !== undefined;
           } else if (!ephemeral) {
             const accepted = yield* offerProposedGoals(conversationId).pipe(
-              Effect.catch(() => Effect.succeed(undefined)),
+              Effect.catch((error) =>
+                logger
+                  .warn("Could not offer the goals this turn proposed", {
+                    conversationId,
+                    errorType: errorTypeOf(error),
+                  })
+                  .pipe(Effect.as(undefined)),
+              ),
             );
             if (accepted !== undefined) {
               attendedGoalId = accepted;
@@ -1876,7 +2139,14 @@ export class ChatServiceImpl implements ChatService {
           const persistedSet = new Set(currentConfig.autoApprovedCommands ?? []);
           const emptyApprovals: CommandApprovals = {};
           const approvals = yield* loadCommandApprovals().pipe(
-            Effect.catch(() => Effect.succeed(emptyApprovals)),
+            Effect.catch((error) =>
+              logger
+                .warn("Could not load command approvals; skipping the always-approve offer", {
+                  conversationId,
+                  errorType: errorTypeOf(error),
+                })
+                .pipe(Effect.as(emptyApprovals)),
+            ),
           );
 
           for (const cmd of autoApprovedCommands) {
@@ -1898,20 +2168,42 @@ export class ChatServiceImpl implements ChatService {
                 persisted.push(cmd);
                 yield* configService.set("autoApprovedCommands", persisted);
               }
-              yield* removeCommandApproval(cmd).pipe(Effect.catch(() => Effect.void));
+              yield* removeCommandApproval(cmd).pipe(
+                Effect.catch((error) =>
+                  logger.warn("Could not clear a promoted command approval", {
+                    errorType: errorTypeOf(error),
+                  }),
+                ),
+              );
               yield* terminal.success(`"${cmd}" will be auto-approved in all future sessions.`);
             } else {
               // Exponential backoff — bump threshold so we don't nag again soon
-              yield* bumpPromotionThreshold(cmd).pipe(Effect.catch(() => Effect.void));
+              yield* bumpPromotionThreshold(cmd).pipe(
+                Effect.catch((error) =>
+                  logger.warn("Could not postpone the always-approve offer", {
+                    errorType: errorTypeOf(error),
+                  }),
+                ),
+              );
             }
           }
         }).pipe(
           // A real SIGINT/SIGTERM interrupts the session fiber mid-turn, skipping the save at
           // the end of the turn; the newest checkpoint and the scrollback are saved instead.
           Effect.onInterrupt(() =>
-            inFlightTranscript === undefined
-              ? Effect.void
-              : saveSession(inFlightTranscript, { uiTranscript: uiTranscriptFromStore() }),
+            logger
+              .info("Chat turn stopped by shutdown", {
+                conversationId,
+                turn: sessionTurnCount,
+                savesCheckpoint: inFlightTranscript !== undefined,
+              })
+              .pipe(
+                Effect.andThen(
+                  inFlightTranscript === undefined
+                    ? Effect.void
+                    : saveSession(inFlightTranscript, { uiTranscript: uiTranscriptFromStore() }),
+                ),
+              ),
           ),
         );
         // A turn holds the conversation from before it runs until it is saved, so a turn from
@@ -1934,7 +2226,16 @@ export class ChatServiceImpl implements ChatService {
         if (!ephemeral) {
           pendingSuggestionCount = yield* announcePendingSuggestions({
             onlyIfMoreThan: pendingSuggestionCount,
-          }).pipe(Effect.catchCause(() => Effect.succeed(pendingSuggestionCount)));
+          }).pipe(
+            Effect.catchCause((cause) =>
+              logger
+                .warn("Could not check pending memory suggestions", {
+                  conversationId,
+                  errorType: causeTypeOf(cause),
+                })
+                .pipe(Effect.as(pendingSuggestionCount)),
+            ),
+          );
         }
       }
 
@@ -1953,6 +2254,12 @@ export class ChatServiceImpl implements ChatService {
       // Stop mirroring state to the pane product once the session is over;
       // the exit hooks handle the pane release.
       detachPaneStateReporting();
+      yield* logger.info("Chat session ended", {
+        conversationId,
+        reason: endReason,
+        turns: sessionTurnCount,
+        messagesReceived,
+      });
       return { reason: endReason, messagesReceived } satisfies ChatSessionEnd;
     }).pipe(
       Effect.ensuring(Effect.suspend(() => handOffPendingTitleNamings)),
@@ -1968,9 +2275,41 @@ export class ChatServiceImpl implements ChatService {
           ),
         ),
       ),
-      Effect.catch(() => Effect.succeed<ChatSessionEnd>({ reason: "exit", messagesReceived: 0 })),
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          const logger = yield* LoggerServiceTag;
+          yield* logger.error("Chat session failed; returning to the caller as an exit", {
+            errorType: errorTypeOf(error),
+          });
+          return { reason: "exit", messagesReceived: 0 } satisfies ChatSessionEnd;
+        }),
+      ),
     );
   }
+}
+
+/** Where a chat turn's message came from, as the turn-start log line records it. */
+type ChatTurnOrigin =
+  | "typed"
+  | "queued"
+  | "initial-message"
+  | "delivery"
+  | "goal"
+  | "subagents-finished"
+  | "background-results"
+  | "retry"
+  | "command";
+
+/** How a chat turn ended, for the turn-finish log line. */
+function chatTurnOutcome(turn: {
+  readonly interrupted: boolean;
+  readonly errored: boolean;
+  readonly errorType: string | undefined;
+}): "completed" | "failed" | "interrupted" {
+  if (turn.interrupted || turn.errorType === "GenerationInterruptedError") {
+    return "interrupted";
+  }
+  return turn.errored ? "failed" : "completed";
 }
 
 /** Persist accepted source facts, including interrupted partial answers, without live state. */
@@ -1993,7 +2332,16 @@ function warnWhenSpendCapReached(
   return Effect.gen(function* () {
     const now = Date.now();
     const check = yield* checkSpendCaps(caps, { ...agent, source: "chat" }, { now }).pipe(
-      Effect.catch(() => Effect.succeed<CapCheck>({ kind: "clear" })),
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          const logger = yield* LoggerServiceTag;
+          yield* logger.warn("Could not check the daemon spend caps; not warning this turn", {
+            agentId: agent.agentId,
+            errorType: errorTypeOf(error),
+          });
+          return { kind: "clear" } satisfies CapCheck;
+        }),
+      ),
     );
     if (check.kind === "clear") {
       return;

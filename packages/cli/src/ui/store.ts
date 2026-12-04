@@ -6,6 +6,7 @@
  * approval continuations stay on the write side and never enter source content.
  */
 
+import { logDebug } from "@jazz/adapters/logger";
 import type { EphemeralRegionOptions, LlmRetryNotice } from "@jazz/core/interfaces/presentation";
 import type { SkillMetadata } from "@jazz/core/skills/skill-service";
 import type {
@@ -904,7 +905,16 @@ export class UIStore {
       return;
     }
     const entry: QueueEntry = { text, lane: isQueuedCommand(text) ? "steer" : lane };
-    patchSlice(this.prompt, { messageQueue: [...this.prompt.getSnapshot().messageQueue, entry] });
+    const messageQueue = [...this.prompt.getSnapshot().messageQueue, entry];
+    patchSlice(this.prompt, { messageQueue });
+    const session = this.session.getSnapshot();
+    logDebug("Message queued", {
+      lane: entry.lane,
+      command: isQueuedCommand(text),
+      queuedMessages: messageQueue.length,
+      runActive: session.chatBusy,
+      conversationId: session.currentConversation?.conversationId ?? null,
+    });
   };
 
   peekQueue = (): string => queueText(this.prompt.getSnapshot().messageQueue);

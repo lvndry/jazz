@@ -60,6 +60,7 @@ import { initialChoiceIndex } from "../prompt-core/picker-adapter";
 import { readPromptStep } from "../prompt-core/stepper";
 import { queueFollowUp } from "../queue-follow-up";
 import { composeRecalledBuffer, isCursorOnFirstLine, isCursorOnLastLine } from "../queue-recall";
+import { interruptRun, type InterruptTrigger } from "../run-interrupt";
 import { filterSkills, skillDetailRows } from "../skill-browser";
 import { skillDetailBodyRows, skillListRows } from "../skill-browser";
 import {
@@ -1140,17 +1141,22 @@ export function FullscreenBridge(): React.ReactNode {
     });
   }, []);
   /** Queue the draft with anything already queued, then interrupt so the chat loop drains the lot now. */
-  const flushQueueNow = useCallback((): void => {
-    const draft = composerRef.current.text;
-    if (draft.length > 0) {
-      store.appendToQueue(draft);
-      commitComposer(EMPTY_COMPOSER);
-    }
-    store.requestFlushQueue();
-    announceStop();
-    store.collapseAllEphemeral();
-    interrupt.current?.();
-  }, [announceStop, commitComposer]);
+  const flushQueueNow = useCallback(
+    (trigger: InterruptTrigger): void => {
+      const draft = composerRef.current.text;
+      if (draft.length > 0) {
+        store.appendToQueue(draft);
+        commitComposer(EMPTY_COMPOSER);
+      }
+      store.requestFlushQueue();
+      announceStop();
+      store.collapseAllEphemeral();
+      if (interrupt.current !== null) {
+        interruptRun(interrupt.current, trigger, "fullscreen");
+      }
+    },
+    [announceStop, commitComposer],
+  );
   const background = useRef(session.backgroundHandler);
   background.current = session.backgroundHandler;
   const quitArmed = useRef(false);
@@ -1678,7 +1684,7 @@ export function FullscreenBridge(): React.ReactNode {
         if (interrupt.current !== null && quitArmed.current === false) {
           quitArmed.current = true;
           announceStop();
-          interrupt.current();
+          interruptRun(interrupt.current, "ctrl+c", "fullscreen");
           return true;
         }
 
@@ -2667,7 +2673,7 @@ export function FullscreenBridge(): React.ReactNode {
         isForceSendChord({ name, ctrl, shift, meta, option, super: superKey })
       ) {
         if (composerRef.current.text.length > 0 || store.getMessageQueueSnapshot().length > 0) {
-          flushQueueNow();
+          flushQueueNow("ctrl+enter");
         }
         return true;
       }
@@ -3000,10 +3006,12 @@ export function FullscreenBridge(): React.ReactNode {
       if (action.type === "interrupt") {
         announceStop();
         store.collapseAllEphemeral();
-        interrupt.current?.();
+        if (interrupt.current !== null) {
+          interruptRun(interrupt.current, "double-esc", "fullscreen");
+        }
       }
       if (action.type === "flush-queue") {
-        flushQueueNow();
+        flushQueueNow("double-esc");
         return;
       }
       if (action.type === "stash-draft") {

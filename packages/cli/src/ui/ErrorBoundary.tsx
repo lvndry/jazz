@@ -1,5 +1,7 @@
+import { logWarning } from "@jazz/adapters/logger";
 import { Box, Text } from "ink";
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { errorTypeOf } from "../utils/error-type";
 import { THEME } from "./theme";
 
 interface ErrorBoundaryProps {
@@ -34,12 +36,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   override componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
-    // Log the error for debugging
-
-    console.error("ErrorBoundary caught an error:", error);
-
-    console.error("Component stack:", errorInfo.componentStack);
-
+    logWarning("Ink UI component failed; showing the fallback", {
+      errorType: errorTypeOf(error),
+      componentStack: errorInfo.componentStack ?? null,
+    });
     // Call optional error callback
     this.props.onError?.(error, errorInfo);
   }
