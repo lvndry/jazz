@@ -20,11 +20,12 @@ export interface LoggerService {
     meta?: Record<string, unknown>,
   ) => Effect.Effect<void, never>;
   /**
-   * Log a tool call to the session log file (if conversationId is set)
-   * Uses the same format as chat messages: [timestamp] [TOOL_CALL] toolName {args}
+   * Log a tool call's redacted argument shape to the session log file (if conversationId is set).
+   * `registeredToolName` is the name the tool registry resolved, undefined when the model named
+   * no known tool; an unresolved name is never logged because it can carry arbitrary text.
    */
   readonly logToolCall: (
-    toolName: string,
+    registeredToolName: string | undefined,
     args: Record<string, unknown>,
   ) => Effect.Effect<void, never>;
   /**

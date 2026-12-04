@@ -319,17 +319,23 @@ Two details worth noting:
 
 ## Reading a run in the logs
 
-| Log line                                       | Means                                                                     |
-| ---------------------------------------------- | ------------------------------------------------------------------------- |
-| `Sending LLM request`                          | Top of an iteration: includes iteration number, message count, tool count |
-| `Agent decided to use tools`                   | Tool phase starting, with the chosen tool names                           |
-| `Meltdown detected: injecting recovery signal` | Guard 2 fired; the agent was looping                                      |
-| `Meltdown repeated after a recovery signal`    | Guard 2 fired again after its nudge; the run was stopped                  |
-| `Collapsed duplicate tool calls in batch`      | Guard 3 fired; identical read-only calls in one batch ran once            |
-| `Compacting history to preserve context...`    | Crossed 80% of the window; a summary is being produced                    |
-| `Tool execution timed out`                     | A tool exceeded its timeout; returned as a failed result, not a crash     |
-| `Agent provided final response`                | Loop exiting normally                                                     |
-| `Missing tool results for some tool calls`     | Bug: please open an issue with the log                                    |
+| Log line                                       | Means                                                                                                |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `Sending LLM request`                          | Top of an iteration: includes iteration number, message count, tool count                            |
+| `Agent decided to use tools`                   | Tool phase starting, with the number of tool calls                                                   |
+| `Tool call recorded`                           | One tool call: its `toolName` and the redacted shape of its arguments                                |
+| `Tool execution failed`                        | A tool returned an error: `toolName`, duration; the error text stays out of the log                  |
+| `Meltdown detected: injecting recovery signal` | Guard 2 fired; the agent was looping                                                                 |
+| `Meltdown repeated after a recovery signal`    | Guard 2 fired again after its nudge; the run was stopped                                             |
+| `Collapsed duplicate tool calls in batch`      | Guard 3 fired; identical read-only calls in one batch ran once                                       |
+| `Context rung fired` with `rung: "clear"`      | Crossed 50% of the window; old tool results were swapped for stubs, no message was removed           |
+| `Tool results cleared`                         | Which `clearedToolCallIds` were stubbed, how many can be read back with `retrieve_tool_result`       |
+| `Tool result clear skipped`                    | Over 50% but every old result was already stubbed or too small to stub                               |
+| `Offloaded tool result not found`              | `retrieve_tool_result` asked for an id with nothing stored: `not stored` or `malformed tool_call_id` |
+| `Compacting history to preserve context...`    | Crossed 80% of the window; a summary is being produced                                               |
+| `Tool execution timed out`                     | A tool exceeded its timeout; returned as a failed result, not a crash                                |
+| `Agent provided final response`                | Loop exiting normally                                                                                |
+| `Missing tool results for some tool calls`     | Bug: please open an issue with the log                                                               |
 
 ---
 

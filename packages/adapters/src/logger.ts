@@ -372,7 +372,10 @@ export class LoggerServiceImpl implements LoggerService {
     });
   }
 
-  logToolCall(toolName: string, args: Record<string, unknown>): Effect.Effect<void, never> {
+  logToolCall(
+    toolName: string | undefined,
+    args: Record<string, unknown>,
+  ): Effect.Effect<void, never> {
     const logScopeRef = this.logScopeRef;
     return Effect.gen(function* () {
       const conversationId = (yield* logScopeRef).at(-1);
@@ -604,7 +607,7 @@ function writeFormattedLogToSessionFile(
  */
 function writeToolCallToSessionFile(
   conversationId: string,
-  toolName: string,
+  toolName: string | undefined,
   args: Record<string, unknown>,
 ): void {
   const logsDir = getLogsDirectory();
@@ -615,26 +618,26 @@ function writeToolCallToSessionFile(
   logQueue.enqueue(logFilePath, formatToolCallLogLine(conversationId, toolName, args));
 }
 
-/** Format a redacted tool call as a session log entry in the selected format. */
+/**
+ * Format a redacted tool call as a session log entry in the selected format.
+ * `registeredToolName` is set only for a name the tool registry resolved; a
+ * model-supplied name that matched no tool can carry arbitrary text.
+ */
 export function formatToolCallLogLine(
   conversationId: string,
-  _toolName: string,
+  registeredToolName: string | undefined,
   args: Readonly<Record<string, unknown>>,
 ): string {
-  const redactedArgs = summarizeToolCallArgs(args);
+  const meta = {
+    eventName: "tool.call",
+    ...(registeredToolName === undefined ? {} : { toolName: registeredToolName }),
+    args: summarizeToolCallArgs(args),
+  };
   if (getLogFormat() === "json") {
-    return formatLogLineAsJson(
-      "info",
-      "Tool call recorded",
-      { eventName: "tool.call", args: redactedArgs },
-      conversationId,
-    );
+    return formatLogLineAsJson("info", "Tool call recorded", meta, conversationId);
   }
 
-  return formatLogLineAsPlain("info", "Tool call recorded", {
-    eventName: "tool.call",
-    args: redactedArgs,
-  });
+  return formatLogLineAsPlain("info", "Tool call recorded", meta);
 }
 
 /** The logs directory, plus `$JAZZ_HOME/logs` where scheduled jobs write when they differ. */
