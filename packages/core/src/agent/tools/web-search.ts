@@ -18,6 +18,7 @@ import type { ToolExecutionContext, ToolExecutionResult } from "@/core/types";
 import type { WebSearchProviderName } from "@/core/types/config";
 import { toError } from "@/core/utils/errors";
 import { defineTool, makeZodValidator } from "./base-tool";
+import { toolLogFields } from "./tool-diagnostics";
 import { executeTregSearch } from "./treg-search";
 import {
   classifySearchFailure,
@@ -220,6 +221,7 @@ export function createWebSearchTool(
         if (route.kind === "builtin") {
           const [firstMissing] = route.missingKeys;
           yield* logger.warn("Web search has no provider with a key", {
+            ...toolLogFields(context),
             missingKeys: route.missingKeys.join(",") || "none",
           });
           return {
@@ -252,6 +254,7 @@ export function createWebSearchTool(
 
         const ordered = cooldowns.order(route.chain);
         yield* logger.debug("Web search started", {
+          ...toolLogFields(context),
           chain: ordered.map((link) => link.provider).join(","),
           cooling: ordered
             .filter((link) => cooldowns.isCooling(link.provider))
@@ -272,11 +275,15 @@ export function createWebSearchTool(
 
           if (attempt.ok) {
             cooldowns.clear(link.provider);
-            yield* logger.debug("Web search provider answered", {
-              provider: link.provider,
-              durationMs: Date.now() - startedAt,
-              fallbackCount: fallbacks.length,
-            });
+            yield* (fallbacks.length > 0 ? logger.info : logger.debug)(
+              "Web search provider answered",
+              {
+                ...toolLogFields(context),
+                provider: link.provider,
+                durationMs: Date.now() - startedAt,
+                fallbackCount: fallbacks.length,
+              },
+            );
             const result: WebSearchResult =
               fallbacks.length > 0 ? { ...attempt.result, fallbacks } : attempt.result;
             return {
@@ -293,6 +300,7 @@ export function createWebSearchTool(
           const cooldownMs = cooldowns.record(link.provider, reason);
           fallbacks.push({ provider: link.provider, reason, error: attempt.message });
           yield* logger.warn("Web search provider failed", {
+            ...toolLogFields(context),
             provider: link.provider,
             reason,
             cooldownMs,
@@ -302,6 +310,7 @@ export function createWebSearchTool(
         }
 
         yield* logger.error("Web search failed on every provider", {
+          ...toolLogFields(context),
           providers: fallbacks.map((step) => `${step.provider}:${step.reason}`).join(","),
         });
         return {

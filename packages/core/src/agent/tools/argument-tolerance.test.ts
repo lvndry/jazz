@@ -194,7 +194,7 @@ describe("wrong types and required fields still fail", () => {
 describe("defineTool", () => {
   const parameters = z.object({ query: z.string(), filter: z.string().optional() }).strict();
 
-  it("hands the handler the relaxed arguments and logs field and reason without values", async () => {
+  it("hands the handler the relaxed arguments and logs declared fields and reasons without values", async () => {
     const received: Array<Record<string, unknown>> = [];
     const tool = defineTool<never, z.infer<typeof parameters>>({
       name: "synthetic_search",
@@ -210,7 +210,7 @@ describe("defineTool", () => {
     const { logger, entries } = recordingLogger();
     const outcome = await Effect.runPromise(
       tool
-        .execute({ query: "secret-looking-value", filter: "", extra: 1 }, {
+        .execute({ query: "secret-looking-value", filter: "", model_invented_key: 1 }, {
           agentId: "agent",
         } as ToolExecutionContext)
         .pipe(Effect.provideService(LoggerServiceTag, logger)),
@@ -218,8 +218,8 @@ describe("defineTool", () => {
     expect(outcome.success).toBe(true);
     expect(received).toEqual([{ query: "secret-looking-value" }]);
     expect(entries.filter((entry) => entry.level === "debug").map((entry) => entry.meta)).toEqual([
-      { tool: "synthetic_search", field: "filter", reason: "empty_optional" },
-      { tool: "synthetic_search", field: "extra", reason: "unknown_field" },
+      { toolName: "synthetic_search", agentId: "agent", field: "filter", reason: "empty_optional" },
+      { toolName: "synthetic_search", agentId: "agent", reason: "unknown_field" },
     ]);
   });
 

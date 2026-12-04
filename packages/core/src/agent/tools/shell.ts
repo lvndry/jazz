@@ -43,6 +43,7 @@ import {
   REDACTION_LOOKAHEAD_BYTES,
 } from "./capped-output";
 import { buildKeyFromContext } from "./context-utils";
+import { errorDiagnostics, logToolDiagnostic, toolLogFields } from "./tool-diagnostics";
 import { toolKnownSecrets } from "./tool-secrets";
 
 /** An inline `mktemp` command substitution — `$(mktemp …)` or `` `mktemp …` ``. */
@@ -519,6 +520,24 @@ export function denylistBlockedError(
   return `Command blocked by the built-in safety denylist: ${forbidden.reason}. This is a specific pattern match on this command — not a general restriction on running shell commands (other commands still run normally), and tool approval does not override it. If this command is genuinely safe and necessary, ${userRunsIt}.`;
 }
 
+/**
+ * Record a denylist refusal with the rule that matched. The rule text is the denylist's own
+ * constant, never the command.
+ */
+export function logDenylistRefusal(
+  toolName: string,
+  phase: "approval" | "execution",
+  command: string,
+  context: Pick<ToolExecutionContext, "agentId" | "conversationId" | "toolCallId">,
+): Effect.Effect<void> {
+  return logToolDiagnostic("info", "Command refused by the denylist", {
+    toolName,
+    ...toolLogFields(context),
+    phase,
+    rule: matchForbiddenCommand(command)?.reason ?? "unknown",
+  });
+}
+
 const ESCALATE_WITHOUT_DENIAL_MESSAGE =
   "`escalate` applies to a command that just reported `confinement.deniedPath`. Run the command without `escalate` first; it is retried unconfined only after write confinement denies it.";
 
@@ -895,6 +914,7 @@ export function createShellCommandTools(): ApprovalToolPair<ShellCommandDeps> {
         // model so it can adapt.
         const blocked = denylistBlockedError(args.command, context);
         if (blocked) {
+          yield* logDenylistRefusal("execute_command", "approval", args.command, context);
           return {
             skipApproval: true,
             toolResult: { success: false, result: null, error: blocked } as const,
@@ -923,7 +943,7 @@ This command will be executed on your system. Only approve commands you trust.`;
           const logger = yield* LoggerServiceTag;
           if (deniedPath === undefined) {
             yield* logger.info("Escalation refused: no open write denial for this command", {
-              toolCallId: context.toolCallId,
+              ...toolLogFields(context),
             });
             return {
               skipApproval: true,
@@ -935,8 +955,7 @@ This command will be executed on your system. Only approve commands you trust.`;
             };
           }
           yield* logger.info("Escalation sent for approval", {
-            toolCallId: context.toolCallId,
-            deniedPath,
+            ...toolLogFields(context),
           });
           return {
             message: `${message}
@@ -980,6 +999,10 @@ Reason given: ${args.escalate}`,
         // Basic safety checks
         const command = args.command.trim();
         if (!command) {
+          yield* logger.info("Command refused before running", {
+            ...toolLogFields(context),
+            reason: "empty_command",
+          });
           return {
             success: false,
             result: null,
@@ -989,6 +1012,7 @@ Reason given: ${args.escalate}`,
 
         const blocked = denylistBlockedError(command, context);
         if (blocked) {
+          yield* logDenylistRefusal("execute_command", "execution", command, context);
           return {
             success: false,
             result: null,
@@ -1017,7 +1041,7 @@ Reason given: ${args.escalate}`,
           const writePolicy = confineRequested ? writePolicyFor(sessionCwd) : undefined;
           if (escalated && !shellEscalationLedger.consume(context.runId ?? "", command)) {
             yield* logger.info("Escalation refused at execution: offer already spent or absent", {
-              toolCallId: context.toolCallId,
+              ...toolLogFields(context),
             });
             return {
               success: false,
@@ -1031,14 +1055,14 @@ Reason given: ${args.escalate}`,
           if (writePolicy !== undefined) {
             const confinementStatus = getConfinementStatus();
             yield* logger.debug("Shell confinement applies", {
-              toolCallId: context.toolCallId,
+              ...toolLogFields(context),
               backend: confinementStatus.backend,
               level: confinementStatus.level,
               roots: writePolicy.roots.length,
             });
             if (confinementStatus.level === "none") {
               yield* logger.warn("Command refused: write confinement requested but unavailable", {
-                toolCallId: context.toolCallId,
+                ...toolLogFields(context),
                 reason: confinementStatus.reason,
               });
               return {
@@ -1049,10 +1073,11 @@ Reason given: ${args.escalate}`,
             }
           } else if (escalated) {
             yield* logger.info("Command running unconfined after approved escalation", {
-              toolCallId: context.toolCallId,
+              ...toolLogFields(context),
             });
           }
 
+          const startedAt = Date.now();
           const result = yield* runShellCommand({
             command,
             workingDir,
@@ -1062,12 +1087,20 @@ Reason given: ${args.escalate}`,
             ...(writePolicy !== undefined ? { confinement: { policy: writePolicy } } : {}),
           }).pipe(
             Effect.catch((error: unknown) =>
-              Effect.succeed({
-                stdout: "",
-                stderr: "",
-                exitCode: -1,
-                error: toError(error).message,
-              }),
+              logger
+                .warn("Command failed to run", {
+                  ...toolLogFields(context),
+                  durationMs: Date.now() - startedAt,
+                  ...errorDiagnostics(error),
+                })
+                .pipe(
+                  Effect.as({
+                    stdout: "",
+                    stderr: "",
+                    exitCode: -1,
+                    error: toError(error).message,
+                  }),
+                ),
             ),
           );
 
@@ -1081,8 +1114,13 @@ Reason given: ${args.escalate}`,
           }
 
           yield* logger.info("Command executed", {
+            ...toolLogFields(context),
             exitCode: result.exitCode,
             timedOut: result.timedOut,
+            timeoutMs: timeout,
+            durationMs: Date.now() - startedAt,
+            confined: writePolicy !== undefined,
+            escalated,
             stdoutChars: result.stdout.length,
             stderrChars: result.stderr.length,
           });
@@ -1102,8 +1140,7 @@ Reason given: ${args.escalate}`,
               : yield* describeDenial(denial.deniedPath, sessionCwd, context, command);
           if (denial !== undefined) {
             yield* logger.info("Command hit a write-confinement denial", {
-              toolCallId: context.toolCallId,
-              deniedPath: denial.deniedPath,
+              ...toolLogFields(context),
               offeredEscalation: confinementNote?.escalationOffered === true,
             });
           }
@@ -1131,6 +1168,10 @@ Reason given: ${args.escalate}`,
             untrusted: { kind: "external", source: "execute_command output" },
           };
         } catch (error) {
+          yield* logger.warn("Command failed to run", {
+            ...toolLogFields(context),
+            ...errorDiagnostics(error),
+          });
           const errorMessage = toError(error).message;
           return {
             success: false,

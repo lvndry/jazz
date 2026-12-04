@@ -15,9 +15,9 @@ import type { Tool } from "@/core/interfaces/tool-registry";
 import type { WorkspaceService, WorkspaceViewOutcome } from "@/core/interfaces/workspace-service";
 import { WorkspaceServiceTag } from "@/core/interfaces/workspace-service";
 import type { ToolExecutionResult } from "@/core/types/tools";
-import { toError } from "@/core/utils/errors";
 import { formatByteSize } from "@/core/utils/string";
 import { defineTool, makeZodValidator } from "./base-tool";
+import { caughtToolFailure, logToolDiagnostic, toolLogFields } from "./tool-diagnostics";
 
 type WorkspaceToolDeps = WorkspaceService | FileSystem.FileSystem;
 
@@ -83,6 +83,11 @@ export function createViewWorkspaceTool(): Tool<WorkspaceToolDeps> {
       Effect.gen(function* () {
         const workspaceService = yield* WorkspaceServiceTag;
         const outcome = yield* workspaceService.view(context.agentId, args.path, args.view_range);
+        yield* logToolDiagnostic("info", "view_scratchpad finished", {
+          ...toolLogFields(context),
+          outcome: outcome.kind,
+          ...(outcome.kind === "directory" ? { entryCount: outcome.entries.length } : {}),
+        });
 
         if (outcome.kind === "not_found" || outcome.kind === "too_large") {
           return {
@@ -101,15 +106,7 @@ export function createViewWorkspaceTool(): Tool<WorkspaceToolDeps> {
           success: true,
           result: { formatted, outcome },
         } satisfies ToolExecutionResult;
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.succeed({
-            success: false,
-            result: null,
-            error: toError(error).message,
-          } satisfies ToolExecutionResult),
-        ),
-      ),
+      }).pipe(Effect.catch((error) => caughtToolFailure("view_scratchpad", context, error))),
     createSummary: (result) => {
       if (!result.success) {
         return undefined;
@@ -200,21 +197,18 @@ export function createManageWorkspaceTool(): Tool<WorkspaceToolDeps> {
               return workspaceService.rename(agentId, args.old_path, args.new_path);
           }
         })();
+        yield* logToolDiagnostic("info", "manage_scratchpad finished", {
+          ...toolLogFields(context),
+          command: args.command,
+          success: outcome.success,
+        });
 
         return {
           success: outcome.success,
           result: outcome.success ? { message: outcome.message } : null,
           ...(outcome.success ? {} : { error: outcome.message }),
         } satisfies ToolExecutionResult;
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.succeed({
-            success: false,
-            result: null,
-            error: toError(error).message,
-          } satisfies ToolExecutionResult),
-        ),
-      ),
+      }).pipe(Effect.catch((error) => caughtToolFailure("manage_scratchpad", context, error))),
     createSummary: (result) => {
       if (!result.success) {
         return undefined;

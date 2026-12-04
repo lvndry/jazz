@@ -8,6 +8,7 @@ import {
   type SkillService,
 } from "@/core/skills/skill-service";
 import { toError } from "@/core/utils/errors";
+import { errorDiagnostics, logToolDiagnostic, toolLogFields } from "./tool-diagnostics";
 
 /**
  * Create skill tools with skill_name constrained to discovered skill names.
@@ -31,7 +32,7 @@ export function createSkillTools(skillNames: readonly string[]): Tool<SkillServi
       riskLevel: "read-only",
       egress: false,
       createSummary: undefined,
-      execute: (args: Record<string, unknown>) =>
+      execute: (args: Record<string, unknown>, context) =>
         Effect.gen(function* () {
           const queryArg = args["query"];
           const query = (typeof queryArg === "string" ? queryArg : "").trim();
@@ -46,11 +47,22 @@ export function createSkillTools(skillNames: readonly string[]): Tool<SkillServi
             };
           }
 
-          const skills = yield* skillService
-            .listSkills()
-            .pipe(Effect.catch(() => Effect.succeed([] as readonly SkillMetadata[])));
+          const skills = yield* skillService.listSkills().pipe(
+            Effect.catch((error) =>
+              logToolDiagnostic("warn", "Skill catalog unreadable; searching an empty catalog", {
+                toolName: "find_skills",
+                ...toolLogFields(context),
+                ...errorDiagnostics(error),
+              }).pipe(Effect.as([] as readonly SkillMetadata[])),
+            ),
+          );
 
           const ranked = scoreSkillsForQuery(query, skills, limit);
+          yield* logToolDiagnostic("debug", "find_skills finished", {
+            ...toolLogFields(context),
+            catalogSize: skills.length,
+            matchCount: ranked.length,
+          });
           if (ranked.length === 0) {
             return {
               success: true,
@@ -77,13 +89,18 @@ export function createSkillTools(skillNames: readonly string[]): Tool<SkillServi
       riskLevel: "read-only",
       egress: false,
       createSummary: undefined,
-      execute: (args: Record<string, unknown>) =>
+      execute: (args: Record<string, unknown>, context) =>
         Effect.gen(function* () {
           const skillName = String(args["skill_name"]);
           const skillService = yield* SkillServiceTag;
 
           try {
             const skill = yield* skillService.loadSkill(skillName);
+            yield* logToolDiagnostic("info", "Skill loaded", {
+              ...toolLogFields(context),
+              skillName: skill.metadata.name,
+              coreChars: skill.core.length,
+            });
             return {
               success: true,
               result: `Loaded skill: ${skill.metadata.name}\n\n${skill.core}`,

@@ -41,7 +41,6 @@ import {
 import type { MemorySource } from "@/core/types/message";
 import type { ToolExecutionResult } from "@/core/types/tools";
 import { generateDiff, generateDiffWithMetadata } from "@/core/utils/diff";
-import { toError } from "@/core/utils/errors";
 import { sha256Hex } from "@/core/utils/hash";
 import { formatByteSize } from "@/core/utils/string";
 import { diffExceedsPreview } from "@/core/utils/tool-formatter";
@@ -51,6 +50,7 @@ import {
   REVISE_MEMORY_TOOL_NAME,
 } from "../memory-recall-log";
 import { defineTool, makeZodValidator } from "./base-tool";
+import { caughtToolFailure, toolLogFields } from "./tool-diagnostics";
 
 type MemoryToolDeps = MemoryService | FileSystem.FileSystem | LoggerService;
 
@@ -120,7 +120,7 @@ export function createViewMemoryTool(): Tool<MemoryToolDeps> {
     riskLevel: "read-only",
     hidden: false,
     validate: makeZodValidator(viewMemoryParameters),
-    handler: (args) =>
+    handler: (args, context) =>
       Effect.gen(function* () {
         const memoryService = yield* MemoryServiceTag;
         const outcome = yield* memoryService.view(args.path, args.view_range);
@@ -151,15 +151,7 @@ export function createViewMemoryTool(): Tool<MemoryToolDeps> {
               }
             : {}),
         } satisfies ToolExecutionResult;
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.succeed({
-            success: false,
-            result: null,
-            error: toError(error).message,
-          } satisfies ToolExecutionResult),
-        ),
-      ),
+      }).pipe(Effect.catch((error) => caughtToolFailure("view_memory", context, error))),
     createSummary: (result) => {
       if (!result.success) {
         return undefined;
@@ -356,9 +348,10 @@ export function createManageMemoryTool(): Tool<MemoryToolDeps> {
             quote: citation.source_quote,
           });
           if (!check.ok) {
-            yield* logger.debug("manage_memory rejected a quote", {
+            yield* logger.info("manage_memory rejected a quote", {
+              ...toolLogFields(context),
               command: args.command,
-              sourceRef: citation.source_ref,
+              ...(check.reason === "unknown_source" ? {} : { sourceRef: citation.source_ref }),
               reason: check.reason,
               quoteCount: citations.length,
             });
@@ -541,7 +534,8 @@ export function createManageMemoryTool(): Tool<MemoryToolDeps> {
             }
           }
         });
-        yield* logger.debug("manage_memory finished", {
+        yield* logger.info("manage_memory finished", {
+          ...toolLogFields(context),
           command: args.command,
           success: outcome.success,
           queuedForReview: addsClaim && queuesForReview,
@@ -563,15 +557,7 @@ export function createManageMemoryTool(): Tool<MemoryToolDeps> {
             : null,
           ...(outcome.success ? {} : { error: outcome.message }),
         } satisfies ToolExecutionResult;
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.succeed({
-            success: false,
-            result: null,
-            error: toError(error).message,
-          } satisfies ToolExecutionResult),
-        ),
-      ),
+      }).pipe(Effect.catch((error) => caughtToolFailure(MANAGE_MEMORY_TOOL_NAME, context, error))),
     createSummary: (result) => {
       if (!result.success) {
         return undefined;
@@ -671,15 +657,7 @@ export function createProposeLessonTool(): Tool<MemoryToolDeps> {
               result: null,
               error: outcome.message,
             } satisfies ToolExecutionResult);
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.succeed({
-            success: false,
-            result: null,
-            error: toError(error).message,
-          } satisfies ToolExecutionResult),
-        ),
-      ),
+      }).pipe(Effect.catch((error) => caughtToolFailure(PROPOSE_LESSON_TOOL_NAME, context, error))),
     createSummary: (result) => {
       if (!result.success) {
         return undefined;
@@ -778,15 +756,7 @@ export function createReviseMemoryTool(): Tool<MemoryToolDeps> {
           ...queuedFields,
         });
         return revisionResult(outcome, currentEntry.content, content, args.path);
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.succeed({
-            success: false,
-            result: null,
-            error: toError(error).message,
-          } satisfies ToolExecutionResult),
-        ),
-      ),
+      }).pipe(Effect.catch((error) => caughtToolFailure(REVISE_MEMORY_TOOL_NAME, context, error))),
     createSummary: (result) => {
       if (!result.success) {
         return undefined;

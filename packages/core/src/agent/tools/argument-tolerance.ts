@@ -72,7 +72,7 @@ const STRICT_FIELDS_BY_TOOL: Readonly<Record<string, readonly string[]>> = {
   propose_goal: [ALL_FIELDS],
 };
 
-interface SchemaDefinition {
+export interface SchemaDefinition {
   readonly type: string;
   readonly shape?: Readonly<Record<string, z.core.$ZodType>>;
   readonly catchall?: z.core.$ZodType;
@@ -81,19 +81,22 @@ interface SchemaDefinition {
   readonly options?: readonly z.core.$ZodType[];
   readonly discriminator?: string;
   readonly values?: readonly unknown[];
+  readonly entries?: Readonly<Record<string, unknown>>;
 }
 
-function definitionOf(schema: z.core.$ZodType): SchemaDefinition {
+export function definitionOf(schema: z.core.$ZodType): SchemaDefinition {
   return schema._zod.def;
 }
 
-interface FieldTraits {
+export interface FieldTraits {
   readonly optional: boolean;
   readonly nullable: boolean;
   readonly valueType: string;
+  /** The field's schema without its optional, default, nullable, readonly and pipe wrappers. */
+  readonly inner: z.core.$ZodType;
 }
 
-function describeField(field: z.core.$ZodType): FieldTraits {
+export function describeField(field: z.core.$ZodType): FieldTraits {
   let current = field;
   let optional = false;
   let nullable = false;
@@ -108,10 +111,10 @@ function describeField(field: z.core.$ZodType): FieldTraits {
         current = definition.in;
         continue;
       }
-      return { optional, nullable, valueType: definition.type };
+      return { optional, nullable, valueType: definition.type, inner: current };
     }
     if (definition.innerType === undefined) {
-      return { optional, nullable, valueType: definition.type };
+      return { optional, nullable, valueType: definition.type, inner: current };
     }
     current = definition.innerType;
   }
@@ -130,12 +133,16 @@ function isEmptyForType(value: unknown, valueType: string): boolean {
   return false;
 }
 
-interface ObjectView {
+export interface ObjectView {
   readonly definition: SchemaDefinition;
   readonly siblingFields: ReadonlySet<string>;
 }
 
-function resolveObject(
+/**
+ * The object schema a call's arguments are checked against: the schema itself, or the option
+ * of a discriminated union that `args` selects. Undefined when nothing matches.
+ */
+export function resolveObject(
   schema: z.core.$ZodType,
   args: Record<string, unknown>,
 ): ObjectView | undefined {

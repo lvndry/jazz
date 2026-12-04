@@ -37,6 +37,7 @@ import {
   type AgentRunMetrics,
 } from "../metrics/agent-run-metrics";
 import { priceModelCall } from "../run/run-spend";
+import { errorDiagnostics } from "./tool-diagnostics";
 
 const CLASSIFIER_TIMEOUT = Duration.seconds(8);
 const CLASSIFIER_MAX_TOKENS = 16;
@@ -187,11 +188,13 @@ export function resolveCommandRisk(
   policyHook?: CommandRiskPolicyHook,
 ): Effect.Effect<ToolRiskLevel, never, LLMService | LoggerService> {
   return Effect.gen(function* () {
+    const logger = yield* LoggerServiceTag;
     const deterministicReason = findDeterministicHighRisk(command);
     if (deterministicReason !== undefined) {
-      const logger = yield* LoggerServiceTag;
-      yield* logger.debug("Command risk decided without the classifier", {
+      yield* logger.info("Command risk decided without the classifier", {
+        agentId: agent.id,
         riskLevel: "high-risk",
+        source: "deterministic",
         reason: deterministicReason,
       });
       return "high-risk" as const;
@@ -199,15 +202,31 @@ export function resolveCommandRisk(
     if (policyHook !== undefined) {
       const outcome = yield* policyHook(command).pipe(
         Effect.map((value) => ({ ok: true as const, value })),
-        Effect.catch(() => Effect.succeed({ ok: false as const })),
+        Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.failCause(cause)
-            : Effect.succeed({ ok: false as const }),
+            : Effect.succeed({ ok: false as const, error: Cause.squash(cause) }),
         ),
       );
       if (outcome.ok && outcome.value.status === "answered") {
-        return riskFromPluginDistribution(outcome.value);
+        const riskLevel = riskFromPluginDistribution(outcome.value);
+        yield* logger.info("Command risk decided without the classifier", {
+          agentId: agent.id,
+          riskLevel,
+          source: "plugin",
+        });
+        return riskLevel;
+      }
+      if (outcome.ok) {
+        yield* logger.debug("Command risk plugin abstained; using the classifier", {
+          agentId: agent.id,
+        });
+      } else {
+        yield* logger.warn("Command risk plugin failed; using the classifier", {
+          agentId: agent.id,
+          ...errorDiagnostics(outcome.error),
+        });
       }
     }
     return yield* classifyCommandRisk(command, agent, conversationMessages, runMetrics);
@@ -328,6 +347,12 @@ export function classifyCommandRisk(
     const logger = yield* LoggerServiceTag;
 
     if (command.length === 0 || command.length > CLASSIFIER_MAX_COMMAND_CHARS) {
+      yield* logger.info("Command risk decided without the classifier", {
+        agentId: agent.id,
+        riskLevel: "high-risk",
+        source: "length_limit",
+        commandChars: command.length,
+      });
       return "high-risk" as const;
     }
 
@@ -358,10 +383,14 @@ export function classifyCommandRisk(
       })
       .pipe(
         Effect.timeout(CLASSIFIER_TIMEOUT),
-        Effect.catch(() =>
+        Effect.catch((error) =>
           logger
             .warn("Command risk classifier failed closed", {
+              agentId: agent.id,
               errorType: "classifier_failed",
+              provider: modelConfig.provider,
+              durationMs: Date.now() - startedAt,
+              ...errorDiagnostics(error),
             })
             .pipe(Effect.andThen(Effect.succeed({ content: "high-risk" }))),
         ),
@@ -393,9 +422,13 @@ export function classifyCommandRisk(
     }
 
     const riskLevel = parseClassifierVerdict(response.content);
-    yield* logger.debug("Command risk classifier", {
+    yield* logger.info("Command risk classifier", {
+      agentId: agent.id,
       riskLevel,
       provider: modelConfig.provider,
+      model: modelConfig.model,
+      durationMs,
+      includedConversation: conversation !== undefined,
     });
     return riskLevel;
   });

@@ -8,6 +8,7 @@ import type { ToolExecutionResult } from "@/core/types/tools";
 import { toError } from "@/core/utils/errors";
 import { stateFileMode } from "@/core/utils/private-mode";
 import { defineTool, makeZodValidator } from "./base-tool";
+import { caughtToolFailure, errorDiagnostics, logToolDiagnostic } from "./tool-diagnostics";
 
 /**
  * Todo item schema — matches the shape persisted to the temp file.
@@ -52,21 +53,30 @@ export function getTodoFilePath(conversationId: string): string {
 
 function readTodos(conversationId: string): Effect.Effect<TodoItem[], Error> {
   const filePath = getTodoFilePath(conversationId);
+  const emptyListBecause = (reason: "read_failed" | "corrupted", error: unknown) =>
+    logToolDiagnostic("warn", "Todo list unreadable; starting from an empty list", {
+      conversationId,
+      reason,
+      ...errorDiagnostics(error),
+    }).pipe(Effect.as([] as TodoItem[]));
   return Effect.tryPromise({
     try: () => nodeFs.readFile(filePath, "utf-8"),
-    catch: () => new Error(`Failed to read todo file: ${filePath}`),
+    catch: (error) => error,
   }).pipe(
-    Effect.flatMap((raw) =>
-      Effect.try({
-        try: () => {
-          const parsed: unknown = JSON.parse(raw);
-          return Array.isArray(parsed) ? (parsed as TodoItem[]) : [];
-        },
-        catch: () => new Error(`Corrupted todo file: ${filePath}`),
-      }),
-    ),
-    // File not found or unreadable → empty list (not an error)
-    Effect.catch(() => Effect.succeed([] as TodoItem[])),
+    Effect.matchEffect({
+      onFailure: (error) =>
+        errorDiagnostics(error).errorCode === "ENOENT"
+          ? Effect.succeed([] as TodoItem[])
+          : emptyListBecause("read_failed", error),
+      onSuccess: (raw) =>
+        Effect.try({
+          try: () => {
+            const parsed: unknown = JSON.parse(raw);
+            return Array.isArray(parsed) ? (parsed as TodoItem[]) : [];
+          },
+          catch: (error) => error,
+        }).pipe(Effect.catch((error) => emptyListBecause("corrupted", error))),
+    }),
   );
 }
 
@@ -154,15 +164,7 @@ export function createManageTodosTool(): Tool<never> {
             message: `Todo list saved (${stats.totalItems} items: ${stats.completed} done, ${stats.inProgress} in progress, ${stats.pending} pending, ${stats.cancelled} cancelled)`,
           },
         } satisfies ToolExecutionResult;
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.succeed({
-            success: false,
-            result: null,
-            error: toError(error).message,
-          } satisfies ToolExecutionResult),
-        ),
-      ),
+      }).pipe(Effect.catch((error) => caughtToolFailure("manage_todos", context, error))),
   });
 }
 
@@ -207,14 +209,6 @@ export function createListTodosTool(): Tool<never> {
             todos,
           },
         } satisfies ToolExecutionResult;
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.succeed({
-            success: false,
-            result: null,
-            error: toError(error).message,
-          } satisfies ToolExecutionResult),
-        ),
-      ),
+      }).pipe(Effect.catch((error) => caughtToolFailure("list_todos", context, error))),
   });
 }

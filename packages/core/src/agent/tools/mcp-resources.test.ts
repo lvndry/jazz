@@ -6,6 +6,7 @@ import { MCPServerManagerTag } from "@/core/interfaces/mcp-server";
 import { PresentationServiceTag } from "@/core/interfaces/presentation";
 import { narrowEffect } from "@/core/test-support/fakes";
 import type { MCPResource } from "@/core/types/mcp";
+import { silentLogger } from "../test-logger";
 import { buildResourceTools } from "./mcp";
 
 const serverConfig = { name: "probe", command: "noop" } as MCPServerConfig;
@@ -27,7 +28,7 @@ function harness(resources: MCPResource[], text = "body") {
   const presentation = Layer.succeed(PresentationServiceTag, {
     presentStatus: () => Effect.void,
   } as never);
-  const logger = Layer.succeed(LoggerServiceTag, { debug: () => Effect.void } as never);
+  const logger = Layer.succeed(LoggerServiceTag, silentLogger);
   return Layer.mergeAll(manager, presentation, logger);
 }
 

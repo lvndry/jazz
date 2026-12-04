@@ -1,6 +1,7 @@
 import { Effect, FileSystem } from "effect";
 import { z } from "zod";
 import {
+  DEFAULT_MAX_ATTEMPTS,
   JOB_COMMAND_MAX_LENGTH,
   JOB_REASON_MAX_LENGTH,
   JOB_TIMEOUT_MINUTES,
@@ -14,12 +15,12 @@ import { JobQueueServiceTag } from "@/core/interfaces/job-queue-service";
 import type { Tool } from "@/core/interfaces/tool-registry";
 import { spawnJobWorker } from "@/core/jobs/spawn-job-worker";
 import { redactSecretText, type KnownSecret } from "@/core/secrets/redaction";
-import type { ToolExecutionResult } from "@/core/types/tools";
-import { toError } from "@/core/utils/errors";
+import type { ToolExecutionContext, ToolExecutionResult } from "@/core/types/tools";
 import { defineApprovalTool, defineTool, makeZodValidator } from "./base-tool";
 import { tailForModel } from "./capped-output";
 import { buildKeyFromContext } from "./context-utils";
-import { denylistBlockedError } from "./shell";
+import { denylistBlockedError, logDenylistRefusal } from "./shell";
+import { caughtToolFailure, logToolDiagnostic, toolLogFields } from "./tool-diagnostics";
 import { toolKnownSecrets } from "./tool-secrets";
 
 type JobQueueToolDeps = JobQueueService | FileSystemContextService | FileSystem.FileSystem;
@@ -69,6 +70,24 @@ function formatBatchSummary(batch: JobBatchRecord, known: readonly KnownSecret[]
       stderr: tailOutput(job.result?.stderr, known),
     })),
   };
+}
+
+/**
+ * Record a cancel request. The batch id is model-supplied, so it is logged only once the queue
+ * has matched it to a real batch.
+ */
+export function logBatchCancel(
+  toolName: string,
+  context: Pick<ToolExecutionContext, "agentId" | "conversationId" | "toolCallId">,
+  batchId: string,
+  cancelled: boolean,
+): Effect.Effect<void> {
+  return logToolDiagnostic("info", "Background job batch cancel", {
+    toolName,
+    ...toolLogFields(context),
+    cancelled,
+    ...(cancelled ? { batchId } : { reason: "not_cancellable" }),
+  });
 }
 
 const enqueueBatchParameters = z
@@ -131,10 +150,12 @@ export function createJobQueueTools(): {
       for (const job of args.jobs) {
         const blocked = denylistBlockedError(job.command, context);
         if (blocked) {
-          return Effect.succeed({
-            skipApproval: true as const,
-            toolResult: { success: false, result: null, error: blocked } as const,
-          });
+          return logDenylistRefusal("run_background_jobs", "approval", job.command, context).pipe(
+            Effect.as({
+              skipApproval: true as const,
+              toolResult: { success: false, result: null, error: blocked } as const,
+            }),
+          );
         }
       }
 
@@ -153,6 +174,10 @@ These commands will run unattended, without further approval, until every job fi
     handler: (args, context) =>
       Effect.gen(function* () {
         if (context.conversationId === undefined) {
+          yield* logToolDiagnostic("info", "Background job batch not enqueued", {
+            ...toolLogFields(context),
+            reason: "no_conversation",
+          });
           return {
             success: false,
             result: null,
@@ -185,6 +210,11 @@ These commands will run unattended, without further approval, until every job fi
         );
 
         if (!outcome.success) {
+          yield* logToolDiagnostic("info", "Background job batch not enqueued", {
+            ...toolLogFields(context),
+            reason: "queue_refused",
+            jobCount: args.jobs.length,
+          });
           return {
             success: false,
             result: null,
@@ -196,6 +226,18 @@ These commands will run unattended, without further approval, until every job fi
         // running. Without this the tool returned a batch id, the person approved unattended
         // execution, and then nothing ran and nothing woke them.
         const worker = yield* spawnJobWorker(context.agentId);
+        yield* logToolDiagnostic(
+          worker.spawned ? "info" : "warn",
+          "Background job batch enqueued",
+          {
+            ...toolLogFields(context),
+            batchId: outcome.batch.id,
+            jobCount: outcome.batch.jobs.length,
+            concurrencyCap: outcome.batch.concurrencyCap,
+            maxAttempts: args.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
+            workerSpawned: worker.spawned,
+          },
+        );
 
         return {
           success: true,
@@ -217,15 +259,7 @@ These commands will run unattended, without further approval, until every job fi
                 }),
           },
         } satisfies ToolExecutionResult;
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.succeed({
-            success: false,
-            result: null,
-            error: toError(error).message,
-          } satisfies ToolExecutionResult),
-        ),
-      ),
+      }).pipe(Effect.catch((error) => caughtToolFailure("run_background_jobs", context, error))),
     createSummary: (result) => {
       if (!result.success) {
         return undefined;
@@ -263,6 +297,9 @@ These commands will run unattended, without further approval, until every job fi
         if (args.batchId !== undefined) {
           const batch = yield* jobQueueService.getBatch(context.agentId, args.batchId);
           if (batch === null) {
+            yield* logToolDiagnostic("info", "Background job batch not found", {
+              ...toolLogFields(context),
+            });
             return {
               success: false,
               result: null,
@@ -280,15 +317,7 @@ These commands will run unattended, without further approval, until every job fi
           success: true,
           result: { batches: batches.map((batch) => formatBatchSummary(batch, known)) },
         } satisfies ToolExecutionResult;
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.succeed({
-            success: false,
-            result: null,
-            error: toError(error).message,
-          } satisfies ToolExecutionResult),
-        ),
-      ),
+      }).pipe(Effect.catch((error) => caughtToolFailure("list_background_jobs", context, error))),
     createSummary: (result) => {
       if (!result.success) {
         return undefined;
@@ -317,20 +346,13 @@ These commands will run unattended, without further approval, until every job fi
       Effect.gen(function* () {
         const jobQueueService = yield* JobQueueServiceTag;
         const outcome = yield* jobQueueService.cancelBatch(context.agentId, args.batchId);
+        yield* logBatchCancel("cancel_background_jobs", context, args.batchId, outcome.success);
         return {
           success: outcome.success,
           result: outcome.success ? { message: outcome.message } : null,
           ...(outcome.success ? {} : { error: outcome.message }),
         } satisfies ToolExecutionResult;
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.succeed({
-            success: false,
-            result: null,
-            error: toError(error).message,
-          } satisfies ToolExecutionResult),
-        ),
-      ),
+      }).pipe(Effect.catch((error) => caughtToolFailure("cancel_background_jobs", context, error))),
     createSummary: (result) => {
       if (!result.success) {
         return undefined;

@@ -1,6 +1,5 @@
 import { Effect } from "effect";
 import { z } from "zod";
-import { LoggerServiceTag } from "@/core/interfaces/logger";
 import type {
   Tool,
   ToolDisclosure,
@@ -12,6 +11,7 @@ import type {
 import type { ToolExecutionContext, ToolExecutionResult } from "@/core/types";
 import type { WriteApprovalSnapshot } from "@/core/types/tools";
 import { relaxToolArguments } from "./argument-tolerance";
+import { logToolDiagnostic, selectedOperation, toolLogFields } from "./tool-diagnostics";
 
 /**
  * Shared builders for Jazz tools.
@@ -179,26 +179,28 @@ export function defineTool<R, Args extends Record<string, unknown>>(
           ? relaxToolArguments(config.name, config.parameters, args)
           : { args, relaxations: [] };
       const result = validator(relaxed.args);
+      const ids = { toolName: config.name, ...toolLogFields(context) };
       if (!result.valid) {
-        const message = (result.errors || ["Invalid arguments"]).join("; ");
-        return Effect.succeed({ success: false, result: null, error: message });
+        const errors = result.errors ?? ["Invalid arguments"];
+        return logToolDiagnostic("info", "Tool arguments rejected", {
+          ...ids,
+          issueCount: errors.length,
+        }).pipe(Effect.as({ success: false, result: null, error: errors.join("; ") }));
       }
-      const relaxations = relaxed.relaxations;
-      if (relaxations.length === 0) {
-        return config.handler(result.value as Args, context);
-      }
+      const parsedArgs = result.value as Args;
+      const operation = selectedOperation(config.parameters, parsedArgs);
       return Effect.gen(function* () {
-        const logger = yield* Effect.serviceOption(LoggerServiceTag);
-        if (logger._tag === "Some") {
-          for (const relaxation of relaxations) {
-            yield* logger.value.debug("tool argument relaxed", {
-              tool: config.name,
-              field: relaxation.field,
-              reason: relaxation.reason,
-            });
-          }
+        for (const relaxation of relaxed.relaxations) {
+          yield* logToolDiagnostic("debug", "tool argument relaxed", {
+            ...ids,
+            ...(relaxation.reason === "unknown_field" ? {} : { field: relaxation.field }),
+            reason: relaxation.reason,
+          });
         }
-        return yield* config.handler(result.value as Args, context);
+        if (Object.keys(operation).length > 0) {
+          yield* logToolDiagnostic("info", "Tool call operation", { ...ids, operation });
+        }
+        return yield* config.handler(parsedArgs, context);
       });
     },
   };
