@@ -1274,7 +1274,13 @@ describe("handleSpecialCommand /compact", () => {
       partialFake<TerminalService>(mockTerminal),
     );
     return handleSpecialCommand({ type: "compact", args: [] }, context).pipe(
-      Effect.provide(Layer.mergeAll(terminalLayer, mockPresentationLayer(presentation))),
+      Effect.provide(
+        Layer.mergeAll(
+          terminalLayer,
+          mockPresentationLayer(presentation),
+          Layer.succeed(LoggerServiceTag, silentLogger),
+        ),
+      ),
     ) as Effect.Effect<CommandResult, unknown, never>;
   }
 

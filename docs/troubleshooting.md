@@ -22,9 +22,14 @@ Everything is under `~/.jazz/logs` (or `$JAZZ_HOME/logs`, or `$JAZZ_LOG_DIR` whe
 | File                                         | Holds                                                       |
 | -------------------------------------------- | ----------------------------------------------------------- |
 | `jazz.log`                                   | Everything not tied to one conversation                     |
-| `<conversation-id>.log`                      | One conversation or run: model requests, tool calls, errors |
+| `<agent-id>__<conversation-id>.log`          | One conversation or run: model requests, tool calls, errors |
 | `<workflow>.log`, `<workflow>.error.log`     | Output of a scheduled workflow                              |
 | `reminder-<id>.log`, `wake-trigger-<id>.log` | Output of a one-shot reminder or wake-up                    |
+
+A conversation's log marks each turn with `Chat turn started` and `Chat turn finished`. A
+message you sent while the agent was working shows up as `Queued input delivered into the
+running turn`, with the turn it joined. A stop you asked for shows up in `jazz.log` as
+`Run interrupt requested`, naming the key and the interface (fullscreen or Ink).
 
 Set `logging.level` to `debug` in `~/.jazz/config.json` to keep debug logging on, and
 `logging.format` to `json` for one object per line. `--verbose` only adds detail to

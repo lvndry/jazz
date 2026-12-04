@@ -27,6 +27,7 @@ import { Prompt } from "./Prompt";
 import { forceSendQueue } from "./queue-force-send";
 import { QueueInput } from "./QueueInput";
 import { RAIL_WIDTH, railStreamLines } from "./rail";
+import { interruptRun } from "./run-interrupt";
 import {
   filterSkills,
   skillDetailBodyRows,
@@ -478,12 +479,12 @@ export function App(): React.ReactElement {
       }, CTRL_C_CONFIRM_WINDOW_MS);
     };
 
-    const interruptRun = interruptHandlerRef.current;
-    if (interruptRun && quitArmedRef.current === false) {
+    const runInterrupt = interruptHandlerRef.current;
+    if (runInterrupt && quitArmedRef.current === false) {
       armQuit();
       store.printOutput({ type: "warn", message: "Interrupting…", timestamp: new Date() });
       store.collapseAllEphemeral();
-      interruptRun();
+      interruptRun(runInterrupt, "ctrl+c", "ink");
       return;
     }
 
@@ -552,7 +553,7 @@ export function App(): React.ReactElement {
         escapeHintTimerRef.current = null;
       }
       // Queued messages are sent into the chat now, as the fullscreen double Esc does.
-      if (forceSendQueue("", interruptHandlerRef.current) === "sent") {
+      if (forceSendQueue("", interruptHandlerRef.current, "double-esc") === "sent") {
         return;
       }
       // User-initiated abort — drop any open ephemeral panels (subagents,
@@ -565,7 +566,7 @@ export function App(): React.ReactElement {
         timestamp: new Date(),
       });
       store.collapseAllEphemeral();
-      interruptHandlerRef.current();
+      interruptRun(interruptHandlerRef.current, "double-esc", "ink");
     } else {
       // First press — show hint, auto-dismiss after timeout
       escapeHintActiveRef.current = true;

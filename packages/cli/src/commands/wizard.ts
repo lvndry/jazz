@@ -6,6 +6,7 @@ import {
 } from "@jazz/adapters/history/conversation-history-service";
 import { formatRelativeWhen } from "@jazz/adapters/history/conversation-search";
 import { deleteConversation } from "@jazz/adapters/history/delete-conversation";
+import { logWarning } from "@jazz/adapters/logger";
 import { loopsWaitingOnUser, pendingLoopInput } from "@jazz/adapters/loops/loop-actions";
 import { makeFileGoalStoreLayer } from "@jazz/adapters/storage/goal-store";
 import { makeFileLoopStoreLayer } from "@jazz/adapters/storage/loop-store";
@@ -26,6 +27,7 @@ import { isRecord } from "@jazz/core/utils/is-record";
 import { agentModelString, formatProviderDisplayName } from "@jazz/core/utils/provider-model";
 import { Effect, FileSystem } from "effect";
 import { requireInteractiveTerminal } from "@/cli/helpers/interactive-terminal";
+import { errorTypeOf } from "@/cli/utils/error-type";
 import {
   environmentKeyDetections,
   ollamaOrigin,
@@ -344,7 +346,15 @@ function conversationActivity(agents: readonly Agent[]) {
     const titles = new Map<string, string>();
     for (const agent of agents) {
       const history = yield* loadHistory(agent.id).pipe(
-        Effect.catch(() => Effect.succeed({ agentId: agent.id, conversations: [] })),
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            logWarning("Could not load an agent's conversation history; listing none", {
+              agentId: agent.id,
+              errorType: errorTypeOf(error),
+            });
+            return { agentId: agent.id, conversations: [] };
+          }),
+        ),
       );
       for (const conversation of history.conversations) {
         titles.set(conversation.conversationId, displayConversationTitle(conversation.title));
@@ -452,7 +462,14 @@ function waitingWork(agents: readonly Agent[], titles: ReadonlyMap<string, strin
     Effect.provide(makeFileGoalStoreLayer()),
     Effect.provide(makeFileLoopStoreLayer()),
     Effect.provide(makeFileRunStoreLayer()),
-    Effect.catch(() => Effect.succeed([] as WaitingSource[])),
+    Effect.catch((error) =>
+      Effect.sync(() => {
+        logWarning("Could not list goals and loops waiting on the user; showing none", {
+          errorType: errorTypeOf(error),
+        });
+        return [] as WaitingSource[];
+      }),
+    ),
   );
 }
 
@@ -633,7 +650,15 @@ function resumeConversation(agents: readonly Agent[], terminal: TerminalService)
 
     for (const agent of agents) {
       const history = yield* loadHistory(agent.id).pipe(
-        Effect.catch(() => Effect.succeed({ agentId: agent.id, conversations: [] })),
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            logWarning("Could not load an agent's conversation history; listing none", {
+              agentId: agent.id,
+              errorType: errorTypeOf(error),
+            });
+            return { agentId: agent.id, conversations: [] };
+          }),
+        ),
       );
       for (const conversation of history.conversations) {
         titles.set(conversation.conversationId, displayConversationTitle(conversation.title));

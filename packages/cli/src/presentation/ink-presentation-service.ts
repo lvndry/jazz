@@ -5,6 +5,7 @@
  * the Ink UI is active. See cli-renderer.ts for the non-Ink fallback path.
  */
 
+import { logDebug, logInfo, logWarning } from "@jazz/adapters/logger";
 import {
   addFailedAttemptReceipt,
   computeRetryWaste,
@@ -62,6 +63,7 @@ import {
 } from "@/cli/ui/models/interrupt";
 import { retryLine, retryRecoveredLine } from "@/cli/ui/models/retry";
 import { terminalCellWidth } from "@/cli/ui/text/terminal-cells";
+import { errorTypeOf } from "@/cli/utils/error-type";
 import { APPROVE_AND_SWITCH_TO_YOLO } from "../chat/approval-mode";
 import { contentFromOutput } from "../ui/document";
 import { getGlyphs } from "../ui/glyphs";
@@ -1618,12 +1620,19 @@ export class InkPresentationService implements PresentationService {
   private withdrawApproval(resume: (effect: Effect.Effect<ApprovalOutcome, never>) => void): void {
     const queued = this.approvalQueue.findIndex((entry) => entry.resume === resume);
     if (queued !== -1) {
-      this.approvalQueue.splice(queued, 1);
+      const [withdrawn] = this.approvalQueue.splice(queued, 1);
+      logInfo("Approval withdrawn before it was shown", {
+        toolName: withdrawn?.request.toolName ?? null,
+        stillQueued: this.approvalQueue.length,
+      });
       return;
     }
     if (this.activeApprovalResume !== resume) {
       return;
     }
+    logInfo("Approval withdrawn while waiting for an answer", {
+      stillQueued: this.approvalQueue.length,
+    });
     this.activeApprovalResume = null;
     store.setPrompt(null);
     store.setApprovalRequest(null);
@@ -1676,6 +1685,9 @@ export class InkPresentationService implements PresentationService {
     // "always approve" choice may have updated the shared allowlist while
     // this request was waiting in the queue.
     if (request.isAutoApproved?.()) {
+      logDebug("Queued approval auto-approved by a choice made meanwhile", {
+        toolName: request.toolName,
+      });
       this.activeApprovalResume = null;
       resume(Effect.succeed({ approved: true as const }));
       this.isProcessingApproval = false;
@@ -1688,6 +1700,13 @@ export class InkPresentationService implements PresentationService {
     // A sub-agent's approval is a step inside its parent's run; it reports under
     // its own id in a later revision.
     reportProgramStatus({ state: "blocked", kind: "permission", msg: request.message });
+    logInfo("Approval shown", {
+      toolName: request.toolName,
+      riskLevel: request.riskLevel ?? null,
+      picker: (request.options?.length ?? 0) > 0,
+      stillQueued: this.approvalQueue.length,
+      reshown: !notify,
+    });
     // Send system notification for approval request.
     if (notify && this.notificationService) {
       Effect.runFork(
@@ -1697,10 +1716,14 @@ export class InkPresentationService implements PresentationService {
             sound: true,
           })
           .pipe(
-            Effect.catch((error) => {
-              console.error("[Notification] Failed to send approval notification:", error);
-              return Effect.void;
-            }),
+            Effect.catch((error) =>
+              Effect.sync(() =>
+                logWarning("Approval notification failed", {
+                  toolName: request.toolName,
+                  errorType: errorTypeOf(error),
+                }),
+              ),
+            ),
           ),
       );
     }
@@ -1775,6 +1798,10 @@ export class InkPresentationService implements PresentationService {
         options: { choices: pickerChoices },
         resolve: (val: unknown) => {
           const choice = val as string;
+          logInfo("Approval answered", {
+            toolName: request.toolName,
+            choice: choice === "__decline__" ? "decline" : "pick-model",
+          });
           store.setPrompt(null);
           store.setApprovalRequest(null);
           store.printOutput({
@@ -1843,6 +1870,7 @@ export class InkPresentationService implements PresentationService {
       options: { choices },
       resolve: (val: unknown) => {
         const choice = val as string;
+        logInfo("Approval answered", { toolName: request.toolName, choice });
         if (choice === "view_details") {
           store.printOutput({ type: "log", message: details, timestamp: new Date() });
           this.reopenApproval(request, resume);
@@ -2040,10 +2068,11 @@ export class InkPresentationService implements PresentationService {
             sound: true,
           })
           .pipe(
-            Effect.catch((error) => {
-              console.error("[Notification] Failed to send user input notification:", error);
-              return Effect.void;
-            }),
+            Effect.catch((error) =>
+              Effect.sync(() =>
+                logWarning("Question notification failed", { errorType: errorTypeOf(error) }),
+              ),
+            ),
           ),
       );
     }
@@ -2113,7 +2142,15 @@ export class InkPresentationService implements PresentationService {
         Effect.runFork(
           this.notificationService
             .notify("Agent is asking for a secret", { title: "Jazz Input Required", sound: true })
-            .pipe(Effect.catch(() => Effect.void)),
+            .pipe(
+              Effect.catch((error) =>
+                Effect.sync(() =>
+                  logWarning("Secret request notification failed", {
+                    errorType: errorTypeOf(error),
+                  }),
+                ),
+              ),
+            ),
         );
       }
       const separator = chalk.dim(separatorLine(50));

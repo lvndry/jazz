@@ -7,6 +7,7 @@
  * and cleanup releases the singleton even when renderer disposal fails.
  */
 
+import { logInfo, logWarning } from "@jazz/adapters/logger";
 import {
   TerminalServiceTag,
   type PromptChoice,
@@ -14,6 +15,7 @@ import {
   type TerminalOutput,
   type TerminalService,
 } from "@jazz/core/interfaces/terminal";
+import chalk from "chalk";
 import { Effect, Layer } from "effect";
 import { render } from "ink";
 import React from "react";
@@ -26,9 +28,30 @@ import { maskSecret } from "@/cli/ui/mask-secret";
 import { store } from "@/cli/ui/store";
 import { screenReaderRequested } from "@/cli/ui/terminal-capabilities";
 import type { Choice, OutputEntry } from "@/cli/ui/types";
+import { errorTypeOf } from "@/cli/utils/error-type";
 
 // Singleton guard to prevent accidental double instantiation
 let instanceExists = false;
+
+/**
+ * Record which renderer owns the terminal and what the terminal reported, once per mount. The
+ * fullscreen and Ink interfaces have separate input pipelines, so every key bug starts here.
+ */
+function logRendererMounted(
+  renderer: "ink" | "fullscreen",
+  reason: "selected" | "fullscreen-failed" = "selected",
+): void {
+  logInfo("Terminal renderer mounted", {
+    renderer,
+    reason,
+    screenReader: screenReaderRequested(),
+    columns: process.stdout.columns ?? null,
+    rows: process.stdout.rows ?? null,
+    colorLevel: chalk.level,
+    term: process.env["TERM"] ?? null,
+    termProgram: process.env["TERM_PROGRAM"] ?? null,
+  });
+}
 
 /**
  * Ink render options for the terminal UI.
@@ -139,8 +162,9 @@ export class InkTerminalService implements TerminalService {
     }
 
     if (options.mountFullscreen === undefined) {
-      this.mountInk();
+      this.mountInk("selected");
     } else {
+      logRendererMounted("fullscreen");
       setActiveKeymap("fullscreen");
       this.fullscreen = options.mountFullscreen({
         onFailure: this.fallbackToInk,
@@ -153,10 +177,13 @@ export class InkTerminalService implements TerminalService {
     instanceExists = true;
   }
 
-  private fallbackToInk = (): void => {
+  private fallbackToInk = (error?: unknown): void => {
     if (this.fallbackScheduled || this.disposed || this.inkInstance !== null) {
       return;
     }
+    logWarning("Fullscreen renderer failed; switching to Ink", {
+      errorType: error === undefined ? "requested" : errorTypeOf(error),
+    });
     this.fallbackScheduled = true;
     queueMicrotask(() => {
       this.fallbackScheduled = false;
@@ -167,17 +194,20 @@ export class InkTerminalService implements TerminalService {
       this.fullscreen = null;
       try {
         fullscreen?.release();
-      } catch {
-        // Runtime cleanup exhausted its resources; handoff still renders the same document.
+      } catch (releaseError) {
+        logWarning("Fullscreen renderer release failed during the switch to Ink", {
+          errorType: errorTypeOf(releaseError),
+        });
       }
-      this.mountInk();
+      this.mountInk("fullscreen-failed");
     });
   };
 
-  private mountInk(): void {
+  private mountInk(reason: "selected" | "fullscreen-failed"): void {
     if (this.inkInstance !== null) {
       return;
     }
+    logRendererMounted("ink", reason);
     setActiveKeymap("classic");
     this.inkInstance = render(
       React.createElement(

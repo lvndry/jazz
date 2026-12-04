@@ -5,6 +5,7 @@
 
 import * as nodeFs from "node:fs";
 import * as path from "node:path";
+import { logInfo, logWarning } from "@jazz/adapters/logger";
 import { DEFAULT_DAEMON_HOST, DEFAULT_DAEMON_PORT } from "@jazz/core/constants/daemon";
 import { getJazzInstanceId } from "@jazz/core/utils/instance-id";
 import { getJazzHomeDirectory } from "@jazz/core/utils/paths";
@@ -76,9 +77,20 @@ export function spawnBackgroundDaemon(options: BackgroundDaemonOptions) {
     const child = Bun.spawn(backgroundDaemonSpawnOptions(args, logDescriptor));
     nodeFs.closeSync(logDescriptor);
     child.unref();
+    const spawnedAt = Date.now();
+    logInfo("Background daemon spawned", {
+      pid: child.pid,
+      port: options.port,
+      servesPeers: options.peerAgent !== undefined,
+    });
 
     const healthy = yield* Effect.promise(() => waitForDaemonHealth(options.host, options.port));
     if (!healthy) {
+      logWarning("Background daemon never answered its health check; stopping it", {
+        pid: child.pid,
+        port: options.port,
+        waitedMs: Date.now() - spawnedAt,
+      });
       try {
         process.kill(child.pid, "SIGTERM");
       } catch {
@@ -91,6 +103,16 @@ export function spawnBackgroundDaemon(options: BackgroundDaemonOptions) {
     const started: BackgroundStart = { kind: "started", pid: child.pid };
     return started;
   });
+}
+
+/** Record what `ensureDaemonRunning` found, so a goal or loop that never ran can be traced. */
+function logDaemonAvailability(availability: DaemonAvailability, port: number): void {
+  const meta = { availability: availability.kind, port };
+  if (availability.kind === "running" || availability.kind === "started") {
+    logInfo("Daemon available for background work", meta);
+    return;
+  }
+  logWarning("Daemon unavailable for background work", meta);
 }
 
 /** How long `ensureDaemonRunning` waits on a daemon that may already be serving. */
@@ -118,11 +140,13 @@ export function ensureDaemonRunning() {
         owner === getJazzInstanceId()
           ? { kind: "running" }
           : { kind: "port-taken", port: options.port };
+      logDaemonAvailability(found, options.port);
       return found;
     }
     const started = yield* spawnBackgroundDaemon(options);
     if (started.kind !== "started") {
       const unavailable: DaemonAvailability = { kind: "unavailable" };
+      logDaemonAvailability(unavailable, options.port);
       return unavailable;
     }
     const answering = yield* Effect.promise(() =>
@@ -130,6 +154,7 @@ export function ensureDaemonRunning() {
     );
     const availability: DaemonAvailability =
       answering === getJazzInstanceId() ? started : { kind: "port-taken", port: options.port };
+    logDaemonAvailability(availability, options.port);
     return availability;
   });
 }

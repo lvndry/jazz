@@ -11,6 +11,7 @@ import { PresentationServiceTag } from "@jazz/core/interfaces/presentation";
 import { TerminalServiceTag } from "@jazz/core/interfaces/terminal";
 import { ToolRegistryTag } from "@jazz/core/interfaces/tool-registry";
 import type { Agent, AppConfig } from "@jazz/core/types";
+import { conversationLogGroup } from "@jazz/core/utils/log-group";
 import { expect, test } from "bun:test";
 import { Effect, Layer } from "effect";
 import { setupAgent } from "./agent-setup";
@@ -67,3 +68,40 @@ test.each([true, false])(
     }
   },
 );
+
+test("keeps the chat's logs in the conversation's own log file", async () => {
+  const config: AppConfig = {
+    storage: { type: "file", path: "/unused" },
+    logging: { level: "info", format: "plain" },
+    peers: [],
+  };
+  const logGroups: string[] = [];
+  await Effect.runPromise(
+    setupAgent(agent, "conversation-test").pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          createToolRegistryLayer(),
+          Layer.mock(AgentConfigServiceTag, {
+            appConfig: Effect.succeed(config),
+            secretStorageUnavailable: () => false,
+          }),
+          Layer.succeed(LoggerServiceTag, {
+            ...silentLogger,
+            setLogGroup: (group: string) =>
+              Effect.sync(() => {
+                logGroups.push(group);
+              }),
+          }),
+          Layer.mock(MCPServerManagerTag, {}),
+          Layer.mock(PresentationServiceTag, {
+            canPromptForApproval: () => false,
+            formatToolArguments: () => "",
+            formatToolResult: (_name, result) => result,
+          }),
+          Layer.mock(TerminalServiceTag, { isInteractive: false }),
+        ),
+      ),
+    ),
+  );
+  expect(logGroups).toEqual([conversationLogGroup(agent.id, "conversation-test")]);
+});

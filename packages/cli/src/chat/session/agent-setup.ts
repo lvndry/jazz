@@ -18,7 +18,9 @@ import {
 import type { TerminalService } from "@jazz/core/interfaces/terminal";
 import type { ToolRegistry } from "@jazz/core/interfaces/tool-registry";
 import type { Agent } from "@jazz/core/types";
+import { conversationLogGroup } from "@jazz/core/utils/log-group";
 import { Effect } from "effect";
+import { errorTypeOf } from "@/cli/utils/error-type";
 import { setMcpPromptCommands } from "@jazz/cli/chat/commands";
 import { registerElicitationHandler } from "./elicitation";
 
@@ -46,13 +48,20 @@ export function setupAgent(
   return Effect.gen(function* () {
     const logger = yield* LoggerServiceTag;
     const presentation = yield* PresentationServiceTag;
-    yield* logger.setLogGroup(conversationId);
+    yield* logger.setLogGroup(conversationLogGroup(agent.id, conversationId));
+    const setupStartedAt = Date.now();
     yield* registerPeerTools().pipe(
-      Effect.catch(() =>
-        presentation.presentStatus(
-          "Peer tools could not be registered. Try restarting Jazz.",
-          "warning",
-        ),
+      Effect.catch((error) =>
+        logger
+          .warn("Peer tools could not be registered", { errorType: errorTypeOf(error) })
+          .pipe(
+            Effect.andThen(
+              presentation.presentStatus(
+                "Peer tools could not be registered. Try restarting Jazz.",
+                "warning",
+              ),
+            ),
+          ),
       ),
     );
 
@@ -73,7 +82,10 @@ export function setupAgent(
     if (setupResult._tag === "Failure") {
       // MCP setup had errors, but we continue anyway
       yield* logger.warn("Some MCP connections failed during agent setup", {
-        errorType: "connection_failed",
+        agentId: agent.id,
+        conversationId,
+        errorType: errorTypeOf(setupResult.failure),
+        durationMs: Date.now() - setupStartedAt,
       });
       yield* presentation.presentStatus(
         "Some MCP servers could not be connected. The agent will continue with available tools.",
@@ -84,7 +96,12 @@ export function setupAgent(
         "info",
       );
     } else {
-      yield* logger.debug("Agent setup completed - MCP tools registered");
+      yield* logger.info("Agent setup completed", {
+        agentId: agent.id,
+        conversationId,
+        connectedMcpServers: setupResult.success.length,
+        durationMs: Date.now() - setupStartedAt,
+      });
       yield* registerMcpPromptCommands(setupResult.success);
     }
   });
@@ -114,7 +131,10 @@ function registerMcpPromptCommands(
     for (const serverName of connectedServers) {
       const prompts = yield* mcpManager.getServerPrompts(serverName).pipe(Effect.result);
       if (prompts._tag === "Failure") {
-        yield* logger.debug("MCP prompt listing failed", { errorType: "prompt_list_failed" });
+        yield* logger.debug("MCP prompt listing failed", {
+          server: serverName,
+          errorType: errorTypeOf(prompts.failure),
+        });
         continue;
       }
 

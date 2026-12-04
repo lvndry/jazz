@@ -55,6 +55,7 @@ import { CLIPresentationServiceLayer } from "@jazz/cli/presentation/cli-presenta
 import {
   decideFullscreen,
   type FullscreenEnvironment,
+  type PlainReason,
   type TerminalInputCapabilities,
   type TerminalOutputCapabilities,
 } from "@jazz/cli/ui/terminal-capabilities";
@@ -104,6 +105,8 @@ export interface PresentationConfig {
   readonly usePlainTerminal: boolean;
   readonly useCLIPresentation: boolean;
   readonly useFullscreen: boolean;
+  /** Why the alternate screen was refused; absent when it is used or was never offered. */
+  readonly fullscreenDeclined?: PlainReason;
 }
 
 /**
@@ -171,6 +174,7 @@ export function getPresentationConfig(
     usePlainTerminal: isQuiet || usePlainOutput,
     useCLIPresentation: !isQuiet && usePlainOutput,
     useFullscreen: decision.fullscreen && !isQuiet && !rawOutput && session,
+    ...(session && decision.reason !== undefined ? { fullscreenDeclined: decision.reason } : {}),
   };
 }
 
@@ -399,6 +403,17 @@ export interface AppLayerConfig {
   configPath?: string | undefined;
 }
 
+/** Which interface a presentation config draws, as the startup log line names it. */
+function interfaceName(config: PresentationConfig): "quiet" | "plain" | "fullscreen" | "ink" {
+  if (config.isQuiet) {
+    return "quiet";
+  }
+  if (config.usePlainTerminal) {
+    return "plain";
+  }
+  return config.useFullscreen ? "fullscreen" : "ink";
+}
+
 /** The terminal and presentation services, chosen from the environment and the attached terminal. */
 function createConsoleLayers(session: boolean) {
   const presentationConfig = getPresentationConfig(
@@ -407,6 +422,13 @@ function createConsoleLayers(session: boolean) {
     process.stdin,
     session,
   );
+  logInfo("Interface selected", {
+    interface: interfaceName(presentationConfig),
+    session,
+    fullscreenDeclined: presentationConfig.fullscreenDeclined ?? null,
+    stdoutIsTTY: process.stdout.isTTY === true,
+    stdinIsTTY: process.stdin.isTTY === true,
+  });
 
   const terminalLayer = presentationConfig.usePlainTerminal
     ? createPlainTerminalServiceLayer()
