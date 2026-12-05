@@ -9,6 +9,26 @@ export const CUSTOM_ANSWER_LABEL = "Something else…";
 /** Number keys pick the first nine rows; a tenth row would need two keystrokes. */
 export const MAX_QUICK_PICK = 9;
 
+/** Checks every row of a multiple-answer question, or clears them when all are already checked. */
+export const TOGGLE_ALL_KEY = "a";
+
+/**
+ * The checked set after toggling all: when every selectable row is already checked they are all
+ * cleared, otherwise every selectable row is checked. Rows outside `selectable`, such as disabled
+ * or filtered-out ones, keep their state.
+ */
+export function toggleAllChecked(
+  checked: readonly number[],
+  selectable: readonly number[],
+): number[] {
+  const checkedSet = new Set(checked);
+  if (selectable.every((index) => checkedSet.has(index))) {
+    const cleared = new Set(selectable);
+    return checked.filter((index) => !cleared.has(index));
+  }
+  return [...checked, ...selectable.filter((index) => !checkedSet.has(index))];
+}
+
 const YES_LABEL = /^yes\b/i;
 const NO_LABEL = /^no\b/i;
 
@@ -55,6 +75,7 @@ export function questionKeys(options: {
       { key: "up/down", label: "move" },
       { key: "space", label: "toggle" },
       { key: pick, label: "toggle" },
+      { key: TOGGLE_ALL_KEY, label: "all" },
       { key: "enter", label: "submit" },
       escape,
     ];

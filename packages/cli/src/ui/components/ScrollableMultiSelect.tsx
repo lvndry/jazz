@@ -1,6 +1,7 @@
 import { Box, Text, useInput } from "ink";
 import React, { useMemo } from "react";
 import { getGlyphs } from "../glyphs";
+import { TOGGLE_ALL_KEY } from "../models/question";
 import { originalValuesFromPicker, toPickerChoices, usePicker } from "../prompt-core";
 import { pickerWindowStart } from "../text/picker-window";
 import { THEME } from "../theme";
@@ -77,6 +78,10 @@ export function ScrollableMultiSelect<T = unknown>({
       dispatch({ kind: "toggle" });
       return;
     }
+    if (input === TOGGLE_ALL_KEY) {
+      dispatch({ kind: "toggleAll" });
+      return;
+    }
     if (key.return) {
       dispatch({ kind: "submit" });
     }
@@ -139,7 +144,9 @@ export function ScrollableMultiSelect<T = unknown>({
 
       {hasMoreBelow && <Text dimColor>↓ more</Text>}
 
-      <Text dimColor>Space: toggle · Enter: submit{onCancel ? " · Esc: back" : ""}</Text>
+      <Text dimColor>
+        Space: toggle · {TOGGLE_ALL_KEY}: all · Enter: submit{onCancel ? " · Esc: back" : ""}
+      </Text>
     </Box>
   );
 }

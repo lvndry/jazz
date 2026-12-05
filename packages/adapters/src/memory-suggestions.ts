@@ -18,6 +18,13 @@ import type {
   RevisionSuggestion,
   RevisionSuggestionInput,
 } from "@jazz/core/interfaces/memory-suggestion";
+import { suggestionDestinationPath } from "@jazz/core/memory/suggestion-destination";
+import {
+  comparableWording,
+  reconcileSuggestion,
+  sameWording,
+  type SuggestionReconciliation,
+} from "@jazz/core/memory/suggestion-reconcile";
 import { replaceControlCharacters } from "@jazz/core/utils/control-characters";
 import { toError } from "@jazz/core/utils/errors";
 import { decodeStateFile, encodeStateFile, type StateFileKind } from "@jazz/core/utils/state-file";
@@ -93,7 +100,10 @@ function isSuggestion(value: unknown): value is MemorySuggestion {
     return false;
   }
   if (record["kind"] === "lesson") {
-    return hasStrings(record, ["subject", "rule", "mistake", "topic", "scope"]);
+    return (
+      hasStrings(record, ["subject", "rule", "mistake", "topic", "scope"]) &&
+      (record["previousContent"] === undefined || typeof record["previousContent"] === "string")
+    );
   }
   if (record["kind"] === "fact") {
     const keys = record["quotedSentenceKeys"];
@@ -149,29 +159,21 @@ function writeQueue(memoryDirectory: string, queue: SuggestionQueue): Effect.Eff
   );
 }
 
-/** Lowercased words only, so a reworded duplicate is still recognized. */
-function normalizedWords(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim();
-}
-
 /** What keeping a revision leaves at its path: nothing for a removal, the new words for a rewrite. */
 function revisedContent(suggestion: RevisionSuggestion): string | undefined {
   return suggestion.change.command === "delete"
     ? undefined
-    : normalizedWords(suggestion.change.content);
+    : comparableWording(suggestion.change.content);
 }
 
 function isSameSuggestion(waiting: MemorySuggestion, candidate: MemorySuggestion): boolean {
   if (waiting.kind === "lesson" && candidate.kind === "lesson") {
-    return normalizedWords(waiting.rule) === normalizedWords(candidate.rule);
+    return sameWording(waiting.rule, candidate.rule);
   }
   if (waiting.kind === "fact" && candidate.kind === "fact") {
     return (
       waiting.change.path === candidate.change.path &&
-      normalizedWords(waiting.change.content) === normalizedWords(candidate.change.content)
+      sameWording(waiting.change.content, candidate.change.content)
     );
   }
   if (waiting.kind === "revision" && candidate.kind === "revision") {
@@ -319,6 +321,86 @@ export function removeMemorySuggestion(
       return false;
     }
     yield* writeQueue(memoryDirectory, { suggestions: remaining });
+    return true;
+  });
+}
+
+/** An entry's full text, `undefined` when no entry is there; `readable: false` when it cannot be read. */
+export type EntryTextLookup =
+  { readonly readable: true; readonly text: string | undefined } | { readonly readable: false };
+
+export interface SettledSuggestion {
+  readonly suggestion: MemorySuggestion;
+  readonly reason: Extract<SuggestionReconciliation, { status: "settled" }>["reason"];
+}
+
+export interface ReconciledQueue {
+  readonly waiting: readonly MemorySuggestion[];
+  readonly settled: readonly SettledSuggestion[];
+  readonly rebased: readonly MemorySuggestion[];
+}
+
+/**
+ * Reconcile every waiting suggestion with its entry as it is now, and with the sentences no claim
+ * may quote any more, then persist the result, so nothing reaches review that keeping could not
+ * apply. An entry that cannot be read leaves its
+ * suggestion as it was. An unreadable queue reconciles as empty.
+ */
+export function reconcileMemorySuggestions(
+  fs: FileSystem.FileSystem,
+  memoryDirectory: string,
+  readEntryText: (
+    suggestion: MemorySuggestion,
+  ) => Effect.Effect<EntryTextLookup, never, FileSystem.FileSystem>,
+  revokedSentenceKeys: ReadonlySet<string>,
+): Effect.Effect<ReconciledQueue, Error, FileSystem.FileSystem> {
+  return Effect.gen(function* () {
+    const suggestions = yield* listMemorySuggestions(fs, memoryDirectory);
+    const entriesByDestination = new Map<string, EntryTextLookup>();
+    const waiting: MemorySuggestion[] = [];
+    const settled: SettledSuggestion[] = [];
+    const rebased: MemorySuggestion[] = [];
+    for (const suggestion of suggestions) {
+      const destination = suggestionDestinationPath(suggestion);
+      const entry = entriesByDestination.get(destination) ?? (yield* readEntryText(suggestion));
+      entriesByDestination.set(destination, entry);
+      if (!entry.readable) {
+        waiting.push(suggestion);
+        continue;
+      }
+      const reconciliation = reconcileSuggestion(suggestion, entry.text, revokedSentenceKeys);
+      if (reconciliation.status === "settled") {
+        settled.push({ suggestion, reason: reconciliation.reason });
+      } else if (reconciliation.status === "rebased") {
+        rebased.push(reconciliation.suggestion);
+        waiting.push(reconciliation.suggestion);
+      } else {
+        waiting.push(suggestion);
+      }
+    }
+    if (settled.length > 0 || rebased.length > 0) {
+      yield* writeQueue(memoryDirectory, { suggestions: waiting });
+    }
+    return { waiting, settled, rebased };
+  });
+}
+
+/** Replace the waiting suggestion that has `suggestion.id`; `false` when none has it. */
+export function replaceMemorySuggestion(
+  fs: FileSystem.FileSystem,
+  memoryDirectory: string,
+  suggestion: MemorySuggestion,
+): Effect.Effect<boolean, Error> {
+  return Effect.gen(function* () {
+    const queue = yield* readQueue(fs, memoryDirectory);
+    if (!queue.suggestions.some((waiting) => waiting.id === suggestion.id)) {
+      return false;
+    }
+    yield* writeQueue(memoryDirectory, {
+      suggestions: queue.suggestions.map((waiting) =>
+        waiting.id === suggestion.id ? suggestion : waiting,
+      ),
+    });
     return true;
   });
 }

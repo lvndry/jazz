@@ -45,9 +45,11 @@ import type {
   MemoryWriteContext,
 } from "@jazz/core/interfaces/memory-service";
 import { MemoryServiceTag } from "@jazz/core/interfaces/memory-service";
+import type { MemorySuggestion } from "@jazz/core/interfaces/memory-suggestion";
 import { ALWAYS_SEGMENT, WHEN_SEGMENT, splitScopeAndRest } from "@jazz/core/memory/entry-path";
 import { formatLessonEntry } from "@jazz/core/memory/lesson-entry";
 import { suggestionDestinationPath } from "@jazz/core/memory/suggestion-destination";
+import { reconcileSuggestion } from "@jazz/core/memory/suggestion-reconcile";
 import { toError } from "@jazz/core/utils/errors";
 import { sha256Hex } from "@jazz/core/utils/hash";
 import { getMemoryDirectory, getMemoryReceiptsDirectory } from "@jazz/core/utils/paths";
@@ -63,6 +65,7 @@ import { resolveVirtualPath, type VirtualPathViolation } from "@jazz/core/utils/
 import { Effect, FileSystem, Layer, Option } from "effect";
 import {
   moveClaimSentences,
+  readRevokedSentenceKeys,
   recordClaimSentences,
   revokeClaimSentencesUnder,
 } from "./memory-source-ledger";
@@ -70,9 +73,11 @@ import {
   addFactSuggestion,
   addLessonProposal,
   addRevisionSuggestion,
+  type EntryTextLookup,
   findMemorySuggestion,
-  listMemorySuggestions,
+  reconcileMemorySuggestions,
   removeMemorySuggestion,
+  replaceMemorySuggestion,
 } from "./memory-suggestions";
 import { withMemoryWriteLock } from "./memory-write-lock";
 
@@ -403,6 +408,9 @@ function quarantineProvenance(
     ),
   );
 }
+
+const UNREADABLE_ENTRY: EntryTextLookup = { readable: false };
+const NO_ENTRY: EntryTextLookup = { readable: true, text: undefined };
 
 /**
  * Write a memory-storage log line through the logger when one is provided; the memory store
@@ -1607,12 +1615,80 @@ export class MemoryServiceImpl implements MemoryService {
       }.bind(this),
     );
 
-  readonly pendingSuggestions: MemoryService["pendingSuggestions"] = () =>
-    Effect.gen(
+  /**
+   * The entry text a suggestion would change, without creating its scope. Anything that stops
+   * the read, including a path the guardrails refuse, reads as unreadable, so the caller leaves
+   * the suggestion as it was and the write path reports the reason.
+   */
+  private readSuggestionEntryText(
+    suggestion: MemorySuggestion,
+  ): Effect.Effect<EntryTextLookup, never, FileSystem.FileSystem> {
+    const targetPath = suggestionDestinationPath(suggestion);
+    return Effect.gen(
       function* (this: MemoryServiceImpl) {
+        const resolved = this.resolveScope(targetPath);
+        if (!resolved.ok) {
+          return UNREADABLE_ENTRY;
+        }
         const fs = yield* FileSystem.FileSystem;
-        return yield* listMemorySuggestions(fs, this.baseMemoryDirectory);
+        const scopeExists = yield* fs.exists(path.join(this.baseMemoryDirectory, resolved.scope));
+        if (!scopeExists) {
+          return NO_ENTRY;
+        }
+        const root = yield* this.ensureScopeRoot(resolved.scope);
+        const target = yield* resolveMemoryPath(root, resolved.rest);
+        const info = yield* fs.stat(target).pipe(
+          Effect.map(Option.some),
+          Effect.catchIf(
+            (error) => error.reason._tag === "NotFound",
+            () => Effect.succeed(Option.none()),
+          ),
+        );
+        if (Option.isNone(info)) {
+          return NO_ENTRY;
+        }
+        if (info.value.type !== "File") {
+          return UNREADABLE_ENTRY;
+        }
+        const text = yield* fs.readFileString(target);
+        return { readable: true, text } as const;
       }.bind(this),
+    ).pipe(Effect.catch(() => Effect.succeed(UNREADABLE_ENTRY)));
+  }
+
+  /**
+   * Reconciles the queue with memory as it is now before listing it: a suggestion memory already
+   * reflects leaves the queue, one whose entry changed is shown against the current text, and a
+   * removal or rewrite whose entry changed, or a fact quoting forgotten words, is dropped.
+   */
+  readonly pendingSuggestions: MemoryService["pendingSuggestions"] = () =>
+    withMemoryWriteLock(
+      this.baseMemoryDirectory,
+      Effect.gen(
+        function* (this: MemoryServiceImpl) {
+          const fs = yield* FileSystem.FileSystem;
+          const reconciled = yield* reconcileMemorySuggestions(
+            fs,
+            this.baseMemoryDirectory,
+            (suggestion) => this.readSuggestionEntryText(suggestion),
+            yield* readRevokedSentenceKeys(fs, this.baseMemoryDirectory),
+          );
+          for (const { suggestion, reason } of reconciled.settled) {
+            yield* logMemoryEvent("debug", "memory suggestion settled without review", {
+              id: suggestion.id,
+              kind: suggestion.kind,
+              reason,
+            });
+          }
+          for (const suggestion of reconciled.rebased) {
+            yield* logMemoryEvent("debug", "memory suggestion rebased onto the current entry", {
+              id: suggestion.id,
+              kind: suggestion.kind,
+            });
+          }
+          return reconciled.waiting;
+        }.bind(this),
+      ),
     );
 
   /**
@@ -1635,6 +1711,54 @@ export class MemoryServiceImpl implements MemoryService {
           if (!resolved.ok) {
             return { success: false, message: resolved.failure.message } as const;
           }
+          const entry = yield* this.readSuggestionEntryText(suggestion);
+          const reconciliation = entry.readable
+            ? reconcileSuggestion(
+                suggestion,
+                entry.text,
+                yield* readRevokedSentenceKeys(fs, this.baseMemoryDirectory),
+              )
+            : ({ status: "current" } as const);
+          if (reconciliation.status !== "current") {
+            yield* logMemoryEvent("debug", "memory suggestion reconciled at accept", {
+              id: suggestion.id,
+              kind: suggestion.kind,
+              status: reconciliation.status,
+              ...(reconciliation.status === "settled" ? { reason: reconciliation.reason } : {}),
+            });
+          }
+          if (reconciliation.status === "rebased") {
+            yield* replaceMemorySuggestion(fs, this.baseMemoryDirectory, reconciliation.suggestion);
+            return {
+              success: false,
+              message: `${targetPath} changed since this was suggested. It is waiting again; review it to see the current text.`,
+            } as const;
+          }
+          if (reconciliation.status === "settled") {
+            yield* removeMemorySuggestion(fs, this.baseMemoryDirectory, suggestion.id);
+            if (reconciliation.reason === "target-changed") {
+              return {
+                success: false,
+                message: `${targetPath} changed since this was suggested, so the suggestion was dropped.`,
+              } as const;
+            }
+            if (reconciliation.reason === "quote-revoked") {
+              return {
+                success: false,
+                message:
+                  "The user's words this quotes were forgotten or replaced, so the suggestion was dropped.",
+              } as const;
+            }
+            const removes =
+              suggestion.kind === "revision" && suggestion.change.command === "delete";
+            return {
+              success: true,
+              message: removes
+                ? `${targetPath} was already removed.`
+                : `Already saved in ${targetPath}.`,
+              path: targetPath,
+            } as const;
+          }
           const written =
             suggestion.kind === "revision"
               ? suggestion.change.command === "delete"
@@ -1651,18 +1775,32 @@ export class MemoryServiceImpl implements MemoryService {
                     { agentId: suggestion.proposedBy },
                   )
               : suggestion.kind === "lesson"
-                ? yield* this.createWhileLocked(
-                    resolved.scope,
-                    resolved.rest,
-                    formatLessonEntry(suggestion.rule, suggestion.mistake),
-                    {
-                      agentId: suggestion.proposedBy,
-                      entry: {
-                        origin: "lesson",
-                        failure: { kind: "correction", correctedBehavior: suggestion.mistake },
+                ? suggestion.previousContent !== undefined
+                  ? yield* this.strReplaceWhileLocked(
+                      resolved.scope,
+                      resolved.rest,
+                      suggestion.previousContent,
+                      formatLessonEntry(suggestion.rule, suggestion.mistake),
+                      {
+                        agentId: suggestion.proposedBy,
+                        entry: {
+                          origin: "lesson",
+                          failure: { kind: "correction", correctedBehavior: suggestion.mistake },
+                        },
                       },
-                    },
-                  )
+                    )
+                  : yield* this.createWhileLocked(
+                      resolved.scope,
+                      resolved.rest,
+                      formatLessonEntry(suggestion.rule, suggestion.mistake),
+                      {
+                        agentId: suggestion.proposedBy,
+                        entry: {
+                          origin: "lesson",
+                          failure: { kind: "correction", correctedBehavior: suggestion.mistake },
+                        },
+                      },
+                    )
                 : suggestion.change.command === "create"
                   ? yield* this.createWhileLocked(
                       resolved.scope,
@@ -1685,7 +1823,10 @@ export class MemoryServiceImpl implements MemoryService {
                       },
                     );
           if (!written.success) {
-            return { success: false, message: written.message } as const;
+            return {
+              success: false,
+              message: `${written.message} It is still waiting.`,
+            } as const;
           }
           yield* removeMemorySuggestion(fs, this.baseMemoryDirectory, suggestion.id);
           const removed = suggestion.kind === "revision" && suggestion.change.command === "delete";

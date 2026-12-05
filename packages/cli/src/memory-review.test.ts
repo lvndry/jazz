@@ -40,6 +40,13 @@ function makeService(): MemoryServiceImpl {
 const fruitPath = "personal/when/food/favorite-fruit.md";
 const lessonPath = "personal/always/check-prior-art.md";
 
+/** Writes an entry behind the store's back, as another session would while a checklist is open. */
+function writeEntryWhileChecklistOpen(entryPath: string, content: string): void {
+  const file = path.join(directory, entryPath);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+}
+
 async function queueLessons(
   service: MemoryServiceImpl,
   count: number,
@@ -212,12 +219,16 @@ describe("memory review", () => {
       throw new Error(stale.message);
     }
     await queueLessons(service, REVIEW_PAGE_SIZE, REVIEW_PAGE_SIZE + 1);
-    await run(service.create(fruitPath, 'The user said: "Banana."\n', { agentId: "agent-1" }));
     const firstLessonId = firstPage[0] ?? "";
     const { terminal, logged, asked } = fakeTerminal({
       interactive: true,
-      answer: (_choices, checklistIndex) =>
-        checklistIndex === 0 ? [firstLessonId] : checklistIndex === 1 ? [stale.suggestion.id] : [],
+      answer: (_choices, checklistIndex) => {
+        if (checklistIndex === 1) {
+          writeEntryWhileChecklistOpen(fruitPath, 'The user said: "Banana."\n');
+          return [stale.suggestion.id];
+        }
+        return checklistIndex === 0 ? [firstLessonId] : [];
+      },
     });
 
     await run(reviewMemorySuggestions(terminal, service, "/memory"));
@@ -229,7 +240,9 @@ describe("memory review", () => {
     expect(
       logged.some(
         (line) =>
-          line.startsWith("Not applied, still waiting") && line.includes(stale.suggestion.id),
+          line.startsWith("Not applied") &&
+          line.includes(stale.suggestion.id) &&
+          line.includes("waiting again"),
       ),
     ).toBe(true);
   });
@@ -253,20 +266,23 @@ describe("memory review", () => {
     expect(await run(service.pendingSuggestions())).toHaveLength(2);
   });
 
-  test("a kept suggestion that cannot be written stays waiting and is reported", async () => {
+  test("a kept suggestion whose entry changed while the checklist was open stays waiting", async () => {
     const service = makeService();
     const ids = await queueBoth(service);
-    await run(service.create(fruitPath, 'The user said: "Banana."\n', { agentId: "agent-1" }));
     const { terminal, logged } = fakeTerminal({
       interactive: true,
-      answer: () => [ids.fact, ids.lesson],
+      answer: () => {
+        writeEntryWhileChecklistOpen(fruitPath, 'The user said: "Banana."\n');
+        return [ids.fact, ids.lesson];
+      },
     });
 
     await run(reviewMemorySuggestions(terminal, service, "/memory"));
 
     const pending = await run(service.pendingSuggestions());
     expect(pending.map((suggestion) => suggestion.id)).toEqual([ids.fact]);
-    expect(logged.some((line) => line.startsWith("Not applied, still waiting"))).toBe(true);
+    expect(pending[0]?.kind === "fact" ? pending[0].change.command : undefined).toBe("amend");
+    expect(logged.some((line) => line.startsWith("Not applied"))).toBe(true);
     expect((await run(service.view(lessonPath))).kind).toBe("file");
   });
 
@@ -285,6 +301,26 @@ describe("memory review", () => {
     expect(choices.map(previewText)).toEqual([
       [`saves to: ${fruitPath}`],
       ["learned from: Proposed building a tool that already existed.", `saves to: ${lessonPath}`],
+    ]);
+  });
+
+  test("a lesson that replaces an entry previews every line of that entry", async () => {
+    const service = makeService();
+    const ids = await queueBoth(service);
+    writeEntryWhileChecklistOpen(
+      lessonPath,
+      "Check prior art first.\n\nLearned from: Rebuilt an existing library.\n",
+    );
+
+    const pending = await run(service.pendingSuggestions());
+    const lesson = suggestionChoices(pending).find((choice) => choice.value === ids.lesson);
+    const preview = (lesson?.preview ?? []).map((line) => line.map((span) => span.text).join(""));
+
+    expect(preview).toEqual([
+      "learned from: Proposed building a tool that already existed.",
+      "currently: Check prior art first.",
+      "           Learned from: Rebuilt an existing library.",
+      `saves to: ${lessonPath}`,
     ]);
   });
 

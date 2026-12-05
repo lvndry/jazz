@@ -41,7 +41,12 @@ import {
 import { homeIntent } from "../models/home-view";
 import { interruptSummary, type InterruptSnapshot, type ReceiptFacts } from "../models/interrupt";
 import { foldHint, foldOperation } from "../models/operation-fold";
-import { binaryAnswerIndices, MAX_QUICK_PICK } from "../models/question";
+import {
+  binaryAnswerIndices,
+  MAX_QUICK_PICK,
+  TOGGLE_ALL_KEY,
+  toggleAllChecked,
+} from "../models/question";
 import { retryBand, retryBandHeight } from "../models/retry";
 import { settledPlan } from "../models/todo";
 import { detachHint, offersDetach } from "../models/tool-detach";
@@ -2465,6 +2470,23 @@ export function FullscreenBridge(): React.ReactNode {
             return true;
           }
           active.resolve(sourceChoices[originalIndex]?.value);
+          return true;
+        }
+
+        if (
+          allowMultiple &&
+          plainKey &&
+          sequence === TOGGLE_ALL_KEY &&
+          !typingCustom &&
+          !promptIsFilterable(active)
+        ) {
+          const selectable = filteredIndices.filter(
+            (_originalIndex, visibleIndex) => visibleChoices[visibleIndex]?.disabled !== true,
+          );
+          updatePromptQuestion((state) => ({
+            ...state,
+            checked: toggleAllChecked(state.checked, selectable),
+          }));
           return true;
         }
 

@@ -62,7 +62,25 @@ export function suggestionKindTag(suggestion: MemorySuggestion): string {
 
 interface SuggestionDetail {
   readonly label: string;
+  /** May span lines: what an edit replaces is shown whole, since keeping replaces all of it. */
   readonly text: string;
+}
+
+/** An entry's full text without blank lines, for showing exactly what keeping replaces. */
+function wholeEntry(content: string): string {
+  return content
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim().length > 0)
+    .join("\n");
+}
+
+/** A detail as display lines: the label on the first, later lines indented under its text. */
+function detailLines(detail: SuggestionDetail): string[] {
+  const indent = " ".repeat(detail.label.length + 2);
+  return detail.text
+    .split("\n")
+    .map((line, index) => (index === 0 ? `${detail.label}: ${line}` : `${indent}${line}`));
 }
 
 /** What a person needs beyond the headline to decide: why a lesson, what an edit replaces, where it saves. */
@@ -70,16 +88,16 @@ export function suggestionDetails(suggestion: MemorySuggestion): SuggestionDetai
   const details: SuggestionDetail[] = [];
   if (suggestion.kind === "lesson") {
     details.push({ label: "learned from", text: suggestion.mistake });
+    if (suggestion.previousContent !== undefined) {
+      details.push({ label: "currently", text: wholeEntry(suggestion.previousContent) });
+    }
   } else if (suggestion.kind === "revision") {
     details.push({ label: "why", text: suggestion.reason });
     if (suggestion.change.command === "rewrite") {
-      details.push({ label: "currently", text: firstLine(suggestion.change.previousContent) });
+      details.push({ label: "currently", text: wholeEntry(suggestion.change.previousContent) });
     }
   } else if (suggestion.change.command === "amend") {
-    details.push({
-      label: "currently",
-      text: entryHeadline(suggestion.change.previousContent),
-    });
+    details.push({ label: "currently", text: wholeEntry(suggestion.change.previousContent) });
   }
   const removes = suggestion.kind === "revision" && suggestion.change.command === "delete";
   details.push({
@@ -92,10 +110,9 @@ export function suggestionDetails(suggestion: MemorySuggestion): SuggestionDetai
 export function suggestionDetailRows(suggestion: MemorySuggestion): ReportRow[] {
   return [
     { kind: "field", key: suggestion.id, value: suggestionHeadline(suggestion) },
-    ...suggestionDetails(suggestion).map((detail): ReportRow => ({
-      kind: "text",
-      text: `${detail.label}: ${detail.text}`,
-    })),
+    ...suggestionDetails(suggestion).flatMap((detail) =>
+      detailLines(detail).map((line): ReportRow => ({ kind: "text", text: line })),
+    ),
   ];
 }
 
@@ -128,9 +145,9 @@ export function suggestionChoices(
     value: suggestion.id,
     tag: suggestionKindTag(suggestion),
     tagTone: suggestionTagTone(suggestion),
-    preview: suggestionDetails(suggestion).map((detail) => [
-      { text: `${detail.label}: ${detail.text}` },
-    ]),
+    preview: suggestionDetails(suggestion).flatMap((detail) =>
+      detailLines(detail).map((line) => [{ text: line }]),
+    ),
   }));
 }
 
@@ -139,13 +156,13 @@ export interface ReviewDecision {
   /** Entries a kept removal deleted. */
   readonly removed: readonly string[];
   readonly dropped: number;
-  /** Kept suggestions that could not be written, with why; they stay waiting. */
+  /** Kept suggestions that could not be written, each with why and whether it is still waiting. */
   readonly failed: readonly string[];
 }
 
 /**
- * Keep the chosen suggestions and drop the rest. A kept suggestion whose write fails stays
- * queued, so a stale amendment is reported rather than lost.
+ * Keep the chosen suggestions and drop the rest. A kept suggestion whose entry changed while the
+ * checklist was open stays queued against the current text, so nothing is overwritten unseen.
  */
 export function applyReviewDecision(
   memoryService: MemoryService,
@@ -285,7 +302,7 @@ export function reviewMemorySuggestions(
       yield* terminal.log(report("memory", rows));
     }
     for (const failure of decision.failed) {
-      yield* terminal.warn(`Not applied, still waiting — ${failure}`);
+      yield* terminal.warn(`Not applied — ${failure}`);
     }
   });
 }

@@ -10,8 +10,10 @@ import type {
 import { formatLessonEntry } from "@jazz/core/memory/lesson-entry";
 import { quotedSentenceKeys } from "@jazz/core/memory/source-trust";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Effect, type FileSystem } from "effect";
+import { Effect, FileSystem } from "effect";
+import { systemError } from "effect/PlatformError";
 import { MemoryServiceImpl } from "./memory-service";
+import { reconcileMemorySuggestions } from "./memory-suggestions";
 
 let tmpDir: string;
 
@@ -73,6 +75,17 @@ describe("lesson proposals", () => {
     expect(await runEffect(service.pendingSuggestions())).toHaveLength(1);
   });
 
+  test("rules that differ by a meaningful symbol are each queued", async () => {
+    const service = makeService();
+    for (const language of ["C", "C++", "C#"]) {
+      await runEffect(
+        service.proposeLesson({ ...priorArt, rule: `Write the examples in ${language}.` }),
+      );
+    }
+
+    expect(await runEffect(service.pendingSuggestions())).toHaveLength(3);
+  });
+
   test("more than 40 distinct proposals remain available for review", async () => {
     const service = makeService();
     for (let index = 0; index < 45; index += 1) {
@@ -114,22 +127,46 @@ describe("lesson proposals", () => {
     expect(await runEffect(service.pendingSuggestions())).toEqual([]);
   });
 
-  test("accepting onto an existing entry fails and leaves the proposal waiting", async () => {
+  test("a proposal whose destination was taken waits against that entry, and keeping it replaces it", async () => {
     const service = makeService();
-    await runEffect(
-      service.create(
-        "personal/when/planning-a-new-project/prior-art-before-building.md",
-        "Already here.\n",
-        { agentId: "agent-1" },
-      ),
-    );
+    const lessonPath = "personal/when/planning-a-new-project/prior-art-before-building.md";
     const proposed = await runEffect(service.proposeLesson(priorArt));
     if (!proposed.success) {
       throw new Error(proposed.message);
     }
+    await runEffect(service.create(lessonPath, "Already here.\n", { agentId: "agent-1" }));
 
-    expect((await runEffect(service.acceptSuggestion(proposed.suggestion.id))).success).toBe(false);
-    expect(await runEffect(service.pendingSuggestions())).toHaveLength(1);
+    const pending = await runEffect(service.pendingSuggestions());
+
+    expect(pending).toMatchObject([
+      { id: proposed.suggestion.id, previousContent: "Already here.\n" },
+    ]);
+    expect((await runEffect(service.acceptSuggestion(proposed.suggestion.id))).success).toBe(true);
+    const entry = await runEffect(service.view(lessonPath));
+    expect(entry.kind === "file" ? entry.content : undefined).toBe(
+      formatLessonEntry(priorArt.rule, priorArt.mistake),
+    );
+    expect((await runEffect(service.provenance(lessonPath)))?.origin).toBe("lesson");
+    expect(await runEffect(service.pendingSuggestions())).toEqual([]);
+  });
+
+  test("accepting a proposal whose destination was taken since listing writes nothing and waits again", async () => {
+    const service = makeService();
+    const lessonPath = "personal/when/planning-a-new-project/prior-art-before-building.md";
+    const proposed = await runEffect(service.proposeLesson(priorArt));
+    if (!proposed.success) {
+      throw new Error(proposed.message);
+    }
+    await runEffect(service.create(lessonPath, "Already here.\n", { agentId: "agent-1" }));
+
+    const accepted = await runEffect(service.acceptSuggestion(proposed.suggestion.id));
+
+    expect(accepted.success).toBe(false);
+    const entry = await runEffect(service.view(lessonPath));
+    expect(entry.kind === "file" ? entry.content : undefined).toBe("Already here.\n");
+    expect(await runEffect(service.pendingSuggestions())).toMatchObject([
+      { previousContent: "Already here.\n" },
+    ]);
   });
 
   test("rejecting drops the proposal without touching memory", async () => {
@@ -282,7 +319,7 @@ describe("fact suggestions", () => {
     expect(await runEffect(service.pendingSuggestions())).toEqual([]);
   });
 
-  test("accepting an amendment after the entry changed fails and leaves it waiting", async () => {
+  test("accepting an amendment after the entry changed writes nothing and waits against the new text", async () => {
     const service = makeService();
     await runEffect(
       service.create(fruitPath, 'The user said: "Banana."\n', { agentId: "agent-1" }),
@@ -310,7 +347,119 @@ describe("fact suggestions", () => {
     expect(accepted.success).toBe(false);
     const entry = await runEffect(service.view(fruitPath));
     expect(entry.kind === "file" ? entry.content : undefined).toBe('The user said: "Kiwi."\n');
-    expect(await runEffect(service.pendingSuggestions())).toHaveLength(1);
+    expect(await runEffect(service.pendingSuggestions())).toMatchObject([
+      { change: { command: "amend", previousContent: 'The user said: "Kiwi."\n' } },
+    ]);
+  });
+
+  test("a create onto an entry saved since is reviewed as an edit of it, and keeping it replaces it", async () => {
+    const service = makeService();
+    const suggested = await runEffect(
+      service.suggestFact(
+        fruitSuggestion({
+          command: "create",
+          path: fruitPath,
+          content: 'The user said: "My favorite fruit is mango."\n',
+        }),
+      ),
+    );
+    if (!suggested.success) {
+      throw new Error(suggested.message);
+    }
+    await runEffect(
+      service.create(fruitPath, 'The user said: "Mango, always."\n', { agentId: "agent-1" }),
+    );
+
+    expect(await runEffect(service.pendingSuggestions())).toMatchObject([
+      {
+        id: suggested.suggestion.id,
+        change: { command: "amend", previousContent: 'The user said: "Mango, always."\n' },
+      },
+    ]);
+    expect((await runEffect(service.acceptSuggestion(suggested.suggestion.id))).success).toBe(true);
+    const entry = await runEffect(service.view(fruitPath));
+    expect(entry.kind === "file" ? entry.content : undefined).toBe(
+      'The user said: "My favorite fruit is mango."\n',
+    );
+    expect(await runEffect(service.pendingSuggestions())).toEqual([]);
+  });
+
+  test("a create memory already holds leaves the queue without a write", async () => {
+    const service = makeService();
+    const suggested = await runEffect(
+      service.suggestFact(
+        fruitSuggestion({
+          command: "create",
+          path: fruitPath,
+          content: 'The user said: "My favorite fruit is mango."\n',
+        }),
+      ),
+    );
+    if (!suggested.success) {
+      throw new Error(suggested.message);
+    }
+    await runEffect(
+      service.create(fruitPath, "The user said: my favorite fruit is Mango\n", {
+        agentId: "agent-1",
+      }),
+    );
+
+    expect(await runEffect(service.pendingSuggestions())).toEqual([]);
+    const entry = await runEffect(service.view(fruitPath));
+    expect(entry.kind === "file" ? entry.content : undefined).toBe(
+      "The user said: my favorite fruit is Mango\n",
+    );
+  });
+
+  test("a fact quoting words the user since had forgotten leaves the queue at listing", async () => {
+    const service = makeService();
+    const suggestion = fruitSuggestion({
+      command: "create",
+      path: fruitPath,
+      content: 'The user said: "My favorite fruit is mango."\n',
+    });
+    const otherPath = "personal/when/food/fruit-notes.md";
+    await runEffect(
+      service.create(otherPath, 'The user said: "My favorite fruit is mango."\n', {
+        agentId: "agent-1",
+        quotedSentenceKeys: suggestion.quotedSentenceKeys,
+      }),
+    );
+    const suggested = await runEffect(service.suggestFact(suggestion));
+    if (!suggested.success) {
+      throw new Error(suggested.message);
+    }
+    await runEffect(service.delete(otherPath));
+
+    expect(await runEffect(service.pendingSuggestions())).toEqual([]);
+    expect((await runEffect(service.view(fruitPath))).kind).toBe("not_found");
+  });
+
+  test("an amendment whose entry was removed is reviewed as a new entry", async () => {
+    const service = makeService();
+    await runEffect(
+      service.create(fruitPath, 'The user said: "Banana."\n', { agentId: "agent-1" }),
+    );
+    const suggested = await runEffect(
+      service.suggestFact(
+        fruitSuggestion({
+          command: "amend",
+          path: fruitPath,
+          previousContent: 'The user said: "Banana."\n',
+          content: 'The user said: "My favorite fruit is mango."\n',
+        }),
+      ),
+    );
+    if (!suggested.success) {
+      throw new Error(suggested.message);
+    }
+    await runEffect(service.delete(fruitPath));
+
+    expect(await runEffect(service.pendingSuggestions())).toMatchObject([
+      { change: { command: "create", path: fruitPath } },
+    ]);
+    expect((await runEffect(service.acceptSuggestion(suggested.suggestion.id))).success).toBe(true);
+    expect((await runEffect(service.view(fruitPath))).kind).toBe("file");
   });
 
   test("accepting an amendment against the unchanged entry replaces it", async () => {
@@ -367,6 +516,7 @@ describe("revision suggestions", () => {
 
   test("the same removal suggested twice is queued once", async () => {
     const service = makeService();
+    await runEffect(service.create(stalePath, staleContent, { agentId: "agent-1" }));
     await runEffect(service.suggestRevision(removal()));
     await runEffect(service.suggestRevision(removal()));
 
@@ -375,6 +525,7 @@ describe("revision suggestions", () => {
 
   test("two different rewrites of one entry both wait for review", async () => {
     const service = makeService();
+    await runEffect(service.create(stalePath, staleContent, { agentId: "agent-1" }));
     const rewrite = (content: string): RevisionSuggestionInput => ({
       change: { command: "rewrite", path: stalePath, previousContent: staleContent, content },
       reason: "Sharper rule.",
@@ -388,10 +539,13 @@ describe("revision suggestions", () => {
 
   test("a removal against different text is not taken for one already waiting", async () => {
     const service = makeService();
-    await runEffect(service.suggestRevision(removal()));
-    await runEffect(service.suggestRevision(removal('The user said: "Mango."\n')));
+    const first = await runEffect(service.suggestRevision(removal()));
+    const second = await runEffect(service.suggestRevision(removal('The user said: "Mango."\n')));
 
-    expect(await runEffect(service.pendingSuggestions())).toHaveLength(2);
+    expect(first.success && second.success).toBe(true);
+    expect(first.success ? first.suggestion.id : "").not.toBe(
+      second.success ? second.suggestion.id : "",
+    );
   });
 
   test("refuses a removal without a reason", async () => {
@@ -417,7 +571,7 @@ describe("revision suggestions", () => {
     expect(await runEffect(service.pendingSuggestions())).toEqual([]);
   });
 
-  test("accepting a removal after the entry changed keeps it and leaves the suggestion waiting", async () => {
+  test("accepting a removal after the entry changed keeps the entry and drops the suggestion", async () => {
     const service = makeService();
     await runEffect(service.create(stalePath, staleContent, { agentId: "agent-1" }));
     const suggested = await runEffect(service.suggestRevision(removal()));
@@ -434,7 +588,72 @@ describe("revision suggestions", () => {
 
     expect(accepted.success).toBe(false);
     expect((await runEffect(service.view(stalePath))).kind).toBe("file");
-    expect(await runEffect(service.pendingSuggestions())).toHaveLength(1);
+    expect(await runEffect(service.pendingSuggestions())).toEqual([]);
+  });
+
+  test("a removal of an entry already gone leaves the queue at listing", async () => {
+    const service = makeService();
+    await runEffect(service.create(stalePath, staleContent, { agentId: "agent-1" }));
+    const suggested = await runEffect(service.suggestRevision(removal()));
+    if (!suggested.success) {
+      throw new Error(suggested.message);
+    }
+    await runEffect(service.delete(stalePath));
+
+    expect(await runEffect(service.pendingSuggestions())).toEqual([]);
+  });
+
+  test("a removal whose entry cannot be checked stays waiting rather than reading as removed", async () => {
+    const service = makeService();
+    await runEffect(service.create(stalePath, staleContent, { agentId: "agent-1" }));
+    const suggested = await runEffect(service.suggestRevision(removal()));
+    if (!suggested.success) {
+      throw new Error(suggested.message);
+    }
+    const entryFile = fs.realpathSync(path.join(tmpDir, stalePath));
+
+    const pending = await runEffect(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const statDenied = FileSystem.FileSystem.of({
+          ...fileSystem,
+          stat: (target) =>
+            target === entryFile
+              ? Effect.fail(
+                  systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method: "stat",
+                    pathOrDescriptor: target,
+                  }),
+                )
+              : fileSystem.stat(target),
+        });
+        return yield* service
+          .pendingSuggestions()
+          .pipe(Effect.provideService(FileSystem.FileSystem, statDenied));
+      }),
+    );
+
+    expect(pending.map((suggestion) => suggestion.id)).toEqual([suggested.suggestion.id]);
+    expect((await runEffect(service.view(stalePath))).kind).toBe("file");
+  });
+
+  test("a removal whose entry changed is dropped at listing and the entry kept", async () => {
+    const service = makeService();
+    await runEffect(service.create(stalePath, staleContent, { agentId: "agent-1" }));
+    const suggested = await runEffect(service.suggestRevision(removal()));
+    if (!suggested.success) {
+      throw new Error(suggested.message);
+    }
+    await runEffect(
+      service.strReplace(stalePath, staleContent, 'The user said: "Mango."\n', {
+        agentId: "agent-1",
+      }),
+    );
+
+    expect(await runEffect(service.pendingSuggestions())).toEqual([]);
+    expect((await runEffect(service.view(stalePath))).kind).toBe("file");
   });
 
   test("accepting a removal of an unreadable entry reports the read error, not a change", async () => {
@@ -490,5 +709,40 @@ describe("revision suggestions", () => {
     const entry = await runEffect(service.view(lessonPath));
     expect(entry.kind === "file" ? entry.content : undefined).toBe(rewritten);
     expect((await runEffect(service.provenance(lessonPath)))?.origin).toBe("lesson");
+  });
+});
+
+describe("reconcileMemorySuggestions", () => {
+  test("reads each destination once however many suggestions target it", async () => {
+    const service = makeService();
+    const entryPath = "personal/when/food/fruit.md";
+    for (const content of ["Banana.\n", "Kiwi.\n", "Mango.\n"]) {
+      await runEffect(
+        service.suggestRevision({
+          change: { command: "rewrite", path: entryPath, previousContent: "Apple.\n", content },
+          reason: "Newer favorite.",
+          proposedBy: "memory-learner",
+        }),
+      );
+    }
+    let reads = 0;
+
+    const reconciled = await runEffect(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        return yield* reconcileMemorySuggestions(
+          fileSystem,
+          tmpDir,
+          () => {
+            reads += 1;
+            return Effect.succeed({ readable: true, text: "Apple.\n" } as const);
+          },
+          new Set(),
+        );
+      }),
+    );
+
+    expect(reconciled.waiting).toHaveLength(3);
+    expect(reads).toBe(1);
   });
 });
