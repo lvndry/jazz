@@ -75,6 +75,17 @@ describe("lesson proposals", () => {
     expect(await runEffect(service.pendingSuggestions())).toHaveLength(1);
   });
 
+  test("rules that differ by a meaningful symbol are each queued", async () => {
+    const service = makeService();
+    for (const language of ["C", "C++", "C#"]) {
+      await runEffect(
+        service.proposeLesson({ ...priorArt, rule: `Write the examples in ${language}.` }),
+      );
+    }
+
+    expect(await runEffect(service.pendingSuggestions())).toHaveLength(3);
+  });
+
   test("more than 40 distinct proposals remain available for review", async () => {
     const service = makeService();
     for (let index = 0; index < 45; index += 1) {

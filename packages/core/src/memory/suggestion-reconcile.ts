@@ -1,16 +1,24 @@
 import type { MemorySuggestion } from "../interfaces/memory-suggestion";
 import { formatLessonEntry } from "./lesson-entry";
 
-/** Lowercased words only, so a reworded duplicate is still recognized. */
-export function normalizedWords(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim();
+/**
+ * Sentence punctuation that never changes what a statement means: periods, commas, colons,
+ * question and exclamation marks, quotes, brackets, ellipses and long dashes. Symbols that can,
+ * such as `+` and `#` in "C++" or "C#", or a hyphen in "-5°C", are kept.
+ */
+const PROSE_PUNCTUATION = /[.,;:!?'"‘’“”«»()[\]{}…–—]+/gu;
+
+/** Text in the form two wordings are compared in: lowercased, prose punctuation and spacing dropped. */
+export function comparableWording(text: string): string {
+  return text.toLowerCase().replace(PROSE_PUNCTUATION, " ").replace(/\s+/gu, " ").trim();
 }
 
-function sameWords(left: string, right: string): boolean {
-  return normalizedWords(left) === normalizedWords(right);
+/**
+ * Whether two texts say the same thing, differing only in case, spacing or prose punctuation.
+ * Deliberately strict: a match drops a suggestion without review.
+ */
+export function sameWording(left: string, right: string): boolean {
+  return comparableWording(left) === comparableWording(right);
 }
 
 /**
@@ -56,7 +64,7 @@ export function reconcileSuggestion(
       const { previousContent: _gone, ...unanchored } = suggestion;
       return { status: "rebased", suggestion: unanchored };
     }
-    if (sameWords(entryText, formatLessonEntry(suggestion.rule, suggestion.mistake))) {
+    if (sameWording(entryText, formatLessonEntry(suggestion.rule, suggestion.mistake))) {
       return ALREADY_APPLIED;
     }
     if (entryText === suggestion.previousContent) {
@@ -76,7 +84,7 @@ export function reconcileSuggestion(
     if (entryText === undefined) {
       return TARGET_CHANGED;
     }
-    if (sameWords(entryText, change.content)) {
+    if (sameWording(entryText, change.content)) {
       return ALREADY_APPLIED;
     }
     return entryText === change.previousContent ? CURRENT : TARGET_CHANGED;
@@ -97,7 +105,7 @@ export function reconcileSuggestion(
           },
         };
   }
-  if (sameWords(entryText, change.content)) {
+  if (sameWording(entryText, change.content)) {
     return ALREADY_APPLIED;
   }
   if (change.command === "amend" && entryText === change.previousContent) {

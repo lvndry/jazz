@@ -5,7 +5,7 @@ import type {
   RevisionSuggestion,
 } from "../interfaces/memory-suggestion";
 import { formatLessonEntry } from "./lesson-entry";
-import { reconcileSuggestion } from "./suggestion-reconcile";
+import { reconcileSuggestion, sameWording } from "./suggestion-reconcile";
 
 const entryPath = "personal/when/food/favorite-fruit.md";
 const proposedText = 'The user said: "My favorite fruit is mango."\n';
@@ -47,6 +47,21 @@ describe("reconcileSuggestion: facts", () => {
 
   test("a create memory already words the same way is already applied", () => {
     expect(reconcileSuggestion(create, "the user said: my favorite fruit is MANGO")).toEqual({
+      status: "settled",
+      reason: "already-applied",
+    });
+  });
+
+  test("a create whose words differ only by a meaningful symbol is not taken as applied", () => {
+    const cplusplus = fact({
+      command: "create",
+      path: entryPath,
+      content: 'The user said: "I use C++."\n',
+    });
+    expect(reconcileSuggestion(cplusplus, 'The user said: "I use C."\n')).toMatchObject({
+      status: "rebased",
+    });
+    expect(reconcileSuggestion(cplusplus, "the user said: I use c++\n")).toEqual({
       status: "settled",
       reason: "already-applied",
     });
@@ -170,5 +185,22 @@ describe("reconcileSuggestion: revisions", () => {
       status: "settled",
       reason: "target-changed",
     });
+  });
+});
+
+describe("sameWording", () => {
+  test("ignores case, spacing and prose punctuation", () => {
+    expect(
+      sameWording(
+        "Search for existing products before proposing to build a new one.",
+        "search for existing products,  before proposing to build a new one",
+      ),
+    ).toBe(true);
+  });
+
+  test("keeps symbols that change meaning", () => {
+    expect(sameWording("I use C++", "I use C")).toBe(false);
+    expect(sameWording("I use C#", "I use C")).toBe(false);
+    expect(sameWording("It was -5°C", "It was 5°C")).toBe(false);
   });
 });

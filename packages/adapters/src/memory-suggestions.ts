@@ -20,8 +20,9 @@ import type {
 } from "@jazz/core/interfaces/memory-suggestion";
 import { suggestionDestinationPath } from "@jazz/core/memory/suggestion-destination";
 import {
-  normalizedWords,
+  comparableWording,
   reconcileSuggestion,
+  sameWording,
   type SuggestionReconciliation,
 } from "@jazz/core/memory/suggestion-reconcile";
 import { replaceControlCharacters } from "@jazz/core/utils/control-characters";
@@ -162,17 +163,17 @@ function writeQueue(memoryDirectory: string, queue: SuggestionQueue): Effect.Eff
 function revisedContent(suggestion: RevisionSuggestion): string | undefined {
   return suggestion.change.command === "delete"
     ? undefined
-    : normalizedWords(suggestion.change.content);
+    : comparableWording(suggestion.change.content);
 }
 
 function isSameSuggestion(waiting: MemorySuggestion, candidate: MemorySuggestion): boolean {
   if (waiting.kind === "lesson" && candidate.kind === "lesson") {
-    return normalizedWords(waiting.rule) === normalizedWords(candidate.rule);
+    return sameWording(waiting.rule, candidate.rule);
   }
   if (waiting.kind === "fact" && candidate.kind === "fact") {
     return (
       waiting.change.path === candidate.change.path &&
-      normalizedWords(waiting.change.content) === normalizedWords(candidate.change.content)
+      sameWording(waiting.change.content, candidate.change.content)
     );
   }
   if (waiting.kind === "revision" && candidate.kind === "revision") {
