@@ -1022,7 +1022,7 @@ export function Question({ model, viewport }: QuestionProps): ReactNode {
         hints={hints}
         width={width}
         {...(tally === undefined ? {} : { tally })}
-        keepTally={checkbox && total > visible.length}
+        keepTally={checkbox}
       />
     </box>
   );

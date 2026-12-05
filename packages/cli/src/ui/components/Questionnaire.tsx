@@ -8,6 +8,7 @@ import {
   CUSTOM_ANSWER_LABEL,
   MAX_QUICK_PICK,
   questionKeys,
+  TOGGLE_ALL_KEY,
   questionPositionLabel,
 } from "../models/question";
 import { usePicker, type PickerChoice } from "../prompt-core";
@@ -113,6 +114,10 @@ export function Questionnaire({
           return InputResults.consumed();
         }
         const isTyping = state.cursor === customOptionIndex && effectiveAllowCustom;
+        if (!isTyping && allowMultiple && action.char === TOGGLE_ALL_KEY) {
+          dispatch({ kind: "toggleAll" });
+          return InputResults.consumed();
+        }
         if (!isTyping && binary !== undefined && (action.char === "y" || action.char === "n")) {
           const answer = suggestions[action.char === "y" ? binary.yes : binary.no];
           if (answer !== undefined) {

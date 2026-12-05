@@ -1934,6 +1934,39 @@ describe("fullscreen bridge", () => {
     await settleKeypress(rendered.flush);
     expect(await checked).toEqual(["alpha", "beta"]);
 
+    const allChecked = Effect.runPromise(
+      terminal.checkbox("Choose all", {
+        choices: [
+          { name: "Alpha", value: "alpha" },
+          { name: "Beta", value: "beta" },
+          { name: "Gamma", value: "gamma" },
+        ],
+        default: ["beta"],
+      }),
+    );
+    await rendered.flush();
+    rendered.mockInput.pressKey("a");
+    await settleKeypress(rendered.flush);
+    rendered.mockInput.pressKey("RETURN");
+    await settleKeypress(rendered.flush);
+    expect(await allChecked).toEqual(["alpha", "beta", "gamma"]);
+
+    const allCleared = Effect.runPromise(
+      terminal.checkbox("Clear all", {
+        choices: [
+          { name: "Alpha", value: "alpha" },
+          { name: "Beta", value: "beta" },
+        ],
+        default: ["alpha", "beta"],
+      }),
+    );
+    await rendered.flush();
+    rendered.mockInput.pressKey("a");
+    await settleKeypress(rendered.flush);
+    rendered.mockInput.pressKey("RETURN");
+    await settleKeypress(rendered.flush);
+    expect(await allCleared).toEqual([]);
+
     const emptyChecked = Effect.runPromise(
       terminal.checkbox("Choose none", {
         choices: [

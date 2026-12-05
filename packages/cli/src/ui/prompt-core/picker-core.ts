@@ -23,6 +23,7 @@
  */
 
 import type { ChoicePreviewLine, PromptTagTone } from "@jazz/core/interfaces/terminal";
+import { toggleAllChecked } from "../models/question";
 import { rankPickerMatches } from "../text/picker-window";
 
 /** A single choice as the core sees it. Hosts map their domain choices to this. */
@@ -204,6 +205,7 @@ export type PickerIntent =
   | { readonly kind: "first" }
   | { readonly kind: "last" }
   | { readonly kind: "toggle" }
+  | { readonly kind: "toggleAll" }
   | { readonly kind: "quickPick"; readonly index: number }
   | { readonly kind: "setChoices"; readonly choices: readonly PickerChoice[] }
   | { readonly kind: "submit" };
@@ -286,6 +288,15 @@ export function reducePicker(state: PickerState, intent: PickerIntent): PickerSt
         next.add(current.originalIndex);
       }
       return { ...state, checked: next };
+    }
+    case "toggleAll": {
+      if ((state.type !== "checkbox" && state.type !== "questionnaire") || !state.allowMultiple) {
+        return state;
+      }
+      const selectable = filtered
+        .filter((entry) => entry.choice.disabled !== true)
+        .map((entry) => entry.originalIndex);
+      return { ...state, checked: new Set(toggleAllChecked([...state.checked], selectable)) };
     }
     case "quickPick": {
       const target = intent.index;

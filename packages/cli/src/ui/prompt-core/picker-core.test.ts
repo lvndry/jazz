@@ -105,6 +105,31 @@ describe("reducePicker", () => {
     expect(untoggled.checked.has(2)).toBe(false);
   });
 
+  it("toggleAll checks every enabled row, then clears them when all are checked", () => {
+    const state = createPickerState({ type: "checkbox", choices: CHOICES, allowMultiple: true });
+    const allChecked = reducePicker(state, { kind: "toggleAll" });
+    expect([...allChecked.checked].sort()).toEqual([0, 2, 3]);
+    const cleared = reducePicker(allChecked, { kind: "toggleAll" });
+    expect([...cleared.checked]).toEqual([]);
+  });
+
+  it("toggleAll only touches rows the filter shows", () => {
+    const state = createPickerState({
+      type: "checkbox",
+      choices: CHOICES,
+      allowMultiple: true,
+      defaultChecked: [3],
+    });
+    const filtered = reducePicker(state, { kind: "setQuery", query: "gamma" });
+    const toggled = reducePicker(filtered, { kind: "toggleAll" });
+    expect([...toggled.checked].sort()).toEqual([2, 3]);
+  });
+
+  it("ignores toggleAll outside multi-select", () => {
+    const state = createPickerState({ type: "select", choices: CHOICES });
+    expect(reducePicker(state, { kind: "toggleAll" })).toBe(state);
+  });
+
   it("ignores toggle outside multi-select", () => {
     const state = createPickerState({ type: "select", choices: CHOICES, initialCursor: 0 });
     expect(reducePicker(state, { kind: "toggle" })).toBe(state);
