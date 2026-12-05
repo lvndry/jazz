@@ -486,6 +486,63 @@ describe("transcript wheel and type-to-input", () => {
     }
   });
 
+  it("leaves the keyboard with an open card when the composer below it is clicked", async () => {
+    const focusActions: string[] = [];
+    const openPanel: { current: () => void } = { current: () => undefined };
+    function PanelApp(): React.ReactNode {
+      const [panelOpen, setPanelOpen] = useState(false);
+      openPanel.current = () => setPanelOpen(true);
+      const base = tallTranscriptView();
+      const view: ViewModel = panelOpen
+        ? {
+            ...base,
+            overlay: {
+              kind: "panel",
+              offset: 0,
+              panel: {
+                id: 1,
+                command: "/info",
+                entries: [{ kind: "text", tone: "info", text: "short answer" }],
+              },
+            },
+          }
+        : base;
+      return (
+        <App
+          view={view}
+          onAction={(action) => {
+            if (action.type === "focus-input" || action.type === "focus-transcript") {
+              focusActions.push(action.type);
+            }
+          }}
+        />
+      );
+    }
+    const { renderer, renderOnce, flush, mockMouse, captureCharFrame } = await renderForTest(
+      <PanelApp />,
+      { width: 80, height: 24 },
+    );
+    try {
+      await renderOnce();
+      const composerRow = captureCharFrame()
+        .split("\n")
+        .findIndex((line) => line.includes("Ask anything"));
+      expect(composerRow).toBeGreaterThan(0);
+      await mockMouse.scroll(20, 6, "up");
+      await settle(flush);
+      expect(focusActions).toEqual(["focus-transcript"]);
+
+      updateForTest(() => openPanel.current());
+      await settle(flush);
+      expect(captureCharFrame()).toContain("short answer");
+      await mockMouse.click(10, composerRow);
+      await settle(flush);
+      expect(focusActions).toEqual(["focus-transcript"]);
+    } finally {
+      renderer.destroy();
+    }
+  });
+
   function SubmittingApp(): React.ReactNode {
     const [submitCount, setSubmitCount] = useState(0);
     return (
