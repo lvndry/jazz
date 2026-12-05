@@ -1133,7 +1133,7 @@ Enter and queues the message.
 | Esc (sub-agent open)                   | Return to the main conversation                                                                   |
 | Ctrl+F                                 | Search the conversation                                                                           |
 | PgUp/PgDn                              | Scroll the conversation                                                                           |
-| Up/Down, Home/End (transcript focused) | Scroll line by line or to either end; type to return to the input                                 |
+| Up/Down, Home/End (transcript focused) | Scroll line by line or to either end; type or click the input to return to it                     |
 
 <!-- keys-fullscreen:end -->
 

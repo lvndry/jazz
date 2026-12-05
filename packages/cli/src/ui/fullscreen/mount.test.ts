@@ -635,4 +635,19 @@ describe("detectTerminalColors", () => {
 
     expect(THEME.primary).toBe(before);
   });
+
+  test("gives up at its own timeout when the renderer's query never settles", async () => {
+    initializeTheme({});
+    const before = THEME.primary;
+    const startedAt = performance.now();
+    await detectTerminalColors(
+      partialFake<PaletteSource>({
+        getPalette: () => new Promise(() => undefined),
+      }),
+      20,
+    );
+
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
+    expect(THEME.primary).toBe(before);
+  });
 });

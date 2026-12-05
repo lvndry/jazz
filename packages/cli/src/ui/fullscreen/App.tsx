@@ -449,6 +449,13 @@ function AppView({
     [dispatch],
   );
 
+  const focusInputOnPress = useCallback((): void => {
+    if (viewRef.current.overlay !== undefined || focusRef.current === "input") {
+      return;
+    }
+    dispatch({ type: "focus-input" });
+  }, [dispatch]);
+
   const announceCopy = useCallback((copied: boolean): void => {
     if (!copied) {
       return;
@@ -795,6 +802,7 @@ function AppView({
         focused={inputFocused}
         maxRows={regions.input}
         concealed={overlayOpen}
+        onPress={focusInputOnPress}
       />
       {regions.subagents > 0 ? (
         <SubagentList

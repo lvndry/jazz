@@ -105,7 +105,7 @@ export const FULLSCREEN_KEYMAP: readonly KeyBinding[] = [
   { keys: "PgUp/PgDn", action: "Scroll the conversation" },
   {
     keys: "Up/Down, Home/End",
-    action: "Scroll line by line or to either end; type to return to the input",
+    action: "Scroll line by line or to either end; type or click the input to return to it",
     when: "transcript focused",
   },
 ];

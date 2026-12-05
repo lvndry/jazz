@@ -37,9 +37,14 @@ type RendererOptions = Parameters<typeof testRender>[1];
 
 /** The parts of OpenTUI's renderer that decide when buffered input bytes become key events. */
 interface PendingInputRenderer {
-  readonly stdinParser: { tryForceFlush(): void } | null;
+  readonly stdinParser: {
+    readonly deadlineNs: bigint | null;
+    flushTimeout(nowMs: number): void;
+  } | null;
   drainStdinParser(): void;
 }
+
+const NANOSECONDS_PER_MILLISECOND = 1_000_000n;
 
 function setActEnvironment(enabled: boolean): void {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = enabled;
@@ -72,10 +77,20 @@ async function inAsyncActScope<Result>(callback: () => Promise<Result>): Promise
   }
 }
 
-/** Turn any bytes the parser is still holding (a lone ESC) into key events now. */
+/**
+ * Turn any bytes the parser is still holding (a lone ESC) into key events now,
+ * by running the parser's flush as if its pending deadline had already arrived.
+ * The deadline is rounded up so the millisecond the parser converts back to
+ * nanoseconds is never short of it.
+ */
 function flushPendingInput(renderer: TestSetup["renderer"]): void {
   const internals = viewAs<PendingInputRenderer>(renderer);
-  internals.stdinParser?.tryForceFlush();
+  const deadlineNs = internals.stdinParser?.deadlineNs;
+  if (internals.stdinParser && deadlineNs !== null && deadlineNs !== undefined) {
+    const deadlineMs =
+      (deadlineNs + NANOSECONDS_PER_MILLISECOND - 1n) / NANOSECONDS_PER_MILLISECOND;
+    internals.stdinParser.flushTimeout(Number(deadlineMs));
+  }
   internals.drainStdinParser();
 }
 

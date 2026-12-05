@@ -40,7 +40,7 @@
  * region paints both without changing shape.
  */
 
-import { TextAttributes } from "@opentui/core";
+import { MouseButton, TextAttributes, type MouseEvent as OTMouseEvent } from "@opentui/core";
 import { memo, type ReactNode } from "react";
 import { runsInShell } from "@/cli/chat/commands/parser";
 import { getGlyphs, type GlyphSet } from "../glyphs";
@@ -340,6 +340,8 @@ export interface InputProps {
    * shows beside the card's own controls.
    */
   readonly concealed?: boolean;
+  /** Left click anywhere on the band, so a click can hand the keyboard back to the composer. */
+  readonly onPress?: () => void;
 }
 
 /**
@@ -556,7 +558,16 @@ export function inputRows(
   return [...list, ...composer];
 }
 
-function InputView({ model, viewport, focused, maxRows, concealed }: InputProps): ReactNode {
+const PRIMARY_BUTTON: number = MouseButton.LEFT;
+
+function InputView({
+  model,
+  viewport,
+  focused,
+  maxRows,
+  concealed,
+  onPress,
+}: InputProps): ReactNode {
   useThemeRevision();
   const rows = inputRows(model, viewport, focused ?? !model.disabled, undefined, maxRows);
 
@@ -568,6 +579,15 @@ function InputView({ model, viewport, focused, maxRows, concealed }: InputProps)
         flexShrink: 0,
         flexDirection: "column",
       }}
+      {...(onPress === undefined
+        ? {}
+        : {
+            onMouseDown: (event: OTMouseEvent) => {
+              if (event.button === PRIMARY_BUTTON) {
+                onPress();
+              }
+            },
+          })}
     >
       {rows.map((row) => (
         <box
