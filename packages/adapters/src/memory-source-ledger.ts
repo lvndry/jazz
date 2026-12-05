@@ -142,6 +142,20 @@ function isUnder(candidatePath: string, relativePath: string): boolean {
 }
 
 /**
+ * Keys of user sentences no claim may quote any more. An unreadable ledger reads as none, since
+ * it already refuses every cited write with its own error.
+ */
+export function readRevokedSentenceKeys(
+  fs: FileSystem.FileSystem,
+  memoryDirectory: string,
+): Effect.Effect<ReadonlySet<string>, never> {
+  return readLedger(fs, memoryDirectory).pipe(
+    Effect.map((ledger): ReadonlySet<string> => new Set(ledger.revokedSentenceKeys)),
+    Effect.catch(() => Effect.succeed<ReadonlySet<string>>(new Set())),
+  );
+}
+
+/**
  * Record the sentences a file's new claim quotes, or return `false` when any of
  * them was forgotten or superseded. Sentences the previous claim quoted and the
  * new one does not are revoked before the content changes.

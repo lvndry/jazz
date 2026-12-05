@@ -31,7 +31,8 @@ export interface LessonProposalInput {
 
 /**
  * A verified write, replayed as-is when kept. An amendment records the entry it replaces, so
- * keeping it after the entry changed fails instead of overwriting the newer text.
+ * keeping it after the entry changed fails instead of overwriting the newer text; the next
+ * review shows it again against the entry's current text.
  */
 export type SuggestedMemoryChange =
   | { readonly command: "create"; readonly path: string; readonly content: string }
@@ -54,7 +55,8 @@ export interface FactSuggestionInput {
 
 /**
  * A change to an existing entry, recorded against the content it was proposed for, so keeping it
- * after the entry changed fails instead of removing or overwriting the newer text.
+ * after the entry changed fails instead of removing or overwriting the newer text, and the
+ * suggestion is dropped: its reason was about text that is gone.
  */
 export type SuggestedMemoryRevision =
   | { readonly command: "delete"; readonly path: string; readonly previousContent: string }
@@ -82,6 +84,12 @@ interface QueuedSuggestion {
 
 export interface LessonProposal extends LessonProposalInput, QueuedSuggestion {
   readonly kind: "lesson";
+  /**
+   * The entry already at the lesson's destination, which keeping it replaces. Set when that
+   * entry appeared or changed after the lesson was proposed; keeping it after the entry changed
+   * again fails instead of overwriting the newer text.
+   */
+  readonly previousContent?: string;
 }
 
 export interface FactSuggestion extends FactSuggestionInput, QueuedSuggestion {

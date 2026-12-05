@@ -206,9 +206,10 @@ A lesson is written in the agent's words, not yours, so it is not saved on the a
 It waits for review, together with the facts the compaction pass picked:
 
 - `/memory review` in a chat, or `jazz memory review` from the shell, lists everything waiting
-  and opens checklists of up to 10 items, one after another. Check what to keep and press Enter:
-  checked items are saved and the rest of that checklist is dropped. Escape stops the review and
-  leaves the current checklist and every later one waiting.
+  and opens checklists of up to 10 items, one after another. Check what to keep (Space toggles a
+  row, `a` checks or clears every row) and press Enter: checked items are saved and the rest of
+  that checklist is dropped. Escape stops the review and leaves the current checklist and every
+  later one waiting.
 - `/memory accept <id>` and `/memory reject <id>` (or `jazz memory accept|reject <id>`) decide
   one item at a time, which also works where Jazz cannot show a checklist.
 - A chat opens with a line saying how many suggestions are waiting.
@@ -216,8 +217,18 @@ It waits for review, together with the facts the compaction pass picked:
 No tool can accept a suggestion. `jazz memory review` and `jazz memory accept` refuse commands
 started by an agent, so a shell tool cannot approve its own proposal. An accepted lesson is filed
 like any other entry, under the situation it applies to, and `jazz memory explain` shows its
-origin as `lesson`; a kept fact shows `auto`. A kept amendment is refused if the entry changed
-since it was suggested, and stays waiting.
+origin as `lesson`; a kept fact shows `auto`.
+
+Before a review lists anything, each suggestion is checked against memory as it is now:
+
+- One memory already holds, in the same words, leaves the list.
+- A fact or lesson whose entry was saved or changed since it was suggested is listed as an edit,
+  with the entry's current text, so keeping it never overwrites words you have not seen.
+- A fact quoting words you since had forgotten, or that a later save replaced, leaves the list.
+- A removal or rewrite whose entry changed leaves the list, since its reason was about the old text.
+
+If an entry changes while a checklist is open, keeping that item writes nothing and it waits again
+with the current text.
 
 The same review happens after a conversation ends. When you close a chat or switch away from
 a conversation, Jazz starts a background process that reads what was said since the last
@@ -242,8 +253,7 @@ background process, retaining its agent store and provider settings.
 4. It opens the `/memory review` checklists with every suggestion, including any that were
    already waiting.
 
-A kept removal is refused if the entry changed since it was suggested, and stays waiting. Like
-the other passes, `/learn` changes nothing until you keep a suggestion, and does nothing in an
+Like the other passes, `/learn` changes nothing until you keep a suggestion, and does nothing in an
 `--ephemeral` chat.
 
 Memory holds facts and preferences. It does not turn a procedure the agent worked out into a

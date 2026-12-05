@@ -70,6 +70,9 @@ export function suggestionDetails(suggestion: MemorySuggestion): SuggestionDetai
   const details: SuggestionDetail[] = [];
   if (suggestion.kind === "lesson") {
     details.push({ label: "learned from", text: suggestion.mistake });
+    if (suggestion.previousContent !== undefined) {
+      details.push({ label: "currently", text: entryHeadline(suggestion.previousContent) });
+    }
   } else if (suggestion.kind === "revision") {
     details.push({ label: "why", text: suggestion.reason });
     if (suggestion.change.command === "rewrite") {
@@ -139,13 +142,13 @@ export interface ReviewDecision {
   /** Entries a kept removal deleted. */
   readonly removed: readonly string[];
   readonly dropped: number;
-  /** Kept suggestions that could not be written, with why; they stay waiting. */
+  /** Kept suggestions that could not be written, each with why and whether it is still waiting. */
   readonly failed: readonly string[];
 }
 
 /**
- * Keep the chosen suggestions and drop the rest. A kept suggestion whose write fails stays
- * queued, so a stale amendment is reported rather than lost.
+ * Keep the chosen suggestions and drop the rest. A kept suggestion whose entry changed while the
+ * checklist was open stays queued against the current text, so nothing is overwritten unseen.
  */
 export function applyReviewDecision(
   memoryService: MemoryService,
@@ -285,7 +288,7 @@ export function reviewMemorySuggestions(
       yield* terminal.log(report("memory", rows));
     }
     for (const failure of decision.failed) {
-      yield* terminal.warn(`Not applied, still waiting — ${failure}`);
+      yield* terminal.warn(`Not applied — ${failure}`);
     }
   });
 }
