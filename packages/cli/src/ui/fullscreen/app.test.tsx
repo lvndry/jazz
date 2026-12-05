@@ -10,7 +10,7 @@
  * 32% ink and was rejected as "very busy".
  */
 
-import { RGBA, TextAttributes } from "@opentui/core";
+import { MouseButton, RGBA, TextAttributes } from "@opentui/core";
 import { describe, expect, it } from "bun:test";
 import React, { useState } from "react";
 import { getGlyphs } from "../glyphs";
@@ -443,6 +443,47 @@ describe("transcript wheel and type-to-input", () => {
     renderer.destroy();
     expect(back).toContain("line-39");
     expect(back).not.toContain("line-00");
+  });
+
+  it("gives the keyboard back to the composer when it is clicked after a wheel scroll", async () => {
+    const focusActions: string[] = [];
+    const { renderer, renderOnce, flush, mockMouse, captureCharFrame } = await renderForTest(
+      <App
+        view={tallTranscriptView()}
+        onAction={(action) => {
+          if (action.type === "focus-input" || action.type === "focus-transcript") {
+            focusActions.push(action.type);
+          }
+        }}
+      />,
+      { width: 80, height: 16 },
+    );
+    try {
+      await renderOnce();
+      await mockMouse.scroll(20, 6, "up");
+      await settle(flush);
+      expect(focusActions).toEqual(["focus-transcript"]);
+      expect(captureCharFrame()).not.toContain("up for history");
+
+      const composerRow = captureCharFrame()
+        .split("\n")
+        .findIndex((line) => line.includes("Ask anything"));
+      expect(composerRow).toBeGreaterThan(0);
+      await mockMouse.click(10, composerRow, MouseButton.RIGHT);
+      await settle(flush);
+      expect(focusActions).toEqual(["focus-transcript"]);
+
+      await mockMouse.click(10, composerRow);
+      await settle(flush);
+      expect(focusActions).toEqual(["focus-transcript", "focus-input"]);
+      expect(captureCharFrame()).toContain("up for history");
+
+      await mockMouse.click(40, composerRow);
+      await settle(flush);
+      expect(focusActions).toEqual(["focus-transcript", "focus-input"]);
+    } finally {
+      renderer.destroy();
+    }
   });
 
   function SubmittingApp(): React.ReactNode {
