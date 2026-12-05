@@ -17,8 +17,10 @@
  */
 
 import { writeSync } from "node:fs";
+import { logDebug } from "@jazz/adapters/logger";
 import { registerReleaseHook } from "@jazz/core/utils/crash-report";
 import { createCliRenderer, type CliRenderer } from "@opentui/core";
+import { errorTypeOf } from "@/cli/utils/error-type";
 import { stripAnsiCodes } from "@/cli/utils/string-utils";
 import { store } from "../store";
 import { REVEAL_FRAME_MS } from "../text/stream-pacer";
@@ -388,16 +390,41 @@ export type PaletteSource = Pick<CliRenderer, "getPalette">;
  * the answer to the theme: it picks the variant, derives the tiers in `inherit` mode, and builds
  * the `system` theme. A terminal that does not answer within the timeout keeps the variant
  * `COLORFGBG` suggested and the house palette.
+ *
+ * The timeout is enforced here as well as passed to `getPalette`. On a 256-colour terminal
+ * without truecolor, OpenTUI starts its own palette query during setup with no timeout, and
+ * `getPalette` joins that query instead of starting one bound by ours. A terminal that never
+ * answers then holds the first frame until OpenTUI's 5 second reply backstop.
  */
-export async function detectTerminalColors(renderer: PaletteSource): Promise<void> {
+export async function detectTerminalColors(
+  renderer: PaletteSource,
+  timeoutMs: number = PALETTE_QUERY_TIMEOUT_MS,
+): Promise<void> {
+  const startedAt = performance.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<"timed-out">((resolve) => {
+    timer = setTimeout(() => resolve("timed-out"), timeoutMs);
+  });
   try {
-    const colors = await renderer.getPalette({
-      timeout: PALETTE_QUERY_TIMEOUT_MS,
-      size: PALETTE_QUERY_SIZE,
-    });
+    const colors = await Promise.race([
+      renderer.getPalette({ timeout: timeoutMs, size: PALETTE_QUERY_SIZE }),
+      deadline,
+    ]);
+    const elapsedMs = Math.round(performance.now() - startedAt);
+    if (colors === "timed-out") {
+      logDebug("Terminal palette query timed out; keeping the environment's colours", {
+        timeoutMs,
+      });
+      return;
+    }
     applyTerminalPalette(colors);
-  } catch {
-    // No answer, or a renderer that cannot query: the environment's guess stands.
+    logDebug("Terminal palette applied", { elapsedMs });
+  } catch (error) {
+    logDebug("Terminal palette query failed; keeping the environment's colours", {
+      errorType: errorTypeOf(error),
+    });
+  } finally {
+    clearTimeout(timer);
   }
 }
 
