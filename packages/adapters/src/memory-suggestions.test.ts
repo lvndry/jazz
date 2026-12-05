@@ -10,8 +10,10 @@ import type {
 import { formatLessonEntry } from "@jazz/core/memory/lesson-entry";
 import { quotedSentenceKeys } from "@jazz/core/memory/source-trust";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { Effect, type FileSystem } from "effect";
+import { Effect, FileSystem } from "effect";
+import { systemError } from "effect/PlatformError";
 import { MemoryServiceImpl } from "./memory-service";
+import { reconcileMemorySuggestions } from "./memory-suggestions";
 
 let tmpDir: string;
 
@@ -590,6 +592,42 @@ describe("revision suggestions", () => {
     expect(await runEffect(service.pendingSuggestions())).toEqual([]);
   });
 
+  test("a removal whose entry cannot be checked stays waiting rather than reading as removed", async () => {
+    const service = makeService();
+    await runEffect(service.create(stalePath, staleContent, { agentId: "agent-1" }));
+    const suggested = await runEffect(service.suggestRevision(removal()));
+    if (!suggested.success) {
+      throw new Error(suggested.message);
+    }
+    const entryFile = fs.realpathSync(path.join(tmpDir, stalePath));
+
+    const pending = await runEffect(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const statDenied = FileSystem.FileSystem.of({
+          ...fileSystem,
+          stat: (target) =>
+            target === entryFile
+              ? Effect.fail(
+                  systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method: "stat",
+                    pathOrDescriptor: target,
+                  }),
+                )
+              : fileSystem.stat(target),
+        });
+        return yield* service
+          .pendingSuggestions()
+          .pipe(Effect.provideService(FileSystem.FileSystem, statDenied));
+      }),
+    );
+
+    expect(pending.map((suggestion) => suggestion.id)).toEqual([suggested.suggestion.id]);
+    expect((await runEffect(service.view(stalePath))).kind).toBe("file");
+  });
+
   test("a removal whose entry changed is dropped at listing and the entry kept", async () => {
     const service = makeService();
     await runEffect(service.create(stalePath, staleContent, { agentId: "agent-1" }));
@@ -660,5 +698,40 @@ describe("revision suggestions", () => {
     const entry = await runEffect(service.view(lessonPath));
     expect(entry.kind === "file" ? entry.content : undefined).toBe(rewritten);
     expect((await runEffect(service.provenance(lessonPath)))?.origin).toBe("lesson");
+  });
+});
+
+describe("reconcileMemorySuggestions", () => {
+  test("reads each destination once however many suggestions target it", async () => {
+    const service = makeService();
+    const entryPath = "personal/when/food/fruit.md";
+    for (const content of ["Banana.\n", "Kiwi.\n", "Mango.\n"]) {
+      await runEffect(
+        service.suggestRevision({
+          change: { command: "rewrite", path: entryPath, previousContent: "Apple.\n", content },
+          reason: "Newer favorite.",
+          proposedBy: "memory-learner",
+        }),
+      );
+    }
+    let reads = 0;
+
+    const reconciled = await runEffect(
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        return yield* reconcileMemorySuggestions(
+          fileSystem,
+          tmpDir,
+          () => {
+            reads += 1;
+            return Effect.succeed({ readable: true, text: "Apple.\n" } as const);
+          },
+          new Set(),
+        );
+      }),
+    );
+
+    expect(reconciled.waiting).toHaveLength(3);
+    expect(reads).toBe(1);
   });
 });

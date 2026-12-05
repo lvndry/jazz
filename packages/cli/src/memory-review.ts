@@ -62,7 +62,25 @@ export function suggestionKindTag(suggestion: MemorySuggestion): string {
 
 interface SuggestionDetail {
   readonly label: string;
+  /** May span lines: what an edit replaces is shown whole, since keeping replaces all of it. */
   readonly text: string;
+}
+
+/** An entry's full text without blank lines, for showing exactly what keeping replaces. */
+function wholeEntry(content: string): string {
+  return content
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter((line) => line.trim().length > 0)
+    .join("\n");
+}
+
+/** A detail as display lines: the label on the first, later lines indented under its text. */
+function detailLines(detail: SuggestionDetail): string[] {
+  const indent = " ".repeat(detail.label.length + 2);
+  return detail.text
+    .split("\n")
+    .map((line, index) => (index === 0 ? `${detail.label}: ${line}` : `${indent}${line}`));
 }
 
 /** What a person needs beyond the headline to decide: why a lesson, what an edit replaces, where it saves. */
@@ -71,18 +89,15 @@ export function suggestionDetails(suggestion: MemorySuggestion): SuggestionDetai
   if (suggestion.kind === "lesson") {
     details.push({ label: "learned from", text: suggestion.mistake });
     if (suggestion.previousContent !== undefined) {
-      details.push({ label: "currently", text: entryHeadline(suggestion.previousContent) });
+      details.push({ label: "currently", text: wholeEntry(suggestion.previousContent) });
     }
   } else if (suggestion.kind === "revision") {
     details.push({ label: "why", text: suggestion.reason });
     if (suggestion.change.command === "rewrite") {
-      details.push({ label: "currently", text: firstLine(suggestion.change.previousContent) });
+      details.push({ label: "currently", text: wholeEntry(suggestion.change.previousContent) });
     }
   } else if (suggestion.change.command === "amend") {
-    details.push({
-      label: "currently",
-      text: entryHeadline(suggestion.change.previousContent),
-    });
+    details.push({ label: "currently", text: wholeEntry(suggestion.change.previousContent) });
   }
   const removes = suggestion.kind === "revision" && suggestion.change.command === "delete";
   details.push({
@@ -95,10 +110,9 @@ export function suggestionDetails(suggestion: MemorySuggestion): SuggestionDetai
 export function suggestionDetailRows(suggestion: MemorySuggestion): ReportRow[] {
   return [
     { kind: "field", key: suggestion.id, value: suggestionHeadline(suggestion) },
-    ...suggestionDetails(suggestion).map((detail): ReportRow => ({
-      kind: "text",
-      text: `${detail.label}: ${detail.text}`,
-    })),
+    ...suggestionDetails(suggestion).flatMap((detail) =>
+      detailLines(detail).map((line): ReportRow => ({ kind: "text", text: line })),
+    ),
   ];
 }
 
@@ -131,9 +145,9 @@ export function suggestionChoices(
     value: suggestion.id,
     tag: suggestionKindTag(suggestion),
     tagTone: suggestionTagTone(suggestion),
-    preview: suggestionDetails(suggestion).map((detail) => [
-      { text: `${detail.label}: ${detail.text}` },
-    ]),
+    preview: suggestionDetails(suggestion).flatMap((detail) =>
+      detailLines(detail).map((line) => [{ text: line }]),
+    ),
   }));
 }
 

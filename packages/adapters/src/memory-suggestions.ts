@@ -18,6 +18,7 @@ import type {
   RevisionSuggestion,
   RevisionSuggestionInput,
 } from "@jazz/core/interfaces/memory-suggestion";
+import { suggestionDestinationPath } from "@jazz/core/memory/suggestion-destination";
 import {
   normalizedWords,
   reconcileSuggestion,
@@ -354,11 +355,14 @@ export function reconcileMemorySuggestions(
 ): Effect.Effect<ReconciledQueue, Error, FileSystem.FileSystem> {
   return Effect.gen(function* () {
     const suggestions = yield* listMemorySuggestions(fs, memoryDirectory);
+    const entriesByDestination = new Map<string, EntryTextLookup>();
     const waiting: MemorySuggestion[] = [];
     const settled: SettledSuggestion[] = [];
     const rebased: MemorySuggestion[] = [];
     for (const suggestion of suggestions) {
-      const entry = yield* readEntryText(suggestion);
+      const destination = suggestionDestinationPath(suggestion);
+      const entry = entriesByDestination.get(destination) ?? (yield* readEntryText(suggestion));
+      entriesByDestination.set(destination, entry);
       if (!entry.readable) {
         waiting.push(suggestion);
         continue;

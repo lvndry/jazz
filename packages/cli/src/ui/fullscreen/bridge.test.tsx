@@ -2062,6 +2062,36 @@ describe("fullscreen bridge", () => {
     rendered.renderer.destroy();
   });
 
+  it("takes the select-all key as text on the free-text row of a multiple-answer question", async () => {
+    const rendered = await renderForTest(<FullscreenBridge />, { width: WIDTH, height: 30 });
+    await rendered.renderOnce();
+    const answered = Effect.runPromise(
+      presentationProducer().requestUserInput({
+        question: "Which venues?",
+        suggestions: [
+          { label: "Lisbon Loft", value: "loft" },
+          { label: "Casa do Jazz", value: "casa" },
+        ],
+        allowCustom: true,
+        allowMultiple: true,
+      }),
+    );
+    await rendered.flush();
+    rendered.mockInput.pressKey("ARROW_DOWN");
+    await settleKeypress(rendered.flush);
+    rendered.mockInput.pressKey("ARROW_DOWN");
+    await settleKeypress(rendered.flush);
+    rendered.mockInput.pressKey("a");
+    await settleKeypress(rendered.flush);
+
+    expect(rendered.captureCharFrame()).toContain("0 selected");
+    rendered.mockInput.pressKey("RETURN");
+    await settleKeypress(rendered.flush);
+    expect(await answered).toEqual({ kind: "answered", response: "a" });
+
+    rendered.renderer.destroy();
+  });
+
   it("drives the filepicker producer through filesystem scan and selection", async () => {
     const basePath = await fs.mkdtemp(path.join(os.tmpdir(), "jazz-filepicker-"));
     const selectedPath = path.join(basePath, "choice.txt");

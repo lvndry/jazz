@@ -1637,7 +1637,13 @@ export class MemoryServiceImpl implements MemoryService {
         }
         const root = yield* this.ensureScopeRoot(resolved.scope);
         const target = yield* resolveMemoryPath(root, resolved.rest);
-        const info = yield* fs.stat(target).pipe(Effect.option);
+        const info = yield* fs.stat(target).pipe(
+          Effect.map(Option.some),
+          Effect.catchIf(
+            (error) => error.reason._tag === "NotFound",
+            () => Effect.succeed(Option.none()),
+          ),
+        );
         if (Option.isNone(info)) {
           return NO_ENTRY;
         }

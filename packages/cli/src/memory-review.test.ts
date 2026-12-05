@@ -304,6 +304,26 @@ describe("memory review", () => {
     ]);
   });
 
+  test("a lesson that replaces an entry previews every line of that entry", async () => {
+    const service = makeService();
+    const ids = await queueBoth(service);
+    writeEntryWhileChecklistOpen(
+      lessonPath,
+      "Check prior art first.\n\nLearned from: Rebuilt an existing library.\n",
+    );
+
+    const pending = await run(service.pendingSuggestions());
+    const lesson = suggestionChoices(pending).find((choice) => choice.value === ids.lesson);
+    const preview = (lesson?.preview ?? []).map((line) => line.map((span) => span.text).join(""));
+
+    expect(preview).toEqual([
+      "learned from: Proposed building a tool that already existed.",
+      "currently: Check prior art first.",
+      "           Learned from: Rebuilt an existing library.",
+      `saves to: ${lessonPath}`,
+    ]);
+  });
+
   test("a removal reads as the entry it drops and reports it as removed once kept", async () => {
     const service = makeService();
     const stalePath = "personal/when/food/fruit.md";
