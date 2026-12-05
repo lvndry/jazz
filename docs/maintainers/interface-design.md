@@ -453,6 +453,11 @@ selection layer. Releasing a highlight copies it immediately and the footer says
 selected. Shift+drag still reaches native selection on many hosts. Copy also uses
 OSC 52 where the terminal supports it.
 
+A wheel scroll moves keyboard focus to the transcript, so Up and Down scroll
+rather than recall history. A left click on the input band hands focus back to
+the composer. Right and middle clicks do not, and neither does any click while a
+card is open, because the card owns the keyboard.
+
 Submitting a chat message returns the transcript to the live edge, so the sent
 message stays visible even if the reader had scrolled up to inspect earlier turns.
 

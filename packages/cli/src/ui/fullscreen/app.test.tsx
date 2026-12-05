@@ -472,6 +472,9 @@ describe("transcript wheel and type-to-input", () => {
       await mockMouse.click(10, composerRow, MouseButton.RIGHT);
       await settle(flush);
       expect(focusActions).toEqual(["focus-transcript"]);
+      await mockMouse.click(10, composerRow, MouseButton.MIDDLE);
+      await settle(flush);
+      expect(focusActions).toEqual(["focus-transcript"]);
 
       await mockMouse.click(10, composerRow);
       await settle(flush);
