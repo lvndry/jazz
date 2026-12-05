@@ -11,7 +11,7 @@
     "@jazz/plugin-sdk": "workspace:*"
   },
   "dependencies": {
-    "@ai-sdk/typesafe-ai": "^3.0.34",
-    "ai": "^7.0.163"
+    "@ai-sdk/typesafe-ai": "^3.0.47",
+    "ai": "^7.1.1"
   }
 }
