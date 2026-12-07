@@ -50,7 +50,11 @@ import {
   recordFirstTokenLatency,
   telemetryErrorCategory,
 } from "../metrics/agent-run-metrics";
-import { isSubstantialOutput, type AttemptMode } from "../metrics/failed-attempts";
+import {
+  isSubstantialOutput,
+  mayHaveBilledUnreportedOutput,
+  type AttemptMode,
+} from "../metrics/failed-attempts";
 import type { AgentResponse, AgentRunContext, AgentRunnerOptions } from "../types";
 import { executeAgentLoop, type CompletionStrategy } from "./agent-loop";
 import { makeDefaultObserver } from "./agent-loop-observer";
@@ -414,6 +418,9 @@ export function executeWithStreaming(
                 streamedChars,
                 toolCallStarted,
                 usageReported: usage !== undefined,
+                usageUnknown:
+                  usage === undefined &&
+                  mayHaveBilledUnreportedOutput(record.reason, streamedChars, toolCallStarted),
                 retryable: isRetryableLLMError(error),
                 retriesRemaining: Math.max(0, maxRetries - retriesUsed),
                 agentId: agent.id,
@@ -445,10 +452,7 @@ export function executeWithStreaming(
                     ...(usage !== undefined ? { usage } : {}),
                     usageUnknown:
                       usage === undefined &&
-                      (streamedChars > 0 ||
-                        toolCallStarted ||
-                        record.reason === "stream_stalled" ||
-                        record.reason === "unreadable_response"),
+                      mayHaveBilledUnreportedOutput(record.reason, streamedChars, toolCallStarted),
                   });
                 });
             });
