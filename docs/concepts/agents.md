@@ -236,7 +236,7 @@ Delegation limits:
   at most 12 hours, or what its parent has left if that is less; the parent extends it with
   `steer_subagent` and can't shorten it. Shared cost budgets can still stop a child. A
   streaming model step has no time limit of its own, so a model that keeps reasoning is never
-  cut off; a non-streaming request that gets no answer within 15 minutes is retried. In
+  cut off; a non-streaming request that gets no answer within 15 minutes is retried at most 2 times. In
   chat the count spans turns: a child still working from an earlier turn holds a slot.
 - **Cost rolls up and is shared.** Each child's spend is added to the parent's as it happens, so
   children running together stop at the parent's `maxCostUSD` instead of each spending the whole

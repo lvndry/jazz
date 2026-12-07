@@ -1,10 +1,14 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { Duration, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { OneShotPresentationService } from "@/core/presentation/oneshot-presentation-service";
 import { SkillServiceTag } from "@/core/skills/skill-service";
 import { partialFake } from "@/core/test-support/fakes";
-import { DEFAULT_MAX_ITERATIONS, LLM_TIMEOUT_SECONDS } from "../../constants/agent";
+import {
+  DEFAULT_MAX_ITERATIONS,
+  LLM_TIMEOUT_SECONDS,
+  MAX_LLM_TIMEOUT_RETRIES,
+} from "../../constants/agent";
 import { AgentConfigServiceTag } from "../../interfaces/agent-config";
 import { FileSystemContextServiceTag } from "../../interfaces/fs";
 import { GoalStoreTag } from "../../interfaces/goal-store";
@@ -473,7 +477,7 @@ describe("executeWithoutStreaming attempt timeout", () => {
   /** How far the test clock moves per step; the real-time pause after each lets new timers register. */
   const CLOCK_STEP = Duration.seconds(60);
 
-  it("retries an attempt that got no answer, and fails naming the agent and the limit once every try did", async () => {
+  it("retries an attempt that got no answer at most MAX_LLM_TIMEOUT_RETRIES times, then fails naming the agent and the limit", async () => {
     let calls = 0;
     const llmService = partialFake<LLMService>({
       ...makeLLMService(),
@@ -482,9 +486,17 @@ describe("executeWithoutStreaming attempt timeout", () => {
           calls += 1;
         }).pipe(Effect.andThen(Effect.never)),
     });
-    const maxRetries = 2;
-    const runContext = { ...makeRunContext(), maxRetries };
+    const runContext = { ...makeRunContext(), maxRetries: 10 };
     const presentationService = new OneShotPresentationService(DEFAULT_DISPLAY_CONFIG, new Set());
+    const warnings: string[] = [];
+    const statusSpy = spyOn(presentationService, "presentStatus").mockImplementation(
+      (message, level) =>
+        Effect.sync(() => {
+          if (level === "warning") {
+            warnings.push(message);
+          }
+        }),
+    );
 
     const exit = await Effect.gen(function* () {
       const run = yield* executeWithoutStreaming(
@@ -498,7 +510,8 @@ describe("executeWithoutStreaming attempt timeout", () => {
         Effect.forkChild,
       );
       const stepsPastEveryTry = Math.ceil(
-        ((maxRetries + 1) * (LLM_TIMEOUT_SECONDS + 60)) / Duration.toSeconds(CLOCK_STEP),
+        ((MAX_LLM_TIMEOUT_RETRIES + 1) * (LLM_TIMEOUT_SECONDS + 60)) /
+          Duration.toSeconds(CLOCK_STEP),
       );
       for (let step = 0; step < stepsPastEveryTry; step += 1) {
         yield* TestClock.adjust(CLOCK_STEP);
@@ -506,6 +519,7 @@ describe("executeWithoutStreaming attempt timeout", () => {
       }
       return yield* Fiber.await(run);
     }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise);
+    statusSpy.mockRestore();
 
     const reason = Exit.isFailure(exit) ? exit.cause.reasons[0] : undefined;
     const failure = reason?._tag === "Fail" ? reason.error : undefined;
@@ -513,7 +527,10 @@ describe("executeWithoutStreaming attempt timeout", () => {
       throw new Error(`expected the step to time out, got ${String(failure)}`);
     }
     expect(failure.operation).toBe("test-agent's non-streaming model request");
-    expect(calls).toBe(maxRetries + 1);
+    expect(calls).toBe(MAX_LLM_TIMEOUT_RETRIES + 1);
+    expect(warnings).toEqual([
+      "test-agent stopped trying: its last model request got no answer within 15 minutes. Check the model provider, or try again.",
+    ]);
   });
 });
 
