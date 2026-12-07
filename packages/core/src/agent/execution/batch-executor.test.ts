@@ -528,6 +528,7 @@ describe("executeWithoutStreaming attempt timeout", () => {
     }
     expect(failure.operation).toBe("test-agent's non-streaming model request");
     expect(calls).toBe(MAX_LLM_TIMEOUT_RETRIES + 1);
+    expect(runContext.runMetrics.retryWaste.unknownUsageAttempts).toBe(MAX_LLM_TIMEOUT_RETRIES + 1);
     expect(warnings).toEqual([
       "test-agent stopped trying: its last model request got no answer within 15 minutes. Check the model provider, or try again.",
     ]);

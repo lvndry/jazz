@@ -29,6 +29,7 @@ import {
   recordFailedAttempt,
   recordAttemptRetried,
 } from "../metrics/agent-run-metrics";
+import { mayHaveBilledUnreportedOutput } from "../metrics/failed-attempts";
 import type { AgentResponse, AgentRunContext, AgentRunnerOptions } from "../types";
 import { executeAgentLoop, type CompletionStrategy } from "./agent-loop";
 import { makeBackgroundRunObserver, makeDefaultObserver } from "./agent-loop-observer";
@@ -195,6 +196,9 @@ export function executeWithoutStreaming(
                         model: record.model,
                         durationMs: record.durationMs,
                         usageReported: rejectedUsage !== undefined,
+                        usageUnknown:
+                          rejectedUsage === undefined &&
+                          mayHaveBilledUnreportedOutput(record.reason, 0, false),
                         retryable: isRetryableLLMError(error),
                         retriesRemaining: Math.max(0, maxRetries - retriesUsed),
                         agentId: agent.id,

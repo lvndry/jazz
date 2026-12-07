@@ -165,12 +165,13 @@ describe("retry waste", () => {
     expect(waste.unpriced).toBe(false);
   });
 
-  it("flags a stalled stream with no usage as unknown, and an output-free failure as nothing billed", () => {
+  it("flags a stalled stream or a timed-out request with no usage as unknown, and an output-free failure as nothing billed", () => {
     const tally = createRetryWasteTally();
     addFailedAttempt(tally, observation({ reason: "stream_stalled" }), true);
+    addFailedAttempt(tally, observation({ reason: "timeout" }), true);
     addFailedAttempt(tally, observation({ reason: "provider" }), true);
 
-    expect(tally.unknownUsageAttempts).toBe(1);
+    expect(tally.unknownUsageAttempts).toBe(2);
     expect(computeRetryWaste(tally, PRICING, false)).toMatchObject({
       wastedUSD: 0,
       lowerBound: true,

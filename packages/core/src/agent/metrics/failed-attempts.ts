@@ -8,10 +8,10 @@
  *
  * `wastedUSD` is a lower bound. Only usage the provider reported is priced, and the provider's
  * own report is taken as what it billed, input tokens included. An attempt that produced
- * output (or stalled mid-generation) yet reported no usage may have billed for it; that
- * attempt is counted in `unknownUsageAttempts` and flags the total. An attempt that produced
- * nothing and reported nothing (a refused connection, a 429, a 5xx before generation) is
- * assumed to have billed nothing.
+ * output, stalled mid-generation or timed out waiting for an answer, yet reported no usage, may
+ * have billed for it; that attempt is counted in `unknownUsageAttempts` and flags the total. An
+ * attempt that produced nothing and reported nothing (a refused connection, a 429, a 5xx before
+ * generation) is assumed to have billed nothing.
  */
 
 import type { TelemetryErrorCategory } from "@/core/interfaces/telemetry";
@@ -113,8 +113,11 @@ function statusCodeOf(error: unknown): number | undefined {
   return undefined;
 }
 
-/** Whether an attempt may have billed output it never reported usage for. */
-function mayHaveBilledUnreportedOutput(
+/**
+ * Whether an attempt may have billed output it never reported usage for. A timed-out request
+ * may have finished generating on the provider after Jazz stopped waiting for it.
+ */
+export function mayHaveBilledUnreportedOutput(
   reason: FailedAttemptReason,
   streamedChars: number,
   toolCallStarted: boolean,
@@ -123,7 +126,8 @@ function mayHaveBilledUnreportedOutput(
     streamedChars > 0 ||
     toolCallStarted ||
     reason === "stream_stalled" ||
-    reason === "unreadable_response"
+    reason === "unreadable_response" ||
+    reason === "timeout"
   );
 }
 
