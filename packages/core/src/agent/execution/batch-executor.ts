@@ -9,7 +9,7 @@ import {
   makeUserVisibleLlmRetrySchedule,
   withLongRunningLlmNotice,
 } from "@/core/agent/execution/llm-retry-present";
-import { DEFAULT_MAX_LLM_RETRIES } from "@/core/constants/agent";
+import { DEFAULT_MAX_LLM_RETRIES, LLM_TIMEOUT_SECONDS } from "@/core/constants/agent";
 import type { AgentConfigService } from "@/core/interfaces/agent-config";
 import { LLMServiceTag, type LLMService } from "@/core/interfaces/llm";
 import { LoggerServiceTag, type LoggerService } from "@/core/interfaces/logger";
@@ -35,7 +35,7 @@ import { makeBackgroundRunObserver, makeDefaultObserver } from "./agent-loop-obs
 import { isBackgroundRun } from "./background-run";
 import { buildCompletionOptions } from "./completion-request";
 import { validateCompletion } from "./completion-validation";
-import { withModelStepTimeout } from "./model-step-timeout";
+import { withNonStreamingAttemptTimeout } from "./model-step-timeout";
 
 /**
  * Non-streaming implementation that waits for complete LLM responses before rendering.
@@ -150,6 +150,7 @@ export function executeWithoutStreaming(
                 const startedAt = Date.now();
                 let rejectedUsage: UsageCostTokens | undefined;
                 return yield* llmService.createChatCompletion(provider, llmOptions).pipe(
+                  withNonStreamingAttemptTimeout(agent.name),
                   Effect.flatMap((result) =>
                     validateCompletion(
                       { completion: result },
@@ -206,11 +207,10 @@ export function executeWithoutStreaming(
             ),
             batchRetrySchedule,
           ).pipe(
-            withModelStepTimeout(agent.name),
             Effect.tapError((error) =>
               error instanceof TimeoutError
                 ? showAgentStatus(
-                    `${agent.name} exceeded the maximum wait time for this step (including retries). Check connectivity or try again.`,
+                    `${agent.name}'s model requests got no answer within ${String(LLM_TIMEOUT_SECONDS / 60)} minutes, on every try. Check the model provider, or try again.`,
                     "warning",
                   )
                 : Effect.void,

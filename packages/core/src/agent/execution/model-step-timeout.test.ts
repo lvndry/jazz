@@ -4,13 +4,14 @@ import { TestClock } from "effect/testing";
 import { LLM_TIMEOUT_SECONDS } from "@/core/constants/agent";
 import { formatError } from "@/core/presentation/error-handler";
 import { TimeoutError } from "@/core/types/errors";
-import { withModelStepTimeout } from "./model-step-timeout";
+import { isRetryableLLMError } from "@/core/utils/llm-error";
+import { withNonStreamingAttemptTimeout } from "./model-step-timeout";
 
-describe("withModelStepTimeout", () => {
-  it("fails a step past the limit with a TimeoutError naming the agent and the limit", async () => {
+describe("withNonStreamingAttemptTimeout", () => {
+  it("fails an attempt past the limit with a retryable TimeoutError naming the agent and the limit", async () => {
     const exit = await Effect.gen(function* () {
       const fiber = yield* Effect.never.pipe(
-        withModelStepTimeout("ksyl-reviewer"),
+        withNonStreamingAttemptTimeout("ksyl-reviewer"),
         Effect.forkChild,
       );
       yield* TestClock.adjust(Duration.seconds(LLM_TIMEOUT_SECONDS));
@@ -23,13 +24,14 @@ describe("withModelStepTimeout", () => {
       throw new Error(`expected a TimeoutError, got ${String(failure)}`);
     }
     expect(formatError(failure)).toContain(
-      `"ksyl-reviewer's model step (including retries)" timed out after 15m`,
+      `"ksyl-reviewer's non-streaming model request" timed out after 15m`,
     );
+    expect(isRetryableLLMError(failure)).toBe(true);
   });
 
-  it("leaves a step that finishes in time alone", async () => {
+  it("leaves an attempt that finishes in time alone", async () => {
     const result = await Effect.succeed("answer").pipe(
-      withModelStepTimeout("ksyl-reviewer"),
+      withNonStreamingAttemptTimeout("ksyl-reviewer"),
       Effect.runPromise,
     );
 

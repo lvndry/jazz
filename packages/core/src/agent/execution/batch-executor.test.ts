@@ -23,7 +23,7 @@ import { ToolRegistryTag } from "../../interfaces/tool-registry";
 import { WakeTriggerServiceTag } from "../../interfaces/wake-trigger-service";
 import { WorkspaceServiceTag } from "../../interfaces/workspace-service";
 import type { ChatCompletionResponse } from "../../types/chat";
-import { LLMRequestError, TimeoutError } from "../../types/errors";
+import { TimeoutError } from "../../types/errors";
 import type { StreamEvent } from "../../types/streaming";
 import type { RecursiveRunner } from "../context/summarizer";
 import { createAgentRunMetrics } from "../metrics/agent-run-metrics";
@@ -469,27 +469,21 @@ describe("executeWithoutStreaming background runs", () => {
   });
 });
 
-describe("executeWithoutStreaming step timeout", () => {
-  /** Long enough that one attempt fits inside the step limit, but two do not. */
-  const ATTEMPT_DURATION = Duration.seconds(500);
+describe("executeWithoutStreaming attempt timeout", () => {
   /** How far the test clock moves per step; the real-time pause after each lets new timers register. */
-  const CLOCK_STEP = Duration.seconds(10);
+  const CLOCK_STEP = Duration.seconds(60);
 
-  it("bounds the whole step, retries included, and fails naming the agent and the limit", async () => {
+  it("retries an attempt that got no answer, and fails naming the agent and the limit once every try did", async () => {
     let calls = 0;
     const llmService = partialFake<LLMService>({
       ...makeLLMService(),
       createChatCompletion: () =>
         Effect.sync(() => {
           calls += 1;
-        }).pipe(
-          Effect.andThen(Effect.sleep(ATTEMPT_DURATION)),
-          Effect.andThen(
-            Effect.fail(new LLMRequestError({ provider: "openai", message: "overloaded" })),
-          ),
-        ),
+        }).pipe(Effect.andThen(Effect.never)),
     });
-    const runContext = { ...makeRunContext(), maxRetries: 3 };
+    const maxRetries = 2;
+    const runContext = { ...makeRunContext(), maxRetries };
     const presentationService = new OneShotPresentationService(DEFAULT_DISPLAY_CONFIG, new Set());
 
     const exit = await Effect.gen(function* () {
@@ -503,25 +497,23 @@ describe("executeWithoutStreaming step timeout", () => {
         Effect.provide(buildLayer(presentationService, undefined, llmService)),
         Effect.forkChild,
       );
-      const stepsPastTheLimit = Math.ceil(
-        (LLM_TIMEOUT_SECONDS + 100) / Duration.toSeconds(CLOCK_STEP),
+      const stepsPastEveryTry = Math.ceil(
+        ((maxRetries + 1) * (LLM_TIMEOUT_SECONDS + 60)) / Duration.toSeconds(CLOCK_STEP),
       );
-      for (let step = 0; step < stepsPastTheLimit; step += 1) {
+      for (let step = 0; step < stepsPastEveryTry; step += 1) {
         yield* TestClock.adjust(CLOCK_STEP);
         yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 1)));
       }
       return yield* Fiber.await(run);
     }).pipe(Effect.provide(TestClock.layer()), Effect.runPromise);
 
-    // A timeout inside the retry would let each 500s attempt finish and the retries run out on
-    // the provider error instead.
     const reason = Exit.isFailure(exit) ? exit.cause.reasons[0] : undefined;
     const failure = reason?._tag === "Fail" ? reason.error : undefined;
     if (!(failure instanceof TimeoutError)) {
       throw new Error(`expected the step to time out, got ${String(failure)}`);
     }
-    expect(failure.operation).toBe("test-agent's model step (including retries)");
-    expect(calls).toBe(2);
+    expect(failure.operation).toBe("test-agent's non-streaming model request");
+    expect(calls).toBe(maxRetries + 1);
   });
 });
 

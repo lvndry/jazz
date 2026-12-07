@@ -49,9 +49,11 @@ any of them is used up, the parent is told to finish with what it has instead of
 Sub-agents running at the same time share that remainder: each reports its spend after every
 step, and both the parent's and every child's cost check count what the others have spent so far,
 so together they stop at the parent's `maxCostUSD`. `maxTokens` is still counted per run: each
-child gets the parent's remaining tokens. A parent can tighten a child's time (`maxMinutes`), cost
-(`maxCostUSD`) and output (`maxOutputTokens`, the tokens the child writes, reasoning included)
-when it spawns it. It can't set the child's `maxTokens`: that cap counts every request's whole
+child gets the parent's remaining tokens. A child works for at most 12 hours, or what the
+parent has left if that is less; the parent can't shorten it, and extends it with
+`steer_subagent`. A parent can tighten a child's cost (`maxCostUSD`) and output
+(`maxOutputTokens`, the tokens the child writes, reasoning included) when it spawns it. It can't
+set the child's `maxTokens`: that cap counts every request's whole
 prompt, so a child's first step alone can use most of a small figure.
 
 ## Where to set them
