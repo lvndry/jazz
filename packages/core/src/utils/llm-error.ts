@@ -16,6 +16,7 @@ import {
   LLMAuthenticationError,
   LLMRateLimitError,
   LLMRequestError,
+  TimeoutError,
   type LLMError,
 } from "@/core/types/errors";
 import { formatProviderDisplayName } from "@/core/utils/provider-model";
@@ -741,6 +742,8 @@ export function convertToLLMError(
  * - Rate-limit responses (HTTP 429), unless the account is simply out of credits/quota
  * - Connection / network errors (no HTTP status — the request never reached the server)
  * - Server-side errors (HTTP 5xx)
+ * - A non-streaming request that got no answer within `LLM_TIMEOUT_SECONDS` (`TimeoutError`):
+ *   a server busy with other requests answers a later attempt
  *
  * Non-retryable errors include:
  * - Authentication failures (HTTP 401 / 403)
@@ -748,6 +751,9 @@ export function convertToLLMError(
  * - Out-of-credits / quota-exhausted 429s (backoff cannot fix a billing problem)
  */
 export function isRetryableLLMError(error: unknown): boolean {
+  if (error instanceof TimeoutError) {
+    return true;
+  }
   if (error instanceof LLMRateLimitError) {
     return error.permanent !== true;
   }
@@ -769,6 +775,9 @@ export function isRetryableLLMError(error: unknown): boolean {
  * (rate limit / server error / network issue), for surfacing in retry notices.
  */
 export function describeRetryableLLMError(error: unknown): string {
+  if (error instanceof TimeoutError) {
+    return "timeout";
+  }
   if (error instanceof LLMRateLimitError) {
     return "rate limit";
   }

@@ -50,8 +50,12 @@ import { errorDiagnostics, logToolDiagnostic, toolLogFields } from "./tool-diagn
 /** Most minutes one `extend` may add; a parent that needs more extends again. */
 const MAX_EXTENSION_MINUTES = 24 * 60;
 
-/** Largest `maxMinutes` whose duration in milliseconds is still an exact integer. */
-const MAX_REQUESTED_MINUTES = Math.floor(Number.MAX_SAFE_INTEGER / 60_000);
+/**
+ * How long a child may work before it writes its answer, when its parent has more time than
+ * this left or no time limit at all. Long enough for research and build work that takes hours;
+ * the parent extends a child that needs more with `steer_subagent`.
+ */
+const SUBAGENT_DEFAULT_MAX_DURATION_MS = 12 * 60 * 60 * 1000;
 
 /** Monotonic counter for unique sub-agent IDs within this process */
 let subagentCounter = 0;
@@ -164,12 +168,6 @@ const spawnSubagentSchema = z
       .max(120)
       .optional()
       .describe("Label for the structured result in prompts and errors."),
-    maxMinutes: z
-      .number()
-      .positive()
-      .max(MAX_REQUESTED_MINUTES)
-      .optional()
-      .describe("Wall-clock minutes the child may work before it writes its answer."),
     maxCostUSD: z.number().positive().optional().describe("USD the child may spend."),
     maxOutputTokens: z
       .number()
@@ -308,25 +306,27 @@ function tighterLimit(parentLeft: number | undefined, requested: number | undefi
 }
 
 /**
- * A child is capped like any run: by the same time, cost and output-token limits, set to what
- * the parent asked for, and never more than the parent itself has left. Its total-token limit
- * is only what the parent has left: that cap counts every request's whole prompt, so a figure
- * the parent picks runs out after a step or two, which is why the parent caps what the child
- * writes instead. A limit neither sets is left uncapped.
+ * A child is capped like any run, and never beyond what the parent itself has left. Its time
+ * limit is `SUBAGENT_DEFAULT_MAX_DURATION_MS`: the parent does not choose it, since a parent's
+ * guess at how long work takes cuts children off mid-task. Cost and output tokens are what
+ * the parent asked for. Its total-token limit is only what the parent has left: that cap counts
+ * every request's whole prompt, so a figure the parent picks runs out after a step or two,
+ * which is why the parent caps what the child writes instead. A cost or output limit neither
+ * sets is left uncapped.
  */
 export function childRunBudget(
   parentRemaining: RemainingRunBudget,
-  requested: Pick<SpawnSubagentArgs, "maxMinutes" | "maxCostUSD" | "maxOutputTokens">,
+  requested: Pick<SpawnSubagentArgs, "maxCostUSD" | "maxOutputTokens">,
 ): RemainingRunBudget {
-  const maxDurationMs = tighterLimit(
-    parentRemaining.maxDurationMs,
-    requested.maxMinutes === undefined ? undefined : requested.maxMinutes * 60_000,
+  const maxDurationMs = Math.min(
+    parentRemaining.maxDurationMs ?? SUBAGENT_DEFAULT_MAX_DURATION_MS,
+    SUBAGENT_DEFAULT_MAX_DURATION_MS,
   );
   const maxCostUSD = tighterLimit(parentRemaining.maxCostUSD, requested.maxCostUSD);
   const maxTokens = parentRemaining.maxTokens;
   const maxOutputTokens = tighterLimit(parentRemaining.maxOutputTokens, requested.maxOutputTokens);
   return {
-    ...(maxDurationMs !== undefined && { maxDurationMs }),
+    maxDurationMs,
     ...(maxCostUSD !== undefined && { maxCostUSD }),
     ...(maxTokens !== undefined && { maxTokens }),
     ...(maxOutputTokens !== undefined && { maxOutputTokens }),
@@ -991,7 +991,7 @@ export function createSubagentTools(): Tool<ToolRequirements>[] {
         "read_blackboard",
       ],
       disclosure: "private",
-      description: `Delegate a self-contained task to a child agent with a fresh context. Returns an agentId at once while the child works; collect its final answer with wait_subagents, and steer it with steer_subagent. Use it when the work would flood this context, for independent investigations run in parallel (start them all, then wait once), or for a specialist persona. Do small lookups and ordered edits to the same files yourself. The child gets at most your tools, your model unless you name another from your provider, and the time, cost and token limits you give it, within what you have left. Start as many in parallel as the work splits into; a spawn past this run's concurrency or nesting limit returns the limit.`,
+      description: `Delegate a self-contained task to a child agent with a fresh context. Returns an agentId at once while the child works; collect its final answer with wait_subagents, and steer it with steer_subagent. Use it when the work would flood this context, for independent investigations run in parallel (start them all, then wait once), or for a specialist persona. Do small lookups and ordered edits to the same files yourself. The child gets at most your tools, your model unless you name another from your provider, and the cost and output limits you give it, within what you have left. It works for up to 12 hours, or what you have left if that is less; extend it with steer_subagent. Start as many in parallel as the work splits into; a spawn past this run's concurrency or nesting limit returns the limit.`,
       parameters: spawnSubagentSchema,
       hidden: false,
       // Spawning grants nothing: the child holds at most this run's tools under this run's

@@ -390,6 +390,8 @@ describe("spawn_subagent egress taint", () => {
 });
 
 describe("spawn_subagent time budget", () => {
+  const TWELVE_HOURS_MS = 12 * 60 * 60 * 1000;
+
   it("runs the child under what is left of the parent's time budget", async () => {
     let captured: Omit<AgentRunnerOptions, "internal"> | undefined;
     const spy = spyOn(AgentRunner, "runRecursive").mockImplementation((options) => {
@@ -432,10 +434,10 @@ describe("spawn_subagent time budget", () => {
               agentId: parentAgent.id,
               parentAgent,
               subagents: supervisor,
-              remainingRunBudget: () => ({ maxDurationMs: 60 * 60_000 }),
+              remainingRunBudget: () => ({ maxDurationMs: TWELVE_HOURS_MS + 60 * 60_000 }),
             };
             const spawned = (yield* getSpawnTool().execute(
-              { task: "do a thing", persona: "default", maxMinutes: 20 },
+              { task: "do a thing", persona: "default" },
               context,
             )) as ToolExecutionResult;
             const agentId = (spawned.result as { agentId: string }).agentId;
@@ -466,7 +468,7 @@ describe("spawn_subagent time budget", () => {
         >,
       );
 
-      expect(captured?.maxDurationMs).toBe(20 * 60_000);
+      expect(captured?.maxDurationMs).toBe(TWELVE_HOURS_MS);
       expect(captured?.durationExtension?.extraMs()).toBe(15 * 60_000);
       expect(outcome.extended.success).toBe(true);
       expect(outcome.withoutMinutes.success).toBe(false);
@@ -517,7 +519,6 @@ describe("spawn_subagent time budget", () => {
         {
           task: "do a thing",
           persona: "default",
-          maxMinutes: 180,
           maxCostUSD: 5,
           maxOutputTokens: 8_000,
         },
@@ -544,7 +545,7 @@ describe("spawn_subagent time budget", () => {
     }
   });
 
-  it("runs the child under the limits the parent sets when they are tighter than what it has left", async () => {
+  it("runs the child under the cost and output limits the parent sets when they are tighter than what it has left", async () => {
     let captured: Omit<AgentRunnerOptions, "internal"> | undefined;
     const spy = spyOn(AgentRunner, "runRecursive").mockImplementation((options) => {
       captured = options;
@@ -561,7 +562,6 @@ describe("spawn_subagent time budget", () => {
         {
           task: "do a thing",
           persona: "default",
-          maxMinutes: 2.5,
           maxCostUSD: 0.1,
           maxOutputTokens: 4_000,
         },
@@ -574,11 +574,11 @@ describe("spawn_subagent time budget", () => {
         },
       );
 
-      expect(captured?.maxDurationMs).toBe(150_000);
+      expect(captured?.maxDurationMs).toBe(3_600_000);
       expect(captured?.maxCostUSD).toBe(0.1);
       expect(captured?.maxTokens).toBe(1_000_000);
       expect(captured?.maxOutputTokens).toBe(4_000);
-      expect(captured?.userInput).toContain("2 minutes");
+      expect(captured?.userInput).toContain("60 minutes");
     } finally {
       spy.mockRestore();
     }
@@ -621,14 +621,14 @@ describe("spawn_subagent time budget", () => {
     }
   });
 
-  it("refuses a time limit too large to convert to milliseconds exactly", async () => {
+  it("refuses a time limit from the parent instead of spawning the child", async () => {
     const spy = spyOn(AgentRunner, "runRecursive");
     try {
       const { presentation } = createPresentationHarness();
       const result = (await runSpawnArgs(presentation, {
         task: "do a thing",
         persona: "default",
-        maxMinutes: 1e308,
+        maxMinutes: 20,
       })) as { success: boolean };
 
       expect(result.success).toBe(false);
@@ -638,7 +638,30 @@ describe("spawn_subagent time budget", () => {
     }
   });
 
-  it("leaves a child with no limits from either side uncapped", async () => {
+  it("caps a child at 12 hours when its parent has more time than that left", async () => {
+    let captured: Omit<AgentRunnerOptions, "internal"> | undefined;
+    const spy = spyOn(AgentRunner, "runRecursive").mockImplementation((options) => {
+      captured = options;
+      return Effect.succeed({
+        content: "done",
+        conversationId: "conv-test",
+        messages: [],
+      }) as ReturnType<typeof AgentRunner.runRecursive>;
+    });
+    try {
+      const { presentation } = createPresentationHarness();
+      await runSpawn(presentation, {
+        remainingRunBudget: () => ({ maxDurationMs: 2 * TWELVE_HOURS_MS }),
+      });
+
+      expect(captured?.maxDurationMs).toBe(TWELVE_HOURS_MS);
+      expect(captured?.userInput).toContain("720 minutes");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("gives a child of a parent with no limits 12 hours and no cost or token caps", async () => {
     let captured: Omit<AgentRunnerOptions, "internal"> | undefined;
     const spy = spyOn(AgentRunner, "runRecursive").mockImplementation((options) => {
       captured = options;
@@ -652,7 +675,7 @@ describe("spawn_subagent time budget", () => {
       const { presentation } = createPresentationHarness();
       await runSpawn(presentation);
 
-      expect(captured?.maxDurationMs).toBeUndefined();
+      expect(captured?.maxDurationMs).toBe(TWELVE_HOURS_MS);
       expect(captured?.maxCostUSD).toBeUndefined();
       expect(captured?.maxTokens).toBeUndefined();
     } finally {

@@ -208,8 +208,8 @@ While children work, the parent can manage them:
 | `read_blackboard`    | Reads that board, oldest first, by topic or only posts newer than the last read                 |
 
 `wait_subagents` has no time limit of its own: it returns when the children settle, when you send
-a message, or when the run's time budget ends. A child's own `maxMinutes` is the only clock it
-sets.
+a message, or when the run's time budget ends. A child's own time limit is the only clock: 12 hours, or
+what the run has left if that is less.
 
 An agent granted `spawn_subagent` gets these six with it. Guidance and pauses take effect
 before the child's next model call, and a paused child spends nothing. Cancelling stops it at
@@ -232,10 +232,11 @@ Delegation limits:
   disables delegation outright.
 - **At most 10 at once** by default (`maxLiveSubagents`). Terminal conversations default to
   unlimited child iterations; unattended runs default to **30 iterations**. Set
-  `maxSubagentIterations: 0` for unlimited iterations on either surface. There is no fixed
-  30-minute child limit: explicit `maxMinutes`, inherited parent time budgets, and shared cost
-  budgets can still stop a child. A streaming model step has no time limit of its own, so a
-  model that keeps reasoning is never cut off; a non-streaming request gets 15 minutes. In
+  `maxSubagentIterations: 0` for unlimited iterations on either surface. A child works for
+  at most 12 hours, or what its parent has left if that is less; the parent extends it with
+  `steer_subagent` and can't shorten it. Shared cost budgets can still stop a child. A
+  streaming model step has no time limit of its own, so a model that keeps reasoning is never
+  cut off; a non-streaming request that gets no answer within 15 minutes is retried at most 2 times. In
   chat the count spans turns: a child still working from an earlier turn holds a slot.
 - **Cost rolls up and is shared.** Each child's spend is added to the parent's as it happens, so
   children running together stop at the parent's `maxCostUSD` instead of each spending the whole

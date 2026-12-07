@@ -1,8 +1,9 @@
 /** User-visible retry scheduling and slow-response notices for LLM calls. */
 
 import { Duration, Effect, Fiber, Ref, Schedule } from "effect";
-import { LLM_SLOW_MODEL_HINT_SECONDS } from "@/core/constants/agent";
+import { LLM_SLOW_MODEL_HINT_SECONDS, MAX_LLM_TIMEOUT_RETRIES } from "@/core/constants/agent";
 import type { LlmRetryNotice } from "@/core/interfaces/presentation";
+import { TimeoutError } from "@/core/types/errors";
 import type { StreamEvent } from "@/core/types/streaming";
 import { describeRetryableLLMError, llmRetryDelays } from "@/core/utils/llm-error";
 
@@ -72,7 +73,8 @@ export function withLongRunningLlmNotice<A, E, R>(
  *
  * The attempt budget lives in `attemptRef`, not in the schedule, so several schedules built on
  * the same ref (a streaming attempt and its non-streaming fallback) share one budget of
- * `maxRetries` retries instead of each getting a fresh one.
+ * `maxRetries` retries instead of each getting a fresh one. Attempts that timed out get at most
+ * `MAX_LLM_TIMEOUT_RETRIES` retries of their own, since each one waits a full `LLM_TIMEOUT_SECONDS`.
  */
 export function makeUserVisibleLlmRetrySchedule(
   maxRetries: number,
@@ -81,9 +83,16 @@ export function makeUserVisibleLlmRetrySchedule(
   attemptRef: Ref.Ref<number>,
   presentRetry?: (notice: LlmRetryNotice) => Effect.Effect<void, never>,
 ) {
+  let timeoutRetriesUsed = 0;
   return llmRetryDelays().pipe(
-    Schedule.while(() =>
+    Schedule.while(({ input: error }) =>
       Effect.gen(function* () {
+        if (error instanceof TimeoutError) {
+          if (timeoutRetriesUsed >= MAX_LLM_TIMEOUT_RETRIES) {
+            return false;
+          }
+          timeoutRetriesUsed += 1;
+        }
         const attemptsUsed = yield* Ref.get(attemptRef);
         if (attemptsUsed >= maxRetries) {
           return false;

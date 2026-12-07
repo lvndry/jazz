@@ -520,10 +520,22 @@ export function executeWithStreaming(
             ),
             Effect.tapError((error) =>
               error instanceof TimeoutError
-                ? showAgentStatus(
-                    `${agent.name}'s model request got no answer within ${LLM_TIMEOUT_SECONDS / 60} minutes. Check connectivity or try again.`,
-                    "warning",
-                  )
+                ? logger
+                    .warn("Model step gave up on a request that got no answer", {
+                      provider,
+                      model: agent.config.llm.model,
+                      timeoutSeconds: LLM_TIMEOUT_SECONDS,
+                      agentId: agent.id,
+                      conversationId: actualConversationId,
+                    })
+                    .pipe(
+                      Effect.andThen(
+                        showAgentStatus(
+                          `${agent.name} stopped trying: its last model request got no answer within ${String(LLM_TIMEOUT_SECONDS / 60)} minutes. Check the model provider, or try again.`,
+                          "warning",
+                        ),
+                      ),
+                    )
                 : Effect.void,
             ),
           );
