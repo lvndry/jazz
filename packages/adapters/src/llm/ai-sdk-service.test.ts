@@ -28,7 +28,7 @@ import type { AppConfig, LLMConfig, StreamEvent } from "@jazz/core/types/index";
 import type { ReasoningSelection } from "@jazz/core/types/model-capabilities";
 import { isRetryableLLMError } from "@jazz/core/utils/llm-error";
 import { APICallError, generateText, Output } from "ai";
-import { afterAll, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterAll, beforeEach, describe, expect, it, mock, setSystemTime } from "bun:test";
 import { Cause, Duration, Effect, Exit, FileSystem, Layer, Result, Stream } from "effect";
 import { z } from "zod";
 import { AgentConfigServiceImpl } from "../config";
@@ -936,6 +936,92 @@ describe("AI SDK Service - Unit Tests", () => {
     } finally {
       globalThis.fetch = actualFetch;
     }
+  });
+
+  describe("Local server model listing", () => {
+    const weatherTool = {
+      type: "function" as const,
+      function: {
+        name: "get_weather",
+        description: "Current weather for a city",
+        parameters: z.object({ city: z.string() }),
+      },
+    };
+
+    /** A vLLM server that serves `servedModel`, recording every listing and chat request body. */
+    function fakeVllmServer(state: { servedModel: string }) {
+      const recorded = { listings: 0, chatBodies: [] as Record<string, unknown>[] };
+      globalThis.fetch = (async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/models")) {
+          recorded.listings += 1;
+          return Response.json({ data: [{ id: state.servedModel, max_model_len: 32768 }] });
+        }
+        recorded.chatBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return Response.json({
+          id: "test-response",
+          choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
+        });
+      }) as typeof fetch;
+      return recorded;
+    }
+
+    function askWithTools(llm: LLMService, model: string) {
+      return llm.createChatCompletion("vllm", {
+        model,
+        messages: [{ role: "user", content: "What is the weather in Lyon?" }],
+        tools: [weatherTool],
+      });
+    }
+
+    it("sends tools to a model the server started serving after Jazz listed it", async () => {
+      const state = { servedModel: "qwen3.8-27b" };
+      const recorded = fakeVllmServer(state);
+      const startedAt = Date.now();
+      try {
+        const response = await runWithTestLayers(
+          Effect.gen(function* () {
+            const llm = yield* LLMServiceTag;
+            yield* askWithTools(llm, "qwen3.8-27b");
+            state.servedModel = "qwen4-35b-a3b";
+            setSystemTime(new Date(startedAt + 31_000));
+            return yield* askWithTools(llm, "qwen4-35b-a3b");
+          }),
+          createTestConfigLayer({ vllm: { base_url: "http://vllm.test/v1" } }),
+        );
+
+        expect(recorded.listings).toBe(2);
+        expect(response.toolsDisabled).toBeUndefined();
+        expect(recorded.chatBodies[1]?.["tools"]).toHaveLength(1);
+      } finally {
+        setSystemTime();
+        globalThis.fetch = actualFetch;
+      }
+    });
+
+    it("lists the server again at most once per interval for a model it does not serve", async () => {
+      const recorded = fakeVllmServer({ servedModel: "qwen4-35b-a3b" });
+      const startedAt = Date.now();
+      try {
+        const response = await runWithTestLayers(
+          Effect.gen(function* () {
+            const llm = yield* LLMServiceTag;
+            yield* askWithTools(llm, "qwen4-35b-a3b");
+            setSystemTime(new Date(startedAt + 31_000));
+            yield* askWithTools(llm, "not-served");
+            return yield* askWithTools(llm, "not-served");
+          }),
+          createTestConfigLayer({ vllm: { base_url: "http://vllm.test/v1" } }),
+        );
+
+        expect(recorded.listings).toBe(2);
+        expect(response.toolsDisabled).toBe(true);
+      } finally {
+        setSystemTime();
+        globalThis.fetch = actualFetch;
+      }
+    });
   });
 
   describe("Local server connection diagnostics", () => {
