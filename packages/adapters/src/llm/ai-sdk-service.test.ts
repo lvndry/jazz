@@ -1022,6 +1022,176 @@ describe("AI SDK Service - Unit Tests", () => {
         globalThis.fetch = actualFetch;
       }
     });
+
+    it("does not re-list again for a second miss inside the interval", async () => {
+      const recorded = fakeVllmServer({ servedModel: "qwen4-35b-a3b" });
+      const startedAt = Date.now();
+      try {
+        await runWithTestLayers(
+          Effect.gen(function* () {
+            const llm = yield* LLMServiceTag;
+            yield* askWithTools(llm, "qwen4-35b-a3b");
+            setSystemTime(new Date(startedAt + 31_000));
+            // The miss that lists the server once more...
+            yield* askWithTools(llm, "not-served");
+            // ...and the misses right after it must trust that answer, not list again.
+            yield* askWithTools(llm, "not-served");
+            yield* askWithTools(llm, "also-not-served");
+          }),
+          createTestConfigLayer({ vllm: { base_url: "http://vllm.test/v1" } }),
+        );
+
+        expect(recorded.listings).toBe(2);
+      } finally {
+        setSystemTime();
+        globalThis.fetch = actualFetch;
+      }
+    });
+
+    it("re-lists again for a miss once the interval has passed", async () => {
+      const recorded = fakeVllmServer({ servedModel: "qwen4-35b-a3b" });
+      const startedAt = Date.now();
+      try {
+        await runWithTestLayers(
+          Effect.gen(function* () {
+            const llm = yield* LLMServiceTag;
+            yield* askWithTools(llm, "qwen4-35b-a3b");
+            setSystemTime(new Date(startedAt + 31_000));
+            yield* askWithTools(llm, "not-served");
+            setSystemTime(new Date(startedAt + 62_000));
+            yield* askWithTools(llm, "not-served");
+          }),
+          createTestConfigLayer({ vllm: { base_url: "http://vllm.test/v1" } }),
+        );
+
+        expect(recorded.listings).toBe(3);
+      } finally {
+        setSystemTime();
+        globalThis.fetch = actualFetch;
+      }
+    });
+
+    it("lists an agent's own server under its own cache key", async () => {
+      // An agent whose `llm.baseUrls` points this provider at another machine gets its own cache
+      // entry, so its listing age is judged against its own server, never the configured one.
+      const state = { servedModel: "qwen3.8-27b" };
+      const listedUrls: string[] = [];
+      globalThis.fetch = (async (input) => {
+        const url = String(input);
+        if (url.endsWith("/models")) {
+          listedUrls.push(url);
+          return Response.json({ data: [{ id: state.servedModel, max_model_len: 32768 }] });
+        }
+        return Response.json({
+          id: "test-response",
+          choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
+        });
+      }) as typeof fetch;
+      const startedAt = Date.now();
+      try {
+        await runWithTestLayers(
+          Effect.gen(function* () {
+            const llm = yield* LLMServiceTag;
+            yield* askWithTools(llm, "qwen3.8-27b");
+            setSystemTime(new Date(startedAt + 31_000));
+            yield* llm.createChatCompletion("vllm", {
+              model: "qwen4-35b-a3b",
+              messages: [{ role: "user", content: "What is the weather in Lyon?" }],
+              tools: [weatherTool],
+              providerBaseUrls: { vllm: "http://agent-vllm.test/v1" },
+            });
+          }),
+          createTestConfigLayer({ vllm: { base_url: "http://vllm.test/v1" } }),
+        );
+
+        expect(listedUrls).toEqual([
+          "http://vllm.test/v1/models",
+          "http://agent-vllm.test/v1/models",
+        ]);
+      } finally {
+        setSystemTime();
+        globalThis.fetch = actualFetch;
+      }
+    });
+
+    it("shows a model picker the model a local server serves now", async () => {
+      const state = { servedModel: "qwen3.8-27b" };
+      const recorded = fakeVllmServer(state);
+      const startedAt = Date.now();
+      try {
+        const listed = await runWithTestLayers(
+          Effect.gen(function* () {
+            const llm = yield* LLMServiceTag;
+            yield* askWithTools(llm, "qwen3.8-27b");
+            state.servedModel = "qwen4-35b-a3b";
+            setSystemTime(new Date(startedAt + 31_000));
+            // No chat in between: this is `/model`, `jazz agent create` and the settings UI.
+            const provider = yield* llm.getProvider("vllm");
+            return provider.supportedModels.map((model) => model.id);
+          }),
+          createTestConfigLayer({ vllm: { base_url: "http://vllm.test/v1" } }),
+        );
+
+        expect(listed).toEqual(["qwen4-35b-a3b"]);
+        expect(recorded.listings).toBe(2);
+      } finally {
+        setSystemTime();
+        globalThis.fetch = actualFetch;
+      }
+    });
+
+    it("does not re-list the picker on every call while a local server is down", async () => {
+      // The server answers once, then goes down, so every later listing fails and the cache keeps
+      // the entry it had. Opening the picker again must not pay for a fresh listing every time.
+      const state = { servedModel: "qwen3.8-27b" };
+      const recorded = fakeVllmServer(state);
+      const startedAt = Date.now();
+      let serverDown = false;
+      let listingsWhileDown = 0;
+      const answeringFetch = globalThis.fetch;
+      globalThis.fetch = (async (input, init) => {
+        if (String(input).endsWith("/models") && serverDown) {
+          listingsWhileDown += 1;
+          return new Response('{"error": "connection refused"}', { status: 503 });
+        }
+        return answeringFetch(input, init);
+      }) as typeof fetch;
+      try {
+        const reads = await runWithTestLayers(
+          Effect.gen(function* () {
+            const llm = yield* LLMServiceTag;
+            // Prime the cache with a chat, then take the server down.
+            yield* askWithTools(llm, "qwen3.8-27b");
+            serverDown = true;
+            const read = () =>
+              llm.getProvider("vllm").pipe(
+                Effect.map((provider) => provider.supportedModels.map((model) => model.id)),
+                Effect.catch((error: LLMConfigurationError) => Effect.succeed([error.message])),
+              );
+            setSystemTime(new Date(startedAt + 31_000));
+            const first = yield* read();
+            setSystemTime(new Date(startedAt + 32_000));
+            const second = yield* read();
+            setSystemTime(new Date(startedAt + 62_000));
+            const third = yield* read();
+            return { first, second, third, listingsWhileDown };
+          }),
+          createTestConfigLayer({ vllm: { base_url: "http://vllm.test/v1" } }),
+        );
+
+        expect(reads.first).toEqual(["qwen3.8-27b"]);
+        expect(reads.second).toEqual(["qwen3.8-27b"]);
+        expect(reads.third).toEqual(["qwen3.8-27b"]);
+        // Every read while the server is down keeps the cached entry: one listing attempt opens
+        // the interval, the read one second later costs nothing, and the next attempt is 31 s on.
+        expect(reads.listingsWhileDown).toBe(2);
+        expect(recorded.listings).toBe(1);
+      } finally {
+        setSystemTime();
+        globalThis.fetch = actualFetch;
+      }
+    });
   });
 
   describe("Local server connection diagnostics", () => {

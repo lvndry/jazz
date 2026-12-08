@@ -48,7 +48,11 @@ For vLLM, choose the `vllm` provider. It defaults to `http://127.0.0.1:8000/v1`,
 
 For SGLang, choose `sglang`. It defaults to `http://127.0.0.1:30000/v1`, accepts `SGLANG_BASE_URL`, and uses the same live-model selection pattern. Its `/v1/models` cards report the served `max_model_len` for the base model; LoRA adapters inherit that window when their own card omits it. Configure the server's tool and reasoning parsers for the model you load. See [SGLang setup](../configure/providers.md#sglang).
 
-Jazz refreshes the served model and context window at the start of each run.
+Jazz lists a local server's models once, then re-lists it whenever a request asks for a model that
+listing does not have and 30 s have passed since the last listing — so a server that swapped its
+model with Jazz running is picked up without a restart, and a model the server never serves costs
+one listing per 30 s rather than one per request. The model pickers (`/model`, `jazz agent create`,
+`/settings`) read the same listing, so they offer the model the server serves now.
 For llama.cpp, the loaded model takes precedence over the saved agent model name.
 Setting `llm.numCtx` limits Jazz's context accounting; it does not reconfigure the server.
 
