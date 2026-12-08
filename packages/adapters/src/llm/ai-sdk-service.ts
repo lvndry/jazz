@@ -2101,6 +2101,19 @@ function llmEndpointHost(baseUrl: string | undefined): { endpointHost?: string }
   return baseUrl === undefined ? {} : { endpointHost: requestHost(baseUrl) };
 }
 
+/**
+ * How old a local server's cached model listing must be before a request for a model missing
+ * from it lists the server again. The server can swap its model while Jazz runs, and a model the
+ * listing has not seen gets no tools; the floor keeps a model id the server never serves from
+ * re-listing on every request.
+ */
+const LOCAL_MODEL_RELIST_INTERVAL_MS = 30_000;
+
+interface ProviderModelListing {
+  readonly models: readonly ModelInfo[];
+  readonly listedAt: number;
+}
+
 class AISDKService implements LLMService {
   private config: AISDKConfig;
   private readonly providerModels = PROVIDER_MODELS;
@@ -2108,7 +2121,7 @@ class AISDKService implements LLMService {
   private lastSeenConfigRevision = -1;
   // Model instance cache: key = "provider:modelId"
   private readonly modelCache = new Map<string, LanguageModel>();
-  private readonly modelInfoCache = new Map<string, readonly ModelInfo[]>();
+  private readonly modelInfoCache = new Map<string, ProviderModelListing>();
   private readonly reportedReasoningClamps = new Set<string>();
   /** Writes a scrubbed golden fixture of every streamed model call when JAZZ_GOLDEN_RECORD is set. */
   private goldenRecorder: GoldenRecorder | undefined;
@@ -2149,14 +2162,22 @@ class AISDKService implements LLMService {
     }
   }
 
+  private providerModelsCacheKey(
+    providerName: ProviderName,
+    llmConfig: LLMConfig | undefined = this.config.llmConfig,
+  ): string {
+    return `${providerName}:${buildProviderCacheFingerprint(providerName, llmConfig)}`;
+  }
+
   private getProviderModels(
     providerName: ProviderName,
     llmConfig: LLMConfig | undefined = this.config.llmConfig,
+    refresh = false,
   ): Effect.Effect<readonly ModelInfo[], LLMConfigurationError, never> {
-    const cacheKey = `${providerName}:${buildProviderCacheFingerprint(providerName, llmConfig)}`;
+    const cacheKey = this.providerModelsCacheKey(providerName, llmConfig);
     const cached = this.modelInfoCache.get(cacheKey);
-    if (cached) {
-      return Effect.succeed(cached);
+    if (cached && !refresh) {
+      return Effect.succeed(cached.models);
     }
 
     return listModelsForProvider(providerName, {
@@ -2165,7 +2186,7 @@ class AISDKService implements LLMService {
     }).pipe(
       Effect.tap((models) =>
         Effect.sync(() => {
-          this.modelInfoCache.set(cacheKey, models);
+          this.modelInfoCache.set(cacheKey, { models, listedAt: Date.now() });
         }),
       ),
     );
@@ -2285,6 +2306,11 @@ class AISDKService implements LLMService {
    * The listing entry for one model, or undefined when the provider cannot be listed in time.
    * `signal` is the caller's: aborting it (an interrupted run) abandons the listing request
    * instead of leaving it open until its own timeout.
+   *
+   * A local server's listing is cached for the life of the process, but the server can swap its
+   * model meanwhile. A model missing from a listing older than LOCAL_MODEL_RELIST_INTERVAL_MS is
+   * therefore looked up once more in a fresh listing before it is treated as unknown, because an
+   * unknown local model is sent no tools.
    */
   private async resolveModelInfo(
     providerName: ProviderName,
@@ -2292,10 +2318,62 @@ class AISDKService implements LLMService {
     signal?: AbortSignal,
     llmConfig?: LLMConfig,
   ): Promise<ModelInfo | undefined> {
+    const models = await this.listModelsWithinBudget(providerName, modelId, signal, llmConfig);
+    const modelInfo = models.find((model) => model.id === modelId);
+    if (modelInfo !== undefined || models.length === 0) {
+      return modelInfo;
+    }
+
+    const listing = this.modelInfoCache.get(this.providerModelsCacheKey(providerName, llmConfig));
+    const listingAgeMs = listing === undefined ? 0 : Date.now() - listing.listedAt;
+    if (isLocalServerProvider(providerName) && listingAgeMs >= LOCAL_MODEL_RELIST_INTERVAL_MS) {
+      const relisted = await this.listModelsWithinBudget(
+        providerName,
+        modelId,
+        signal,
+        llmConfig,
+        true,
+      );
+      const relistedInfo = relisted.find((model) => model.id === modelId);
+      Effect.runFork(
+        this.logger.debug(
+          "Listed a local server again for a model missing from its cached listing",
+          {
+            provider: providerName,
+            model: modelId,
+            listingAgeMs,
+            found: relistedInfo !== undefined,
+            listedModelCount: relisted.length,
+          },
+        ),
+      );
+      if (relistedInfo !== undefined) {
+        return relistedInfo;
+      }
+    }
+
+    Effect.runFork(
+      this.logger.debug("Model not in provider listing; using default capabilities", {
+        provider: providerName,
+        model: modelId,
+        listedModelCount: models.length,
+      }),
+    );
+    return undefined;
+  }
+
+  /** The provider's model listing, or an empty list when it cannot be listed in time. */
+  private async listModelsWithinBudget(
+    providerName: ProviderName,
+    modelId: ModelName,
+    signal: AbortSignal | undefined,
+    llmConfig: LLMConfig | undefined,
+    refresh = false,
+  ): Promise<readonly ModelInfo[]> {
     const startedAt = Date.now();
     const budgetMs = resolveStreamIdleTimeoutMs(this.config.llmConfig?.streamIdleTimeoutMs);
-    const models = await Effect.runPromise(
-      this.getProviderModels(providerName, llmConfig).pipe(
+    return Effect.runPromise(
+      this.getProviderModels(providerName, llmConfig, refresh).pipe(
         Effect.timeout(Duration.millis(budgetMs)),
         Effect.catch((error: { readonly _tag?: string }) =>
           this.logger
@@ -2322,17 +2400,6 @@ class AISDKService implements LLMService {
       );
       return [];
     });
-    const modelInfo = models.find((model) => model.id === modelId);
-    if (modelInfo === undefined && models.length > 0) {
-      Effect.runFork(
-        this.logger.debug("Model not in provider listing; using default capabilities", {
-          provider: providerName,
-          model: modelId,
-          listedModelCount: models.length,
-        }),
-      );
-    }
-    return modelInfo;
   }
 
   readonly getProvider = (
