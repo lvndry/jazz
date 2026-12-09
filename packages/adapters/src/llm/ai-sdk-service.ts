@@ -2110,30 +2110,23 @@ function llmEndpointHost(baseUrl: string | undefined): { endpointHost?: string }
 const LOCAL_MODEL_RELIST_INTERVAL_MS = 30_000;
 
 /**
- * One provider's model listing, cached as of `listedAt`. `lastMissedAt` records when a request
- * last failed to find its model in this listing, so the miss itself — not just the listing's age —
- * decides when the server is worth asking again.
+ * One provider's model listing, cached as of `listedAt`. `lastListAttemptAt` records when the
+ * server was last asked to list — whether the listing succeeded, came back without the model, or
+ * failed — so a local server is worth asking again once `LOCAL_MODEL_RELIST_INTERVAL_MS` has
+ * passed, and no more often than that.
  */
 interface ProviderModelListing {
-  readonly models: readonly ModelInfo[];
-  readonly listedAt: number;
-  lastMissedAt: number;
-
-  markMissed(at: number): void;
+  models: readonly ModelInfo[];
+  listedAt: number;
+  lastListAttemptAt: number;
 }
 
 function newProviderModelListing(
   models: readonly ModelInfo[],
   listedAt: number,
+  lastListAttemptAt = listedAt,
 ): ProviderModelListing {
-  return {
-    models,
-    listedAt,
-    lastMissedAt: 0,
-    markMissed(at) {
-      this.lastMissedAt = at;
-    },
-  };
+  return { models, listedAt, lastListAttemptAt };
 }
 
 class AISDKService implements LLMService {
@@ -2144,6 +2137,11 @@ class AISDKService implements LLMService {
   // Model instance cache: key = "provider:modelId"
   private readonly modelCache = new Map<string, LanguageModel>();
   private readonly modelInfoCache = new Map<string, ProviderModelListing>();
+  /** Listings currently being fetched, one per cache key, so concurrent callers share a request. */
+  private readonly inFlightListings = new Map<
+    string,
+    Effect.Effect<readonly ModelInfo[], LLMConfigurationError, never>
+  >();
   private readonly reportedReasoningClamps = new Set<string>();
   /** Writes a scrubbed golden fixture of every streamed model call when JAZZ_GOLDEN_RECORD is set. */
   private goldenRecorder: GoldenRecorder | undefined;
@@ -2202,6 +2200,11 @@ class AISDKService implements LLMService {
   /**
    * The provider's model listing, listing it again when `refresh` is set. A fresh listing replaces
    * the cached one; every other request reuses it for the life of the process.
+   *
+   * Concurrent relists of one provider share a single request: the first caller's in-flight listing
+   * is what the rest await, so a burst of requests for an unlisted model cannot open a listing per
+   * request. A completed listing publishes only while nothing newer took its place, so a slow
+   * response cannot overwrite the fresher answer that landed while it was in flight.
    */
   private getProviderModels(
     providerName: ProviderName,
@@ -2214,24 +2217,60 @@ class AISDKService implements LLMService {
       return Effect.succeed(cached.models);
     }
 
-    return listModelsForProvider(providerName, {
+    const inFlight = this.inFlightListings.get(cacheKey);
+    if (inFlight !== undefined) {
+      return inFlight;
+    }
+
+    // Claiming the interval here, before the request, is what makes the rate hold whatever the
+    // listing returns: a success replaces this entry, a failure keeps it, and an abort leaves the
+    // claim standing. Recording it only on success would let a failing or slow server be asked
+    // again by every request inside the interval.
+    const askedAt = Date.now();
+    const asked = this.modelInfoCache.get(cacheKey) ?? newProviderModelListing([], askedAt);
+    asked.listedAt = Math.max(asked.listedAt, askedAt);
+    asked.lastListAttemptAt = askedAt;
+    this.modelInfoCache.set(cacheKey, asked);
+
+    const listing = listModelsForProvider(providerName, {
       apiKey: resolveProviderApiKey(providerName, llmConfig),
       llmConfig,
     }).pipe(
       Effect.tap((models) =>
         Effect.sync(() => {
-          this.modelInfoCache.set(cacheKey, newProviderModelListing(models, Date.now()));
+          const listedAt = Date.now();
+          const published = this.modelInfoCache.get(cacheKey);
+          // A later listing is the fresher answer; publishing over it would send the server
+          // backwards. Keep the claim the request made either way.
+          if (published === undefined || listedAt >= published.listedAt) {
+            this.modelInfoCache.set(
+              cacheKey,
+              newProviderModelListing(models, listedAt, published?.lastListAttemptAt ?? listedAt),
+            );
+          } else {
+            published.models = models;
+            published.listedAt = listedAt;
+          }
         }),
       ),
     );
+    const tracked = listing.pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          this.inFlightListings.delete(cacheKey);
+        }),
+      ),
+    );
+    this.inFlightListings.set(cacheKey, tracked);
+    return tracked;
   }
 
   /**
    * The listing a model picker is shown. A local server whose listing has gone stale is listed
    * again, so a server that swapped its model offers the new one instead of the id it served when
    * Jazz first listed it. A listing that fails keeps the cached one rather than emptying the
-   * picker, and records that it was just asked — otherwise a server that is down would be re-listed
-   * on every call that opens a picker.
+   * picker. An authorization failure is not swallowed: the wizard needs it to prompt for a key the
+   * server started requiring.
    */
   private getProviderModelsForPicker(
     providerName: ProviderName,
@@ -2245,10 +2284,9 @@ class AISDKService implements LLMService {
 
     return this.getProviderModels(providerName, llmConfig, relist).pipe(
       Effect.catch((error: LLMConfigurationError) => {
-        if (cached === undefined) {
+        if (cached === undefined || error.reason === "unauthorized") {
           return Effect.fail(error);
         }
-        cached.markMissed(Date.now());
         return Effect.succeed(cached.models);
       }),
     );
@@ -2370,10 +2408,11 @@ class AISDKService implements LLMService {
    * instead of leaving it open until its own timeout.
    *
    * A local server's listing is cached for the life of the process, but the server can swap its
-   * model meanwhile. A model missing from a listing older than LOCAL_MODEL_RELIST_INTERVAL_MS is
-   * therefore looked up once more in a fresh listing before it is treated as unknown, because an
-   * unknown local model is sent no tools. The miss itself is recorded, so the next request inside
-   * that interval trusts the answer instead of paying for another listing.
+   * model meanwhile. A model missing from a listing that has not been asked in
+   * LOCAL_MODEL_RELIST_INTERVAL_MS is therefore looked up once more before it is treated as
+   * unknown, because an unknown local model is sent no tools. Asking counts from the moment it is
+   * made, so a model id the server never serves costs one listing per interval rather than one per
+   * request — including when the listing fails or the caller aborts it.
    */
   private async resolveModelInfo(
     providerName: ProviderName,
@@ -2398,7 +2437,6 @@ class AISDKService implements LLMService {
       return relistedInfo;
     }
 
-    this.cachedProviderListing(providerName, llmConfig)?.markMissed(Date.now());
     Effect.runFork(
       this.logger.debug("Model not in provider listing; using default capabilities", {
         provider: providerName,
@@ -2410,11 +2448,11 @@ class AISDKService implements LLMService {
   }
 
   /**
-   * List a local server again when a model is missing from a listing that has not answered for
+   * List a local server again when a model is missing from a listing that has not been asked in
    * LOCAL_MODEL_RELIST_INTERVAL_MS, and return that model's entry from the fresh listing. Undefined
-   * when the provider is not a local server, when this listing already answered a miss inside the
-   * interval, or when the fresh listing does not have the model either; the caller's abort abandons
-   * the relist the same way it abandons the first listing.
+   * when the provider is not a local server, when this listing was asked inside that interval, or
+   * when the fresh listing does not have the model either; the caller's abort abandons the relist
+   * the same way it abandons the first listing.
    */
   private async relistLocalServerOnMiss(
     providerName: ProviderName,
@@ -2454,17 +2492,13 @@ class AISDKService implements LLMService {
   }
 
   /**
-   * Whether a local server's cached listing has gone quiet long enough to be worth asking again:
-   * older than LOCAL_MODEL_RELIST_INTERVAL_MS, with no miss answered inside that window. A miss
-   * inside the interval is the listing's own answer to "does this server serve that model?", and
-   * trusting it is what keeps a server that is down from being re-listed on every request.
+   * Whether a local server's cached listing is old enough to be worth asking again: asked more
+   * than LOCAL_MODEL_RELIST_INTERVAL_MS ago, however that last ask ended. A no-op miss inside the
+   * interval does not push the window on, which is what keeps a request every 29 s from treating a
+   * served model as unknown forever.
    */
   private listingIsStaleEnough(listing: ProviderModelListing): boolean {
-    const now = Date.now();
-    return (
-      now - listing.listedAt >= LOCAL_MODEL_RELIST_INTERVAL_MS &&
-      now - listing.lastMissedAt >= LOCAL_MODEL_RELIST_INTERVAL_MS
-    );
+    return Date.now() - listing.lastListAttemptAt >= LOCAL_MODEL_RELIST_INTERVAL_MS;
   }
 
   /** The provider's model listing, or an empty list when it cannot be listed in time. */
