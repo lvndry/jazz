@@ -3221,6 +3221,26 @@ describe("toCoreMessages - reasoning replay capability", () => {
     expect(assistantTypes(result, 1)).toEqual(["reasoning", "tool-call"]);
   });
 
+  it("replays vLLM reasoning from earlier turns as reasoning_content text", () => {
+    const messages = [
+      ...toolLoop("vllm"),
+      { role: "assistant" as const, content: "done" },
+      { role: "user" as const, content: "next" },
+    ];
+    const result = toCoreMessages(messages, "vllm", undefined, { modelName: "qwen4-35b-a3b" });
+
+    const content = result[1]?.content as Array<{ type: string; text?: string }>;
+    expect(content[0]).toEqual({ type: "reasoning", text: "step one reasoning" });
+  });
+
+  it("does not replay reasoning another provider produced on vLLM", () => {
+    const result = toCoreMessages(toolLoop("ollama"), "vllm", undefined, {
+      modelName: "qwen4-35b-a3b",
+    });
+
+    expect(assistantTypes(result, 1)).toEqual(["tool-call"]);
+  });
+
   it("does not replay on providers that cannot accept reasoning back", () => {
     for (const provider of ["ollama", "llamacpp", "nvidia", "openrouter"] as const) {
       const result = toCoreMessages(toolLoop(provider), provider);

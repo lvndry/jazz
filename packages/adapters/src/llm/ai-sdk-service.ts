@@ -431,6 +431,27 @@ export interface ToCoreMessagesOptions {
   }) => void;
 }
 
+/** How many reasoning parts, and how many characters of them, a converted request carries. */
+function summarizeReplayedReasoning(messages: ReadonlyArray<ModelMessage>): {
+  readonly parts: number;
+  readonly characters: number;
+} {
+  let parts = 0;
+  let characters = 0;
+  for (const message of messages) {
+    if (message.role !== "assistant" || !Array.isArray(message.content)) {
+      continue;
+    }
+    for (const part of message.content) {
+      if (part.type === "reasoning") {
+        parts += 1;
+        characters += part.text.length;
+      }
+    }
+  }
+  return { parts, characters };
+}
+
 export function toCoreMessages(
   messages: ReadonlyArray<{
     role: "system" | "user" | "assistant" | "tool";
@@ -2175,6 +2196,53 @@ class AISDKService implements LLMService {
     return Object.hasOwn(this.providerModels, name);
   }
 
+  /**
+   * Convert a request's messages to the AI SDK shape, loading attachment payloads first: they
+   * are stored as paths and read (or uploaded) here, outside the pure conversion function.
+   */
+  private async convertRequestMessages(
+    options: ChatCompletionOptions,
+    providerName: ProviderName,
+    effectiveLLMConfig: LLMConfig | undefined,
+  ): Promise<ModelMessage[]> {
+    const messageConversionStart = Date.now();
+    const resolvedAttachments = await resolveAttachments(
+      options.messages,
+      providerName,
+      effectiveLLMConfig,
+      this.logger,
+    );
+    const coreMessages = toCoreMessages(options.messages, providerName, resolvedAttachments, {
+      modelName: options.model,
+      onReasoningPartSkipped: ({ messageIndex, reason }) => {
+        Effect.runFork(
+          this.logger.debug("Skipped stored reasoning part during replay", {
+            provider: providerName,
+            messageIndex,
+            reason,
+          }),
+        );
+      },
+    });
+    Effect.runFork(
+      this.logger.debug(
+        `[LLM Timing] Message conversion (${options.messages.length} messages) took ${Date.now() - messageConversionStart}ms`,
+      ),
+    );
+    const replayedReasoning = summarizeReplayedReasoning(coreMessages);
+    if (replayedReasoning.parts > 0) {
+      Effect.runFork(
+        this.logger.debug("Replaying stored reasoning", {
+          provider: providerName,
+          model: options.model,
+          scope: resolveReasoningReplay(providerName, options.model).scope,
+          ...replayedReasoning,
+        }),
+      );
+    }
+    return coreMessages;
+  }
+
   private async refreshRuntimeConfigIfChanged(): Promise<void> {
     const latestRevision = Effect.runSync(this.configService.revision);
     if (latestRevision === this.lastSeenConfigRevision) {
@@ -2871,31 +2939,10 @@ class AISDKService implements LLMService {
           providerOptions,
         );
 
-        const messageConversionStart = Date.now();
-        // Attachments are stored as paths, so their payloads are loaded (or uploaded) here,
-        // outside the pure conversion function.
-        const resolvedAttachments = await resolveAttachments(
-          options.messages,
+        const coreMessages = await this.convertRequestMessages(
+          options,
           providerName,
           effectiveLLMConfig,
-          this.logger,
-        );
-        const coreMessages = toCoreMessages(options.messages, providerName, resolvedAttachments, {
-          modelName: options.model,
-          onReasoningPartSkipped: ({ messageIndex, reason }) => {
-            Effect.runFork(
-              this.logger.debug("Skipped stored reasoning part during replay", {
-                provider: providerName,
-                messageIndex,
-                reason,
-              }),
-            );
-          },
-        });
-        Effect.runFork(
-          this.logger.debug(
-            `[LLM Timing] Message conversion (${options.messages.length} messages) took ${Date.now() - messageConversionStart}ms`,
-          ),
         );
 
         const generateTextStart = Date.now();
@@ -3245,30 +3292,10 @@ class AISDKService implements LLMService {
           providerOptions,
         );
 
-        // Message conversion timing
-        const messageConversionStart = Date.now();
-        const resolvedAttachments = await resolveAttachments(
-          options.messages,
+        const coreMessages = await this.convertRequestMessages(
+          options,
           providerName,
           effectiveLLMConfig,
-          this.logger,
-        );
-        const coreMessages = toCoreMessages(options.messages, providerName, resolvedAttachments, {
-          modelName: options.model,
-          onReasoningPartSkipped: ({ messageIndex, reason }) => {
-            Effect.runFork(
-              this.logger.debug("Skipped stored reasoning part during replay", {
-                provider: providerName,
-                messageIndex,
-                reason,
-              }),
-            );
-          },
-        });
-        Effect.runFork(
-          this.logger.debug(
-            `[LLM Timing] Message conversion (${options.messages.length} messages) took ${Date.now() - messageConversionStart}ms`,
-          ),
         );
 
         return {

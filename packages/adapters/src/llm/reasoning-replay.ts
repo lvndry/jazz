@@ -44,6 +44,14 @@ export function isDeepSeekLegacyModel(modelName: string | undefined): boolean {
 }
 
 /**
+ * vLLM hands each assistant message's `reasoning_content` to the model's chat template, which
+ * decides how much of it to render: Qwen3 templates keep only the current tool loop's, and
+ * Qwen4 keeps every turn's by default (`preserve_thinking`). Replaying all of it lets the
+ * template choose; holding it back renders every earlier turn as having had no thoughts.
+ */
+const VLLM_POLICY: ReasoningReplayPolicy = { scope: "all-turns", textRequired: true };
+
+/**
  * DeepSeek V4 and later expect `reasoning_content` on every assistant message, so reasoning
  * from earlier turns is replayed. Legacy ids only read it inside the current turn's tool loop.
  */
@@ -60,6 +68,9 @@ export function resolveReasoningReplay(
   }
   if (normalized === "moonshotai") {
     return MOONSHOT_POLICY;
+  }
+  if (normalized === "vllm") {
+    return VLLM_POLICY;
   }
   if (normalized === "deepseek") {
     return {

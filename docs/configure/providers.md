@@ -299,6 +299,8 @@ To also tell the model how hard to think, list the effort names its template acc
 
 `high` then sends `reasoning_effort: "xhigh"` with a 16,384-token budget. vLLM takes the effort as top-level `reasoning_effort`; llama.cpp (`llamacpp.chat.reasoning-budget-tokens`) takes it in `chat_template_kwargs.reasoning_effort`. Find the accepted names in the model's `chat_template.jinja`.
 
+On vLLM, Jazz also sends each earlier assistant message's reasoning back as `reasoning_content`, and the model's chat template decides how much of it the model sees: Qwen3 templates keep the reasoning of the current tool loop, and Qwen4 keeps every turn's. llama.cpp ignores reasoning sent back, so Jazz does not send it there.
+
 ## SGLang
 
 Use the `sglang` provider for an SGLang server. The default base URL is `http://127.0.0.1:30000/v1`. On first use, `jazz agent create` asks for the address and saves `llm.sglang.base_url`; `SGLANG_BASE_URL` and `/settings` → **Model providers** in the `jazz` home screen also work. Jazz discovers current IDs from `/v1/models`, selecting the sole model automatically or offering a picker for multiple IDs such as loaded LoRA adapters. It keeps the saved ID if still served, and a request for an ID the listing does not have makes it list the server again — at most once per 30 s. It also reads the live `max_model_len` for context accounting; a LoRA card without a length inherits its listed base model's length.
