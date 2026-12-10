@@ -755,6 +755,12 @@ export function resolveOllamaToolSupport(
 const NIM_NON_CHAT_MODEL_ID =
   /(?:embed|rerank|retriever|nemoguard|content-safety|safety-guard|reward|nemotron-parse|detector|nvclip)/;
 
+/**
+ * Nodecode's `/v1/models` also lists image generation (`kind: "image"`) and the JSON-only
+ * decision classifier (`nodecode-decide-*`), which rejects plain conversation prompts.
+ */
+const NODECODE_NON_CONVERSATIONAL_MODEL_ID = /^nodecode-decide-/;
+
 const LIST_EXTRACTORS: Partial<Record<ProviderName, (data: unknown) => RawModelEntry[]>> = {
   openrouter: (data: unknown) => {
     const response = data as { data?: OpenRouterModel[] };
@@ -834,6 +840,30 @@ const LIST_EXTRACTORS: Partial<Record<ProviderName, (data: unknown) => RawModelE
       displayName: model.id,
       // no fallback; models.dev or defaults
     }));
+  },
+  nodecode: (data: unknown) => {
+    const response = data as {
+      data?: {
+        id: string;
+        name?: string;
+        kind?: string;
+        context_length?: number | null;
+      }[];
+    };
+    return (response.data ?? [])
+      .filter(
+        (model) =>
+          (model.kind === undefined || model.kind === "chat") &&
+          !NODECODE_NON_CONVERSATIONAL_MODEL_ID.test(model.id),
+      )
+      .map((model) => ({
+        id: model.id,
+        displayName: model.name ?? model.id,
+        fallback: {
+          contextWindow: model.context_length ?? DEFAULT_CONTEXT_WINDOW,
+          supportsTools: true,
+        },
+      }));
   },
   nvidia: (data: unknown) => {
     const response = data as { data?: { id: string }[] };

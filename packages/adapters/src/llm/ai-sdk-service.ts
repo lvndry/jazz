@@ -1046,6 +1046,10 @@ function getConfiguredProviders(
       providers.push({ name: "moonshotai", apiKey: llmConfig.moonshotai.api_key });
       addedProviders.add("moonshotai");
     }
+    if (llmConfig.nodecode?.api_key) {
+      providers.push({ name: "nodecode", apiKey: llmConfig.nodecode.api_key });
+      addedProviders.add("nodecode");
+    }
     if (llmConfig.nvidia?.api_key) {
       providers.push({ name: "nvidia", apiKey: llmConfig.nvidia.api_key });
       addedProviders.add("nvidia");
@@ -1431,6 +1435,18 @@ function selectModel(
         fetch: llmFetch,
       });
       model = orcarouter(modelId);
+      break;
+    }
+    case "nodecode": {
+      const apiKey = resolveApiKey("nodecode");
+      const nodecode = createOpenAICompatible({
+        name: "nodecode",
+        baseURL: "https://api.nodecode.ai/v1",
+        includeUsage: true,
+        ...(apiKey ? { headers: { Authorization: `Bearer ${apiKey}` } } : {}),
+        fetch: llmFetch,
+      });
+      model = nodecode(modelId);
       break;
     }
     case "nvidia": {

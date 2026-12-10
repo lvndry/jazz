@@ -41,6 +41,7 @@ export const AVAILABLE_PROVIDERS = [
   "minimax",
   "mistral",
   "moonshotai",
+  "nodecode",
   "nvidia",
   "ollama",
   "orcarouter",

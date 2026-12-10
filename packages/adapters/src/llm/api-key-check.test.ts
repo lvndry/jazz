@@ -35,7 +35,23 @@ describe("checkApiKey", () => {
     });
     await checkApiKey("openai", "sk-1", recording);
     await checkApiKey("anthropic", "sk-2", recording);
+    await checkApiKey("nodecode", "sk-nc-3", recording);
     expect(seen[0]?.["Authorization"]).toBe("Bearer sk-1");
     expect(seen[1]?.["x-api-key"]).toBe("sk-2");
+    expect(seen[2]?.["Authorization"]).toBe("Bearer sk-nc-3");
+  });
+
+  it("checks Nodecode keys against /v1/models", async () => {
+    const urls: string[] = [];
+    const recording = fakeFetch(async (url: string) => {
+      urls.push(url);
+      return new Response("{}", { status: urls.length === 1 ? 200 : 401 });
+    });
+    expect(await checkApiKey("nodecode", "sk-nc-good", recording)).toBe("accepted");
+    expect(await checkApiKey("nodecode", "sk-nc-bad", recording)).toBe("rejected");
+    expect(urls).toEqual([
+      "https://api.nodecode.ai/v1/models",
+      "https://api.nodecode.ai/v1/models",
+    ]);
   });
 });

@@ -38,6 +38,7 @@ const PROVIDER_ORIGINS: Partial<Record<ProviderName, string>> = {
   fireworks: "https://api.fireworks.ai",
   groq: "https://api.groq.com",
   mistral: "https://api.mistral.ai",
+  nodecode: "https://api.nodecode.ai",
   orcarouter: "https://api.orcarouter.ai",
   refuseless: "https://api.refuseless.com",
   togetherai: "https://api.together.xyz",

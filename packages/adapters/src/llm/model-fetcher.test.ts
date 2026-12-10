@@ -178,6 +178,50 @@ describe("ModelFetcher", () => {
     ]);
   });
 
+  it("lists Nodecode chat models and skips non-conversational entries", async () => {
+    global.fetch = fakeFetch(
+      mock(() =>
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              data: [
+                {
+                  id: "nodecode-cyber-v1",
+                  name: "Cyber v1 (security model)",
+                  kind: "chat",
+                  context_length: 1_048_576,
+                },
+                {
+                  id: "nodecode-decide-v1",
+                  name: "Decide v1 (classifier model)",
+                  kind: "chat",
+                  context_length: 32_768,
+                },
+                {
+                  id: "nodecode-image-v1",
+                  name: "Image v1 (image model)",
+                  kind: "image",
+                  context_length: null,
+                },
+              ],
+            }),
+        }),
+      ),
+    );
+
+    const models = await Effect.runPromise(
+      fetcher.fetchModels("nodecode", "https://api.nodecode.ai", "/v1/models", "sk-nc-test"),
+    );
+
+    expect(models.map((model) => model.id)).toEqual(["nodecode-cyber-v1"]);
+    expect(models[0]).toMatchObject({
+      displayName: "Cyber v1 (security model)",
+      contextWindow: 1_048_576,
+      supportsTools: true,
+    });
+  });
+
   it("reads Refuseless context and reasoning from the listing and reports no price", async () => {
     global.fetch = fakeFetch(
       mock(() =>

@@ -666,6 +666,108 @@ describe("AI SDK Service - Unit Tests", () => {
       }
     });
 
+    it("sends Nodecode chat requests to api.nodecode.ai with Bearer auth and reasoning_effort", async () => {
+      const requests: {
+        url: string;
+        authorization: string | null;
+        body: Record<string, unknown>;
+      }[] = [];
+      const original = globalThis.fetch;
+      globalThis.fetch = fakeFetch(async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const rawBody = typeof init?.body === "string" ? init.body : "{}";
+        requests.push({
+          url,
+          authorization: new Headers(init?.headers).get("authorization"),
+          body: JSON.parse(rawBody) as Record<string, unknown>,
+        });
+        return new Response(
+          JSON.stringify({
+            id: "chatcmpl-nodecode-1",
+            object: "chat.completion",
+            created: 0,
+            model: "nodecode-cyber-v1",
+            choices: [
+              {
+                index: 0,
+                message: { role: "assistant", content: "ok" },
+                finish_reason: "stop",
+              },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      });
+      try {
+        const testEffect = Effect.gen(function* () {
+          const llmService = yield* LLMServiceTag;
+          return yield* llmService.createChatCompletion("nodecode", {
+            model: "nodecode-cyber-v1",
+            messages: [{ role: "user", content: "hello" }],
+            reasoning: "disable",
+          });
+        });
+        const response = await runWithTestLayers(
+          testEffect,
+          createTestConfigLayer({ nodecode: { api_key: "sk-nc-test" } }),
+        );
+        expect(response.content).toBe("ok");
+        const chatRequest = requests.find((request) => request.url.includes("/chat/completions"));
+        expect(chatRequest?.url).toBe("https://api.nodecode.ai/v1/chat/completions");
+        expect(chatRequest?.authorization).toBe("Bearer sk-nc-test");
+        expect(chatRequest?.body["reasoning_effort"]).toBe("none");
+      } finally {
+        globalThis.fetch = original;
+      }
+    });
+
+    it("detects a Nodecode key from NODECODE_API_KEY and lists models with it", async () => {
+      const authorizationHeaders: (string | null)[] = [];
+      const originalFetch = global.fetch;
+      const savedKey = process.env["NODECODE_API_KEY"];
+      process.env["NODECODE_API_KEY"] = "sk-nc-from-env";
+      global.fetch = fakeFetch(
+        mock((_input: unknown, init?: { headers?: HeadersInit }) => {
+          authorizationHeaders.push(new Headers(init?.headers).get("authorization"));
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                data: [
+                  {
+                    id: "nodecode-cyber-v1",
+                    name: "Cyber v1 (security model)",
+                    kind: "chat",
+                    context_length: 1_048_576,
+                  },
+                ],
+              }),
+            ),
+          );
+        }),
+      );
+      try {
+        const provider = await runWithTestLayers(
+          Effect.gen(function* () {
+            const llmService = yield* LLMServiceTag;
+            return yield* llmService.getProvider("nodecode");
+          }),
+          createTestConfigLayer({ openai: { api_key: "sk-test" } }),
+        );
+        expect(authorizationHeaders).toEqual(["Bearer sk-nc-from-env"]);
+        expect(provider.supportedModels.map((model) => model.id)).toEqual(["nodecode-cyber-v1"]);
+        expect(provider.supportedModels.map((model) => model.contextWindow)).toEqual([1_048_576]);
+      } finally {
+        global.fetch = originalFetch;
+        if (savedKey === undefined) {
+          delete process.env["NODECODE_API_KEY"];
+        } else {
+          process.env["NODECODE_API_KEY"] = savedKey;
+        }
+      }
+    });
+
     it("should mark Ollama as configured even without API key", async () => {
       const testEffect = Effect.gen(function* () {
         const llmService = yield* LLMServiceTag;

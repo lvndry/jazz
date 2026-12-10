@@ -92,6 +92,18 @@ export const BUILTIN_MODEL_CAPABILITY_REGISTRY = {
       },
     },
   },
+  nodecode: {
+    models: {
+      "nodecode-cyber-v1": {
+        reasoning: {
+          kind: "effort",
+          efforts: ["low", "medium", "high", "max"],
+          canDisableReasoning: true,
+          transport: "openai-compatible.chat.reasoning-effort",
+        },
+      },
+    },
+  },
   ollama: {
     default: {
       reasoning: {
@@ -145,6 +157,7 @@ const OPENAI_COMPATIBLE_CHAT_PROVIDERS: ReadonlySet<ProviderName> = new Set([
   "llamacpp",
   "vllm",
   "sglang",
+  "nodecode",
   "nvidia",
   "orcarouter",
   "refuseless",
