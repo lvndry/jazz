@@ -238,7 +238,7 @@ Use `--jinja` when the model should call tools. Jazz reads `/props` for context 
 
 ## vLLM
 
-Use the separate `vllm` provider for a vLLM server. Its default base URL is `http://127.0.0.1:8000/v1`. On first use, `jazz agent create` asks for the address and saves `llm.vllm.base_url`; you can also set `VLLM_BASE_URL` or use `/settings` → **Model providers** in the `jazz` home screen. Jazz reads `/v1/models`: it selects the sole served ID automatically, or asks you to choose when the server lists several. On each run, Jazz refreshes the model list and uses the saved ID while it is still listed; if it disappears, Jazz uses the first live ID and its context window. Configure `llm.vllm.api_key` or `VLLM_API_KEY` if the server uses `--api-key`; an authorization error during agent creation prompts for the key.
+Use the separate `vllm` provider for a vLLM server. Its default base URL is `http://127.0.0.1:8000/v1`. On first use, `jazz agent create` asks for the address and saves `llm.vllm.base_url`; you can also set `VLLM_BASE_URL` or use `/settings` → **Model providers** in the `jazz` home screen. Jazz reads `/v1/models`: it selects the sole served ID automatically, or asks you to choose when the server lists several. It uses the saved ID while it is still listed, and a request for an ID the listing does not have makes Jazz list the server again — at most once per 30 s — which is how a server that swaps its model while Jazz runs is picked up. Configure `llm.vllm.api_key` or `VLLM_API_KEY` if the server uses `--api-key`; an authorization error during agent creation prompts for the key.
 
 ```bash
 vllm serve <model> --port 8000
@@ -289,7 +289,7 @@ To also tell the model how hard to think, list the effort names its template acc
 
 ## SGLang
 
-Use the `sglang` provider for an SGLang server. The default base URL is `http://127.0.0.1:30000/v1`. On first use, `jazz agent create` asks for the address and saves `llm.sglang.base_url`; `SGLANG_BASE_URL` and `/settings` → **Model providers** in the `jazz` home screen also work. Jazz discovers current IDs from `/v1/models`, selecting the sole model automatically or offering a picker for multiple IDs such as loaded LoRA adapters. At the start of each run it keeps the saved ID if still served, otherwise uses the first current ID. It also reads the live `max_model_len` for context accounting; a LoRA card without a length inherits its listed base model's length.
+Use the `sglang` provider for an SGLang server. The default base URL is `http://127.0.0.1:30000/v1`. On first use, `jazz agent create` asks for the address and saves `llm.sglang.base_url`; `SGLANG_BASE_URL` and `/settings` → **Model providers** in the `jazz` home screen also work. Jazz discovers current IDs from `/v1/models`, selecting the sole model automatically or offering a picker for multiple IDs such as loaded LoRA adapters. It keeps the saved ID if still served, and a request for an ID the listing does not have makes it list the server again — at most once per 30 s. It also reads the live `max_model_len` for context accounting; a LoRA card without a length inherits its listed base model's length.
 
 ```bash
 python -m sglang.launch_server --model-path <model> --port 30000
