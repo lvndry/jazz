@@ -25,6 +25,7 @@ export const LLM_PROVIDER_ENV_VARS: Record<string, string> = {
   minimax: "MINIMAX_API_KEY",
   mistral: "MISTRAL_API_KEY",
   moonshotai: "MOONSHOT_API_KEY",
+  nodecode: "NODECODE_API_KEY",
   nvidia: "NVIDIA_API_KEY",
   ollama: "OLLAMA_API_KEY",
   openai: "OPENAI_API_KEY",

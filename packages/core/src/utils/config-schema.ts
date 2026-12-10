@@ -337,6 +337,7 @@ const llmShape = {
   minimax: apiKeyOnly,
   mistral: apiKeyOnly,
   moonshotai: apiKeyOnly,
+  nodecode: apiKeyOnly,
   nvidia: apiKeyOnly,
   ollama: z
     .strictObject({

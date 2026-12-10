@@ -76,6 +76,11 @@ export const PROVIDER_MODELS: Record<ProviderName, ModelSource> = {
   minimax: { type: "models-dev" },
   mistral: { type: "models-dev" },
   moonshotai: { type: "models-dev" },
+  nodecode: {
+    type: "dynamic",
+    endpointPath: "/v1/models",
+    defaultBaseUrl: "https://api.nodecode.ai",
+  },
   nvidia: {
     type: "dynamic",
     endpointPath: "/v1/models",

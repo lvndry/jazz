@@ -232,4 +232,25 @@ describe("resolveModelCapabilities", () => {
     expect(result.supportsTools).toBeUndefined();
     expect(result.source.tools).toBe("unknown");
   });
+
+  test("resolves the built-in reasoning control for nodecode-cyber-v1 only", () => {
+    const cyber = resolveModelCapabilities({
+      provider: "nodecode",
+      modelId: "nodecode-cyber-v1",
+    });
+    expect(cyber.reasoning).toEqual({
+      kind: "effort",
+      efforts: ["low", "medium", "high", "max"],
+      canDisableReasoning: true,
+      transport: "openai-compatible.chat.reasoning-effort",
+    });
+    expect(cyber.source.reasoning).toBe("builtin-model");
+
+    const other = resolveModelCapabilities({
+      provider: "nodecode",
+      modelId: "nodecode-future-v2",
+    });
+    expect(other.reasoning).toEqual({ kind: "unknown" });
+    expect(other.source.reasoning).toBe("unknown");
+  });
 });

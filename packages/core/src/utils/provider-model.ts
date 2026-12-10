@@ -21,6 +21,7 @@ const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   minimax: "MiniMax",
   mistral: "Mistral",
   moonshotai: "Moonshot AI",
+  nodecode: "Nodecode",
   nvidia: "NVIDIA NIM",
   ollama: "Ollama",
   openai: "OpenAI",
