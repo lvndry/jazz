@@ -13,7 +13,7 @@ obligation names its source and its test, and anything Jazz does not enforce is 
 Source:
 [`stream-processor.ts`](../../packages/adapters/src/llm/stream-processor.ts) ·
 [`ai-sdk-service.ts`](../../packages/adapters/src/llm/ai-sdk-service.ts) ·
-[`reasoning-replay.ts`](../../packages/adapters/src/llm/reasoning-replay.ts) ·
+[`reasoning-replay.ts`](../../packages/core/src/types/reasoning-replay.ts) ·
 [`reasoning-parts.ts`](../../packages/adapters/src/llm/reasoning-parts.ts) ·
 [`tool-call-parts.ts`](../../packages/adapters/src/llm/tool-call-parts.ts) ·
 [`llm-error.ts`](../../packages/core/src/utils/llm-error.ts) ·
@@ -138,6 +138,7 @@ Replayed on the next request by `resolveReasoningReplay(provider, model)`:
 | `moonshotai`                     | `current-turn` | yes           |
 | `deepseek`, V4 and later ids     | `all-turns`    | yes           |
 | `deepseek`, legacy ids           | `current-turn` | yes           |
+| `vllm`                           | `all-turns`    | yes           |
 | every other provider             | `none`         | no            |
 
 `current-turn` means assistant messages after the last non-ephemeral user message, which is
@@ -145,6 +146,10 @@ the in-flight tool loop. A stored part is replayed only when its `provider` equa
 provider, so switching providers mid-conversation drops the old provider's reasoning rather
 than sending it to a provider that cannot read it. A malformed stored part is skipped and
 logged with a reason, never sent.
+
+Context accounting reads the same rules: `TokenCounter` counts the replayed reasoning text on
+exactly the messages `replayedReasoningMessageIndices` returns, and includes it when calibrating
+against the provider's reported prompt tokens.
 
 ## Error paths
 

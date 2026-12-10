@@ -1102,6 +1102,41 @@ describe("AI SDK Service - Unit Tests", () => {
       }
     });
 
+    it("sends reasoning from earlier turns as reasoning_content on the wire", async () => {
+      const recorded = fakeVllmServer({ servedModel: "qwen4-35b-a3b" });
+      try {
+        await runWithTestLayers(
+          Effect.gen(function* () {
+            const llm = yield* LLMServiceTag;
+            return yield* llm.createChatCompletion("vllm", {
+              model: "qwen4-35b-a3b",
+              messages: [
+                { role: "user", content: "What is the weather in Lyon?" },
+                {
+                  role: "assistant",
+                  content: "Sunny.",
+                  reasoning_parts: [
+                    { text: "Lyon is in France.", provider: "vllm" },
+                    { text: "from another provider", provider: "ollama" },
+                  ],
+                },
+                { role: "user", content: "And tomorrow?" },
+              ],
+            });
+          }),
+          createTestConfigLayer({ vllm: { base_url: "http://vllm.test/v1" } }),
+        );
+
+        const sentMessages = recorded.chatBodies[0]?.["messages"] as Array<Record<string, unknown>>;
+        expect(sentMessages.find((message) => message["role"] === "assistant")).toMatchObject({
+          content: "Sunny.",
+          reasoning_content: "Lyon is in France.",
+        });
+      } finally {
+        globalThis.fetch = actualFetch;
+      }
+    });
+
     it("lists the server again at most once per interval for a model it does not serve", async () => {
       const recorded = fakeVllmServer({ servedModel: "qwen4-35b-a3b" });
       const startedAt = Date.now();
@@ -3219,18 +3254,6 @@ describe("toCoreMessages - reasoning replay capability", () => {
     });
 
     expect(assistantTypes(result, 1)).toEqual(["reasoning", "tool-call"]);
-  });
-
-  it("replays vLLM reasoning from earlier turns as reasoning_content text", () => {
-    const messages = [
-      ...toolLoop("vllm"),
-      { role: "assistant" as const, content: "done" },
-      { role: "user" as const, content: "next" },
-    ];
-    const result = toCoreMessages(messages, "vllm", undefined, { modelName: "qwen4-35b-a3b" });
-
-    const content = result[1]?.content as Array<{ type: string; text?: string }>;
-    expect(content[0]).toEqual({ type: "reasoning", text: "step one reasoning" });
   });
 
   it("does not replay reasoning another provider produced on vLLM", () => {

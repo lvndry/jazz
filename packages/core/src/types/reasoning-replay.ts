@@ -1,3 +1,5 @@
+import type { StoredReasoningPart } from "./message";
+
 /**
  * How a provider's wire format treats reasoning that Jazz stored from earlier assistant
  * messages.
@@ -79,4 +81,76 @@ export function resolveReasoningReplay(
     };
   }
   return NO_REPLAY;
+}
+
+/**
+ * Index of the last user message that starts a turn, or -1. An ephemeral nudge (context, budget,
+ * cost, time pressure) rides as a trailing user message but does not start a new turn: counting
+ * it would put every assistant message of the in-flight tool loop before the turn and drop its
+ * reasoning from a `current-turn` replay.
+ */
+export function currentTurnStartIndex(
+  messages: ReadonlyArray<{ readonly role: string; readonly kind?: string }>,
+): number {
+  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex--) {
+    const message = messages[messageIndex];
+    if (message?.role === "user" && message.kind !== "ephemeral") {
+      return messageIndex;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Indices of the assistant messages whose stored reasoning a request to `providerName` replays.
+ * Request conversion and context accounting both read this, so the tokens Jazz budgets for are
+ * the tokens it sends.
+ */
+export function replayedReasoningMessageIndices(
+  messages: ReadonlyArray<{ readonly role: string; readonly kind?: string }>,
+  providerName: string | undefined,
+  modelName: string | undefined,
+): ReadonlySet<number> {
+  const policy = resolveReasoningReplay(providerName, modelName);
+  const indices = new Set<number>();
+  if (policy.scope === "none") {
+    return indices;
+  }
+  const turnStart = policy.scope === "current-turn" ? currentTurnStartIndex(messages) : -1;
+  for (let messageIndex = turnStart + 1; messageIndex < messages.length; messageIndex++) {
+    if (messages[messageIndex]?.role === "assistant") {
+      indices.add(messageIndex);
+    }
+  }
+  return indices;
+}
+
+/**
+ * The reasoning text of a message's stored parts that `providerName` produced: the text a replay
+ * to that provider sends. Parts from another provider are never replayed to this one.
+ */
+export function replayableReasoningText(
+  message: { readonly reasoning_parts?: ReadonlyArray<StoredReasoningPart> },
+  providerName: string,
+): string {
+  const parts = message.reasoning_parts;
+  if (!Array.isArray(parts)) {
+    return "";
+  }
+  const normalizedProviderName = providerName.toLowerCase();
+  let text = "";
+  for (const part of parts as ReadonlyArray<unknown>) {
+    if (typeof part !== "object" || part === null) {
+      continue;
+    }
+    const { provider, text: partText } = part as Record<string, unknown>;
+    if (
+      typeof provider === "string" &&
+      provider.toLowerCase() === normalizedProviderName &&
+      typeof partText === "string"
+    ) {
+      text += partText;
+    }
+  }
+  return text;
 }

@@ -77,6 +77,10 @@ import {
   type ReasoningControlSurface,
   type ReasoningSelection,
 } from "@jazz/core/types/model-capabilities";
+import {
+  replayedReasoningMessageIndices,
+  resolveReasoningReplay,
+} from "@jazz/core/types/reasoning-replay";
 import { toError } from "@jazz/core/utils/errors";
 import { isRecord } from "@jazz/core/utils/is-record";
 import { safeParseJson } from "@jazz/core/utils/json";
@@ -162,7 +166,6 @@ import {
 } from "./models";
 import { selectParser } from "./reasoning";
 import { extractReasoningParts } from "./reasoning-parts";
-import { resolveReasoningReplay } from "./reasoning-replay";
 import { orcaRouterResponseCostUSD, routerBilledCostUSD } from "./router-cost";
 import {
   FIRST_CONTENT_TIMEOUT_MS,
@@ -477,18 +480,6 @@ export function toCoreMessages(
   resolvedAttachments?: ResolvedAttachments,
   conversionOptions?: ToCoreMessagesOptions,
 ): ModelMessage[] {
-  // An ephemeral nudge (context, budget, cost, time pressure) rides as a trailing user message
-  // but does not start a new turn. Counting it would put every reasoning part of the current
-  // tool loop "before the last user message" and drop it from the replay.
-  let lastUserMessageIndex = -1;
-  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex--) {
-    const message = messages[messageIndex];
-    if (message?.role === "user" && message.kind !== "ephemeral") {
-      lastUserMessageIndex = messageIndex;
-      break;
-    }
-  }
-
   // Aging an attachment out rewrites an earlier message, which moves the prompt-cache
   // breakpoint and costs one cache miss. That happens once per attachment and buys its tokens
   // back on every subsequent turn.
@@ -496,6 +487,11 @@ export function toCoreMessages(
 
   const normalizedProviderName = providerName?.toLowerCase();
   const reasoningReplay = resolveReasoningReplay(providerName, conversionOptions?.modelName);
+  const replayedReasoningIndices = replayedReasoningMessageIndices(
+    messages,
+    providerName,
+    conversionOptions?.modelName,
+  );
 
   const systemSplit = splitSystemPrompt(messages[0], normalizedProviderName);
   let liveSystemMessage: SystemModelMessage | undefined;
@@ -585,13 +581,10 @@ export function toCoreMessages(
         | ToolCallPart
       > = [];
 
-      const replayScopeIncludesMessage =
-        reasoningReplay.scope === "all-turns" ||
-        (reasoningReplay.scope === "current-turn" && messageIndex > lastUserMessageIndex);
       if (
         Array.isArray(message.reasoning_parts) &&
         normalizedProviderName &&
-        replayScopeIncludesMessage
+        replayedReasoningIndices.has(messageIndex)
       ) {
         const skip = (reason: ReasoningPartSkipReason) =>
           conversionOptions?.onReasoningPartSkipped?.({ messageIndex, reason });
