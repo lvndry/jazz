@@ -516,6 +516,27 @@ describe("TokenCounter — replayed reasoning", () => {
     );
   });
 
+  it("counts a single message's reasoning only when the caller says it is sent", () => {
+    const counter = new TokenCounter();
+    const message = thinkingAssistant("vllm");
+    const textOnly = counter.countMessage(message, vllmHint);
+
+    expect(textOnly).toBe(counter.countMessage({ role: "assistant", content: "Sunny." }, vllmHint));
+    expect(counter.countMessage(message, vllmHint, { includeReplayedReasoning: true })).toBe(
+      textOnly + counter.countText(reasoning, vllmHint),
+    );
+  });
+
+  it("counts only the current tool loop's reasoning for a vLLM model other than Qwen4", () => {
+    const counter = new TokenCounter();
+    const qwen3Hint: ModelHint = { provider: "vllm", modelId: "qwen3.8-27b" };
+    const messages = conversation("vllm");
+
+    expect(counter.countMessages(messages, qwen3Hint)).toBe(
+      counter.countMessages(withoutReasoning(messages), qwen3Hint),
+    );
+  });
+
   it("calibrates against the replayed reasoning the provider counted", () => {
     const counter = new TokenCounter();
     const messages = conversation("vllm");

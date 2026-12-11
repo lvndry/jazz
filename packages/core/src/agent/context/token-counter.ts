@@ -40,7 +40,6 @@ import type { ChatMessage } from "@/core/types/message";
 import {
   replayableReasoningText,
   replayedReasoningMessageIndices,
-  resolveReasoningReplay,
 } from "@/core/types/reasoning-replay";
 import { estimateAttachmentsTokens } from "./attachment-tokens";
 
@@ -373,16 +372,23 @@ export class TokenCounter {
    * Count tokens in a single ChatMessage (content + tool calls + overhead).
    * Memoized per (message reference, model).
    */
-  countMessage(msg: ChatMessage, hint: ModelHint): number {
-    // Attachments and stored reasoning are priced as if sent, which is right for a message
-    // considered on its own. `countMessages` overrides this for attachments that have aged out
-    // of the inline window and reasoning outside the provider's replay scope: it is the only
-    // caller that knows a message's position.
-    const replaysReasoning = resolveReasoningReplay(hint.provider, hint.modelId).scope !== "none";
+  countMessage(
+    msg: ChatMessage,
+    hint: ModelHint,
+    options?: { readonly includeReplayedReasoning?: boolean },
+  ): number {
+    // Attachments are priced as if sent, which is right for a message considered on its own.
+    // `countMessages` overrides this for messages whose attachments have aged out of the
+    // inline window — it is the only caller that knows a message's position.
+    //
+    // Stored reasoning is counted only when the caller says this message's reasoning is sent:
+    // whether it is depends on where the message sits in the request
+    // (`replayedReasoningMessageIndices`), and most callers count messages that are never sent
+    // with their reasoning, such as summarizer input.
     return (
       this.countMessageText(msg, hint) +
       estimateAttachmentsTokens(msg.attachments) +
-      (replaysReasoning ? this.countReplayedReasoning(msg, hint) : 0)
+      (options?.includeReplayedReasoning === true ? this.countReplayedReasoning(msg, hint) : 0)
     );
   }
 

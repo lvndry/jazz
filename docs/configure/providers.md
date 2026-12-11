@@ -299,7 +299,7 @@ To also tell the model how hard to think, list the effort names its template acc
 
 `high` then sends `reasoning_effort: "xhigh"` with a 16,384-token budget. vLLM takes the effort as top-level `reasoning_effort`; llama.cpp (`llamacpp.chat.reasoning-budget-tokens`) takes it in `chat_template_kwargs.reasoning_effort`. Find the accepted names in the model's `chat_template.jinja`.
 
-On vLLM, Jazz also sends each earlier assistant message's reasoning back as `reasoning_content`, and the model's chat template decides how much of it the model sees: Qwen3 templates keep the reasoning of the current tool loop, and Qwen4 keeps every turn's. llama.cpp ignores reasoning sent back, so Jazz does not send it there.
+On vLLM, Jazz also sends reasoning from earlier assistant messages back as `reasoning_content`. For most models it sends the reasoning of the current tool loop, the part Qwen3-style templates render. For Qwen4 model ids, such as `qwen4-35b-a3b`, it sends every turn's, because Qwen4 keeps all of it in the prompt by default. llama.cpp ignores reasoning sent back, so Jazz does not send it there.
 
 ## SGLang
 

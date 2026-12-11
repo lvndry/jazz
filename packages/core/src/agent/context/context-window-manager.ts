@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import type { AgentConfigService } from "@/core/interfaces/agent-config";
 import type { LoggerService } from "@/core/interfaces/logger";
 import type { ChatMessage, ConversationMessages } from "@/core/types/message";
+import { replayedReasoningMessageIndices } from "@/core/types/reasoning-replay";
 import { carryEgressTaint } from "../execution/egress-taint";
 import { carryUnlockedToolNames } from "../tools/unlocked-tools";
 import { DEFAULT_TOKEN_COUNTER, type ModelHint, type TokenCounter } from "./token-counter";
@@ -256,12 +257,21 @@ export class ContextWindowManager {
     }
 
     // Step 3: Calculate tokens for system message and protected zone
+    const replayedReasoningIndices = replayedReasoningMessageIndices(
+      messages,
+      this.modelHint.provider,
+      this.modelHint.modelId,
+    );
+    const countAt = (msg: ChatMessage, messageIndex: number): number =>
+      this.counter.countMessage(msg, this.modelHint, {
+        includeReplayedReasoning: replayedReasoningIndices.has(messageIndex),
+      });
     const systemTokens = this.counter.countMessage(messages[0], this.modelHint) + overheadTokens;
     let protectedTokens = 0;
     for (const idx of protectedIndices) {
       const msg = messages[idx];
       if (msg) {
-        protectedTokens += this.counter.countMessage(msg, this.modelHint);
+        protectedTokens += countAt(msg, idx);
       }
     }
 
@@ -275,7 +285,7 @@ export class ContextWindowManager {
         continue;
       }
 
-      const tokens = this.counter.countMessage(msg, this.modelHint);
+      const tokens = countAt(msg, messageIndex);
 
       if (accumulatedTokens + tokens > budgetTokens) {
         break;

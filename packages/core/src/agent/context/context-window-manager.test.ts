@@ -6,6 +6,7 @@ import type { ChatMessage, ConversationMessages } from "../../types/message";
 import { createEgressTaint } from "../execution/egress-taint";
 import { collectUnlockedToolNames } from "../tools/unlocked-tools";
 import { ContextWindowManager } from "./context-window-manager";
+import { TokenCounter } from "./token-counter";
 
 const mockLogger = {
   debug: () => Effect.void,
@@ -214,6 +215,32 @@ describe("ContextWindowManager", () => {
 
       expect(result.messages[0].content).toBe("important system prompt");
       expect(result.messages[0].role).toBe("system");
+    });
+
+    it("does not charge an earlier turn for reasoning the request leaves out", async () => {
+      const manager = new ContextWindowManager({
+        maxTokens: 500,
+        protectedRecentTurns: 1,
+        tokenCounter: new TokenCounter(),
+        modelHint: { provider: "anthropic", modelId: "claude-opus-4-6" },
+      });
+      const thinkingAnswer = makeMessage("assistant", "Sunny.", {
+        reasoning_parts: [{ text: "r".repeat(35_000), provider: "anthropic" }],
+      });
+      const messages: ConversationMessages = [
+        makeMessage("system", "sys"),
+        makeMessage("user", "o".repeat(3_500)),
+        thinkingAnswer,
+        makeMessage("user", "recent"),
+        makeMessage("assistant", "recent answer"),
+      ] as ConversationMessages;
+
+      const result = await Effect.runPromise(
+        manager.trim(messages, mockLogger, "agent-1", "conv-1").pipe(Effect.provide(TestLayer)),
+      );
+
+      expect(result.result?.messagesRemoved).toBe(1);
+      expect(result.messages).toContain(thinkingAnswer);
     });
 
     it("keeps the compaction summary, its continuation and a pinned task however old", async () => {

@@ -138,7 +138,8 @@ Replayed on the next request by `resolveReasoningReplay(provider, model)`:
 | `moonshotai`                     | `current-turn` | yes           |
 | `deepseek`, V4 and later ids     | `all-turns`    | yes           |
 | `deepseek`, legacy ids           | `current-turn` | yes           |
-| `vllm`                           | `all-turns`    | yes           |
+| `vllm`, Qwen4 ids                | `all-turns`    | yes           |
+| `vllm`, other ids                | `current-turn` | yes           |
 | every other provider             | `none`         | no            |
 
 `current-turn` means assistant messages after the last non-ephemeral user message, which is

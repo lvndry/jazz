@@ -46,12 +46,26 @@ export function isDeepSeekLegacyModel(modelName: string | undefined): boolean {
 }
 
 /**
- * vLLM hands each assistant message's `reasoning_content` to the model's chat template, which
- * decides how much of it to render: Qwen3 templates keep only the current tool loop's, and
- * Qwen4 keeps every turn's by default (`preserve_thinking`). Replaying all of it lets the
- * template choose; holding it back renders every earlier turn as having had no thoughts.
+ * Qwen4 model ids, including served names such as `qwen4-35b-a3b` and repository ids such as
+ * `Qwen/Qwen4-35B-A3B`. Qwen4 renders the reasoning of every earlier turn by default
+ * (`preserve_thinking`).
  */
-const VLLM_POLICY: ReasoningReplayPolicy = { scope: "all-turns", textRequired: true };
+const QWEN4_MODEL_PATTERN = /qwen-?4(?=[-_.:/]|$)/i;
+
+export function isQwen4Model(modelName: string | undefined): boolean {
+  return QWEN4_MODEL_PATTERN.test(modelName ?? "");
+}
+
+/**
+ * vLLM hands each assistant message's `reasoning_content` to the model's chat template, and the
+ * template decides what the model sees. Qwen3-style templates render only the current tool
+ * loop's reasoning, so that is what Jazz sends and counts for any model; Qwen4 renders every
+ * turn's, so it gets all of it. Sending reasoning a template drops would still be counted
+ * against the context window.
+ */
+function vllmReplayPolicy(modelName: string | undefined): ReasoningReplayPolicy {
+  return { scope: isQwen4Model(modelName) ? "all-turns" : "current-turn", textRequired: true };
+}
 
 /**
  * DeepSeek V4 and later expect `reasoning_content` on every assistant message, so reasoning
@@ -72,7 +86,7 @@ export function resolveReasoningReplay(
     return MOONSHOT_POLICY;
   }
   if (normalized === "vllm") {
-    return VLLM_POLICY;
+    return vllmReplayPolicy(modelName);
   }
   if (normalized === "deepseek") {
     return {
