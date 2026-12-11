@@ -77,6 +77,10 @@ import {
   type ReasoningControlSurface,
   type ReasoningSelection,
 } from "@jazz/core/types/model-capabilities";
+import {
+  replayedReasoningMessageIndices,
+  resolveReasoningReplay,
+} from "@jazz/core/types/reasoning-replay";
 import { toError } from "@jazz/core/utils/errors";
 import { isRecord } from "@jazz/core/utils/is-record";
 import { safeParseJson } from "@jazz/core/utils/json";
@@ -162,7 +166,6 @@ import {
 } from "./models";
 import { selectParser } from "./reasoning";
 import { extractReasoningParts } from "./reasoning-parts";
-import { resolveReasoningReplay } from "./reasoning-replay";
 import { orcaRouterResponseCostUSD, routerBilledCostUSD } from "./router-cost";
 import {
   FIRST_CONTENT_TIMEOUT_MS,
@@ -431,6 +434,27 @@ export interface ToCoreMessagesOptions {
   }) => void;
 }
 
+/** How many reasoning parts, and how many characters of them, a converted request carries. */
+function summarizeReplayedReasoning(messages: ReadonlyArray<ModelMessage>): {
+  readonly parts: number;
+  readonly characters: number;
+} {
+  let parts = 0;
+  let characters = 0;
+  for (const message of messages) {
+    if (message.role !== "assistant" || !Array.isArray(message.content)) {
+      continue;
+    }
+    for (const part of message.content) {
+      if (part.type === "reasoning") {
+        parts += 1;
+        characters += part.text.length;
+      }
+    }
+  }
+  return { parts, characters };
+}
+
 export function toCoreMessages(
   messages: ReadonlyArray<{
     role: "system" | "user" | "assistant" | "tool";
@@ -456,18 +480,6 @@ export function toCoreMessages(
   resolvedAttachments?: ResolvedAttachments,
   conversionOptions?: ToCoreMessagesOptions,
 ): ModelMessage[] {
-  // An ephemeral nudge (context, budget, cost, time pressure) rides as a trailing user message
-  // but does not start a new turn. Counting it would put every reasoning part of the current
-  // tool loop "before the last user message" and drop it from the replay.
-  let lastUserMessageIndex = -1;
-  for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex--) {
-    const message = messages[messageIndex];
-    if (message?.role === "user" && message.kind !== "ephemeral") {
-      lastUserMessageIndex = messageIndex;
-      break;
-    }
-  }
-
   // Aging an attachment out rewrites an earlier message, which moves the prompt-cache
   // breakpoint and costs one cache miss. That happens once per attachment and buys its tokens
   // back on every subsequent turn.
@@ -475,6 +487,11 @@ export function toCoreMessages(
 
   const normalizedProviderName = providerName?.toLowerCase();
   const reasoningReplay = resolveReasoningReplay(providerName, conversionOptions?.modelName);
+  const replayedReasoningIndices = replayedReasoningMessageIndices(
+    messages,
+    providerName,
+    conversionOptions?.modelName,
+  );
 
   const systemSplit = splitSystemPrompt(messages[0], normalizedProviderName);
   let liveSystemMessage: SystemModelMessage | undefined;
@@ -564,13 +581,10 @@ export function toCoreMessages(
         | ToolCallPart
       > = [];
 
-      const replayScopeIncludesMessage =
-        reasoningReplay.scope === "all-turns" ||
-        (reasoningReplay.scope === "current-turn" && messageIndex > lastUserMessageIndex);
       if (
         Array.isArray(message.reasoning_parts) &&
         normalizedProviderName &&
-        replayScopeIncludesMessage
+        replayedReasoningIndices.has(messageIndex)
       ) {
         const skip = (reason: ReasoningPartSkipReason) =>
           conversionOptions?.onReasoningPartSkipped?.({ messageIndex, reason });
@@ -2175,6 +2189,53 @@ class AISDKService implements LLMService {
     return Object.hasOwn(this.providerModels, name);
   }
 
+  /**
+   * Convert a request's messages to the AI SDK shape, loading attachment payloads first: they
+   * are stored as paths and read (or uploaded) here, outside the pure conversion function.
+   */
+  private async convertRequestMessages(
+    options: ChatCompletionOptions,
+    providerName: ProviderName,
+    effectiveLLMConfig: LLMConfig | undefined,
+  ): Promise<ModelMessage[]> {
+    const messageConversionStart = Date.now();
+    const resolvedAttachments = await resolveAttachments(
+      options.messages,
+      providerName,
+      effectiveLLMConfig,
+      this.logger,
+    );
+    const coreMessages = toCoreMessages(options.messages, providerName, resolvedAttachments, {
+      modelName: options.model,
+      onReasoningPartSkipped: ({ messageIndex, reason }) => {
+        Effect.runFork(
+          this.logger.debug("Skipped stored reasoning part during replay", {
+            provider: providerName,
+            messageIndex,
+            reason,
+          }),
+        );
+      },
+    });
+    Effect.runFork(
+      this.logger.debug(
+        `[LLM Timing] Message conversion (${options.messages.length} messages) took ${Date.now() - messageConversionStart}ms`,
+      ),
+    );
+    const replayedReasoning = summarizeReplayedReasoning(coreMessages);
+    if (replayedReasoning.parts > 0) {
+      Effect.runFork(
+        this.logger.debug("Replaying stored reasoning", {
+          provider: providerName,
+          model: options.model,
+          scope: resolveReasoningReplay(providerName, options.model).scope,
+          ...replayedReasoning,
+        }),
+      );
+    }
+    return coreMessages;
+  }
+
   private async refreshRuntimeConfigIfChanged(): Promise<void> {
     const latestRevision = Effect.runSync(this.configService.revision);
     if (latestRevision === this.lastSeenConfigRevision) {
@@ -2871,31 +2932,10 @@ class AISDKService implements LLMService {
           providerOptions,
         );
 
-        const messageConversionStart = Date.now();
-        // Attachments are stored as paths, so their payloads are loaded (or uploaded) here,
-        // outside the pure conversion function.
-        const resolvedAttachments = await resolveAttachments(
-          options.messages,
+        const coreMessages = await this.convertRequestMessages(
+          options,
           providerName,
           effectiveLLMConfig,
-          this.logger,
-        );
-        const coreMessages = toCoreMessages(options.messages, providerName, resolvedAttachments, {
-          modelName: options.model,
-          onReasoningPartSkipped: ({ messageIndex, reason }) => {
-            Effect.runFork(
-              this.logger.debug("Skipped stored reasoning part during replay", {
-                provider: providerName,
-                messageIndex,
-                reason,
-              }),
-            );
-          },
-        });
-        Effect.runFork(
-          this.logger.debug(
-            `[LLM Timing] Message conversion (${options.messages.length} messages) took ${Date.now() - messageConversionStart}ms`,
-          ),
         );
 
         const generateTextStart = Date.now();
@@ -3245,30 +3285,10 @@ class AISDKService implements LLMService {
           providerOptions,
         );
 
-        // Message conversion timing
-        const messageConversionStart = Date.now();
-        const resolvedAttachments = await resolveAttachments(
-          options.messages,
+        const coreMessages = await this.convertRequestMessages(
+          options,
           providerName,
           effectiveLLMConfig,
-          this.logger,
-        );
-        const coreMessages = toCoreMessages(options.messages, providerName, resolvedAttachments, {
-          modelName: options.model,
-          onReasoningPartSkipped: ({ messageIndex, reason }) => {
-            Effect.runFork(
-              this.logger.debug("Skipped stored reasoning part during replay", {
-                provider: providerName,
-                messageIndex,
-                reason,
-              }),
-            );
-          },
-        });
-        Effect.runFork(
-          this.logger.debug(
-            `[LLM Timing] Message conversion (${options.messages.length} messages) took ${Date.now() - messageConversionStart}ms`,
-          ),
         );
 
         return {

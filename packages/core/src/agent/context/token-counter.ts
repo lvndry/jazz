@@ -37,6 +37,10 @@
 
 import { describeAttachment, inlineAttachmentMessageIndices } from "@/core/types/attachment";
 import type { ChatMessage } from "@/core/types/message";
+import {
+  replayableReasoningText,
+  replayedReasoningMessageIndices,
+} from "@/core/types/reasoning-replay";
 import { estimateAttachmentsTokens } from "./attachment-tokens";
 
 type CountTokens = (text: string) => number;
@@ -368,11 +372,30 @@ export class TokenCounter {
    * Count tokens in a single ChatMessage (content + tool calls + overhead).
    * Memoized per (message reference, model).
    */
-  countMessage(msg: ChatMessage, hint: ModelHint): number {
+  countMessage(
+    msg: ChatMessage,
+    hint: ModelHint,
+    options?: { readonly includeReplayedReasoning?: boolean },
+  ): number {
     // Attachments are priced as if sent, which is right for a message considered on its own.
     // `countMessages` overrides this for messages whose attachments have aged out of the
     // inline window — it is the only caller that knows a message's position.
-    return this.countMessageText(msg, hint) + estimateAttachmentsTokens(msg.attachments);
+    //
+    // Stored reasoning is counted only when the caller says this message's reasoning is sent:
+    // whether it is depends on where the message sits in the request
+    // (`replayedReasoningMessageIndices`), and most callers count messages that are never sent
+    // with their reasoning, such as summarizer input.
+    return (
+      this.countMessageText(msg, hint) +
+      estimateAttachmentsTokens(msg.attachments) +
+      (options?.includeReplayedReasoning === true ? this.countReplayedReasoning(msg, hint) : 0)
+    );
+  }
+
+  /** Tokens of the stored reasoning a request to `hint.provider` sends back for this message. */
+  private countReplayedReasoning(msg: ChatMessage, hint: ModelHint): number {
+    const text = replayableReasoningText(msg, hint.provider);
+    return text.length === 0 ? 0 : this.countText(text, hint);
   }
 
   /**
@@ -412,16 +435,18 @@ export class TokenCounter {
   }
 
   /**
-   * Sum tokens across a message list, pricing attachments the way the request will actually
-   * send them.
+   * Sum tokens across a message list, pricing attachments and stored reasoning the way the
+   * request will actually send them.
    *
    * Attachments contribute no characters but thousands of real prompt tokens, so a list
    * containing them would otherwise be estimated as comfortably small while the request
    * overflows the window. Past the inline window an attachment costs only its text
-   * description, matching what `toCoreMessages` emits.
+   * description, matching what `toCoreMessages` emits. Stored reasoning counts only on the
+   * messages whose reasoning the provider replays.
    */
   countMessages(msgs: readonly ChatMessage[], hint: ModelHint): number {
     const inlineIndices = inlineAttachmentMessageIndices(msgs);
+    const replayedIndices = replayedReasoningMessageIndices(msgs, hint.provider, hint.modelId);
     let total = 0;
     for (let messageIndex = 0; messageIndex < msgs.length; messageIndex++) {
       const msg = msgs[messageIndex];
@@ -429,6 +454,9 @@ export class TokenCounter {
         continue;
       }
       total += this.countMessageText(msg, hint);
+      if (replayedIndices.has(messageIndex)) {
+        total += this.countReplayedReasoning(msg, hint);
+      }
 
       const attachments = msg.attachments;
       if (attachments === undefined || attachments.length === 0) {
@@ -465,13 +493,27 @@ export class TokenCounter {
       return;
     }
 
+    // Replayed reasoning is part of what the provider counted, so it belongs in the characters
+    // the ratio divides; leaving it out would credit its tokens to the other text.
+    const replayedIndices = replayedReasoningMessageIndices(
+      messagesAtCallTime,
+      hint.provider,
+      hint.modelId,
+    );
     let totalChars = 0;
-    for (const msg of messagesAtCallTime) {
+    for (let messageIndex = 0; messageIndex < messagesAtCallTime.length; messageIndex++) {
+      const msg = messagesAtCallTime[messageIndex];
+      if (msg === undefined) {
+        continue;
+      }
       if (msg.content) {
         totalChars += msg.content.length;
       }
       if (msg.tool_calls && msg.tool_calls.length > 0) {
         totalChars += JSON.stringify(msg.tool_calls).length;
+      }
+      if (replayedIndices.has(messageIndex)) {
+        totalChars += replayableReasoningText(msg, hint.provider).length;
       }
     }
     if (totalChars === 0) {

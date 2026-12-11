@@ -452,3 +452,99 @@ describe("request overhead", () => {
     expect(counter.overheadFor(hint)).toBe(0);
   });
 });
+
+describe("TokenCounter — replayed reasoning", () => {
+  const vllmHint: ModelHint = { provider: "vllm", modelId: "qwen4-35b-a3b" };
+  const reasoning = "r".repeat(7_000);
+
+  const thinkingAssistant = (provider: string): ChatMessage => ({
+    role: "assistant",
+    content: "Sunny.",
+    reasoning_parts: [{ text: reasoning, provider }],
+  });
+
+  const conversation = (provider: string): ChatMessage[] => [
+    userMsg("What is the weather in Lyon?"),
+    thinkingAssistant(provider),
+    userMsg("And tomorrow?"),
+  ];
+
+  const withoutReasoning = (messages: ChatMessage[]): ChatMessage[] =>
+    messages.map(({ reasoning_parts: _dropped, ...rest }) => rest);
+
+  it("counts reasoning a vLLM request replays from earlier turns", () => {
+    const counter = new TokenCounter();
+    const messages = conversation("vllm");
+
+    expect(counter.countMessages(messages, vllmHint)).toBe(
+      counter.countMessages(withoutReasoning(messages), vllmHint) +
+        counter.countText(reasoning, vllmHint),
+    );
+  });
+
+  it("does not count reasoning a provider never receives back", () => {
+    const counter = new TokenCounter();
+    const ollamaHint: ModelHint = { provider: "ollama", modelId: "qwen3:8b" };
+    const messages = conversation("ollama");
+
+    expect(counter.countMessages(messages, ollamaHint)).toBe(
+      counter.countMessages(withoutReasoning(messages), ollamaHint),
+    );
+  });
+
+  it("does not count reasoning another provider produced", () => {
+    const counter = new TokenCounter();
+    const messages = conversation("ollama");
+
+    expect(counter.countMessages(messages, vllmHint)).toBe(
+      counter.countMessages(withoutReasoning(messages), vllmHint),
+    );
+  });
+
+  it("counts current-turn reasoning only after the last user message", () => {
+    const counter = new TokenCounter();
+    const anthropicHint: ModelHint = { provider: "anthropic", modelId: "claude-opus-4-6" };
+    const earlierTurn = conversation("anthropic");
+    const inFlightTurn = [...earlierTurn, thinkingAssistant("anthropic")];
+
+    expect(counter.countMessages(earlierTurn, anthropicHint)).toBe(
+      counter.countMessages(withoutReasoning(earlierTurn), anthropicHint),
+    );
+    expect(counter.countMessages(inFlightTurn, anthropicHint)).toBe(
+      counter.countMessages(withoutReasoning(inFlightTurn), anthropicHint) +
+        counter.countText(reasoning, anthropicHint),
+    );
+  });
+
+  it("counts a single message's reasoning only when the caller says it is sent", () => {
+    const counter = new TokenCounter();
+    const message = thinkingAssistant("vllm");
+    const textOnly = counter.countMessage(message, vllmHint);
+
+    expect(textOnly).toBe(counter.countMessage({ role: "assistant", content: "Sunny." }, vllmHint));
+    expect(counter.countMessage(message, vllmHint, { includeReplayedReasoning: true })).toBe(
+      textOnly + counter.countText(reasoning, vllmHint),
+    );
+  });
+
+  it("counts only the current tool loop's reasoning for a vLLM model other than Qwen4", () => {
+    const counter = new TokenCounter();
+    const qwen3Hint: ModelHint = { provider: "vllm", modelId: "qwen3.8-27b" };
+    const messages = conversation("vllm");
+
+    expect(counter.countMessages(messages, qwen3Hint)).toBe(
+      counter.countMessages(withoutReasoning(messages), qwen3Hint),
+    );
+  });
+
+  it("calibrates against the replayed reasoning the provider counted", () => {
+    const counter = new TokenCounter();
+    const messages = conversation("vllm");
+    const sentCharacters =
+      messages.reduce((total, message) => total + message.content.length, 0) + reasoning.length;
+
+    counter.calibrate(sentCharacters / 4, messages, vllmHint);
+
+    expect(counter.getRatio(vllmHint)).toBeCloseTo(4, 2);
+  });
+});

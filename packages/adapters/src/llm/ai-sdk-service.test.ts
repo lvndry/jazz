@@ -1102,6 +1102,41 @@ describe("AI SDK Service - Unit Tests", () => {
       }
     });
 
+    it("sends reasoning from earlier turns as reasoning_content on the wire", async () => {
+      const recorded = fakeVllmServer({ servedModel: "qwen4-35b-a3b" });
+      try {
+        await runWithTestLayers(
+          Effect.gen(function* () {
+            const llm = yield* LLMServiceTag;
+            return yield* llm.createChatCompletion("vllm", {
+              model: "qwen4-35b-a3b",
+              messages: [
+                { role: "user", content: "What is the weather in Lyon?" },
+                {
+                  role: "assistant",
+                  content: "Sunny.",
+                  reasoning_parts: [
+                    { text: "Lyon is in France.", provider: "vllm" },
+                    { text: "from another provider", provider: "ollama" },
+                  ],
+                },
+                { role: "user", content: "And tomorrow?" },
+              ],
+            });
+          }),
+          createTestConfigLayer({ vllm: { base_url: "http://vllm.test/v1" } }),
+        );
+
+        const sentMessages = recorded.chatBodies[0]?.["messages"] as Array<Record<string, unknown>>;
+        expect(sentMessages.find((message) => message["role"] === "assistant")).toMatchObject({
+          content: "Sunny.",
+          reasoning_content: "Lyon is in France.",
+        });
+      } finally {
+        globalThis.fetch = actualFetch;
+      }
+    });
+
     it("lists the server again at most once per interval for a model it does not serve", async () => {
       const recorded = fakeVllmServer({ servedModel: "qwen4-35b-a3b" });
       const startedAt = Date.now();
@@ -3219,6 +3254,14 @@ describe("toCoreMessages - reasoning replay capability", () => {
     });
 
     expect(assistantTypes(result, 1)).toEqual(["reasoning", "tool-call"]);
+  });
+
+  it("does not replay reasoning another provider produced on vLLM", () => {
+    const result = toCoreMessages(toolLoop("ollama"), "vllm", undefined, {
+      modelName: "qwen4-35b-a3b",
+    });
+
+    expect(assistantTypes(result, 1)).toEqual(["tool-call"]);
   });
 
   it("does not replay on providers that cannot accept reasoning back", () => {
