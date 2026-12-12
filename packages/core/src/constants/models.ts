@@ -33,6 +33,7 @@ export const AVAILABLE_PROVIDERS = [
   "xai",
   "ai_gateway",
   "alibaba",
+  "atlara",
   "cerebras",
   "deepseek",
   "fireworks",

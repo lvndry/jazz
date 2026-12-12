@@ -56,6 +56,11 @@ export const PROVIDER_MODELS: Record<ProviderName, ModelSource> = {
   },
   ai_gateway: { type: "dynamic", endpointPath: "" },
   alibaba: { type: "models-dev" },
+  atlara: {
+    type: "dynamic",
+    endpointPath: "/v1/models",
+    defaultBaseUrl: "https://api.atlara.ai",
+  },
   cerebras: {
     type: "dynamic",
     endpointPath: "/v1/models",

@@ -1028,6 +1028,10 @@ function getConfiguredProviders(
       providers.push({ name: "claude_code", apiKey: "" });
       addedProviders.add("claude_code");
     }
+    if (llmConfig.atlara?.api_key) {
+      providers.push({ name: "atlara", apiKey: llmConfig.atlara.api_key });
+      addedProviders.add("atlara");
+    }
     if (llmConfig.cerebras?.api_key) {
       providers.push({ name: "cerebras", apiKey: llmConfig.cerebras.api_key });
       addedProviders.add("cerebras");
@@ -1461,6 +1465,18 @@ function selectModel(
         fetch: llmFetch,
       });
       model = nodecode(modelId);
+      break;
+    }
+    case "atlara": {
+      const apiKey = resolveApiKey("atlara");
+      const atlara = createOpenAICompatible({
+        name: "atlara",
+        baseURL: "https://api.atlara.ai/v1",
+        includeUsage: true,
+        ...(apiKey ? { headers: { Authorization: `Bearer ${apiKey}` } } : {}),
+        fetch: llmFetch,
+      });
+      model = atlara(modelId);
       break;
     }
     case "nvidia": {
