@@ -28,7 +28,7 @@ You need:
   host key is already in `known_hosts`.
 - A Linux or macOS server (x64 or arm64) with `curl` and `gzip`, and an empty directory for
   Jazz to work in.
-- An agent on a cloud provider: OpenAI, Anthropic, Gemini, OpenRouter, xAI, Cerebras,
+- An agent on a cloud provider: OpenAI, Anthropic, Gemini, OpenRouter, xAI, Atlara, Cerebras,
   DeepSeek, Fireworks, Groq, Mistral, Nodecode, OrcaRouter, Refuseless, or Together AI. Local model servers do not
   travel.
 

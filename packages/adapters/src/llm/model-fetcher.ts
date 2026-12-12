@@ -761,6 +761,12 @@ const NIM_NON_CHAT_MODEL_ID =
  */
 const NODECODE_NON_CONVERSATIONAL_MODEL_ID = /^nodecode-decide-/;
 
+/**
+ * Atlara's `/v1/models` also lists embedding, image generation and transcription
+ * models, with no kind field, so they are skipped by id.
+ */
+const ATLARA_NON_CHAT_MODEL_ID = /embed|image|flux|whisper|transcri|tts|speech|rerank/i;
+
 const LIST_EXTRACTORS: Partial<Record<ProviderName, (data: unknown) => RawModelEntry[]>> = {
   openrouter: (data: unknown) => {
     const response = data as { data?: OpenRouterModel[] };
@@ -830,6 +836,12 @@ const LIST_EXTRACTORS: Partial<Record<ProviderName, (data: unknown) => RawModelE
           ingestImage: model.supportsImageInput ?? false,
         },
       }));
+  },
+  atlara: (data: unknown) => {
+    const response = data as { data?: { id: string; display_name?: string }[] };
+    return (response.data ?? [])
+      .filter((model) => !ATLARA_NON_CHAT_MODEL_ID.test(model.id))
+      .map((model) => ({ id: model.id, displayName: model.display_name ?? model.id }));
   },
   cerebras: (data: unknown) => {
     const response = data as {

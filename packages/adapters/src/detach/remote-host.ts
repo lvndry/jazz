@@ -33,6 +33,7 @@ const PROVIDER_ORIGINS: Partial<Record<ProviderName, string>> = {
   gemini: "https://generativelanguage.googleapis.com",
   openrouter: "https://openrouter.ai",
   xai: "https://api.x.ai",
+  atlara: "https://api.atlara.ai",
   cerebras: "https://api.cerebras.ai",
   deepseek: "https://api.deepseek.com",
   fireworks: "https://api.fireworks.ai",

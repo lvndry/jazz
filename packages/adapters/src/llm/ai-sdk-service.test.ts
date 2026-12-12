@@ -666,6 +666,58 @@ describe("AI SDK Service - Unit Tests", () => {
       }
     });
 
+    it("sends Atlara chat requests to api.atlara.ai with Bearer auth", async () => {
+      const requests: {
+        url: string;
+        authorization: string | null;
+        body: Record<string, unknown>;
+      }[] = [];
+      const original = globalThis.fetch;
+      globalThis.fetch = fakeFetch(async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const rawBody = typeof init?.body === "string" ? init.body : "{}";
+        requests.push({
+          url,
+          authorization: new Headers(init?.headers).get("authorization"),
+          body: JSON.parse(rawBody) as Record<string, unknown>,
+        });
+        return new Response(
+          JSON.stringify({
+            id: "chatcmpl-atlara-1",
+            object: "chat.completion",
+            created: 0,
+            model: "DeepSeek-V4.1-Flash",
+            choices: [
+              { index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      });
+      try {
+        const testEffect = Effect.gen(function* () {
+          const llmService = yield* LLMServiceTag;
+          return yield* llmService.createChatCompletion("atlara", {
+            model: "DeepSeek-V4.1-Flash",
+            messages: [{ role: "user", content: "hello" }],
+          });
+        });
+        const response = await runWithTestLayers(
+          testEffect,
+          createTestConfigLayer({ atlara: { api_key: "atlara-test" } }),
+        );
+        expect(response.content).toBe("ok");
+        const chatRequest = requests.find((request) => request.url.includes("/chat/completions"));
+        expect(chatRequest?.url).toBe("https://api.atlara.ai/v1/chat/completions");
+        expect(chatRequest?.authorization).toBe("Bearer atlara-test");
+        expect(chatRequest?.body["model"]).toBe("DeepSeek-V4.1-Flash");
+      } finally {
+        globalThis.fetch = original;
+      }
+    });
+
     it("sends Nodecode chat requests to api.nodecode.ai with Bearer auth and reasoning_effort", async () => {
       const requests: {
         url: string;

@@ -54,4 +54,18 @@ describe("checkApiKey", () => {
       "https://api.nodecode.ai/v1/models",
     ]);
   });
+
+  it("checks Atlara keys against /v1/models", async () => {
+    const urls: string[] = [];
+    const seen: Record<string, string>[] = [];
+    const recording = fakeFetch(async (url: string, init?: RequestInit) => {
+      urls.push(url);
+      seen.push(init?.headers as Record<string, string>);
+      return new Response("{}", { status: urls.length === 1 ? 200 : 401 });
+    });
+    expect(await checkApiKey("atlara", "atlara-good", recording)).toBe("accepted");
+    expect(await checkApiKey("atlara", "atlara-bad", recording)).toBe("rejected");
+    expect(urls).toEqual(["https://api.atlara.ai/v1/models", "https://api.atlara.ai/v1/models"]);
+    expect(seen[0]?.["Authorization"]).toBe("Bearer atlara-good");
+  });
 });
