@@ -189,6 +189,67 @@ describe("manage_memory", () => {
     );
   });
 
+  test("files a mid-turn message's quote under its step source when the turn's ID is cited", async () => {
+    const calls: unknown[][] = [];
+    const service: Partial<MemoryService> = {
+      create: (...args) => {
+        calls.push(args);
+        return Effect.succeed({ success: true, message: "created" });
+      },
+    };
+    const turnSource = { id: "user:run-1", text: "I want a complete PDF explaining capitalism." };
+    const stepSource = {
+      id: "user:run-1:step-1",
+      text: "it's super important to be accurate\nPDF must be super pretty with graphs",
+    };
+    const quote = "PDF must be super pretty with graphs";
+    const result = await runWithMemory(
+      service as MemoryService,
+      createManageMemoryTool().execute(
+        {
+          command: "create",
+          subject: "Report quality bar",
+          topic: "report deliverables",
+          fact: "Their reports must look polished, with real charts.",
+          quotes: [{ source_ref: turnSource.id, source_quote: quote }],
+        },
+        { ...context, memorySources: [turnSource, stepSource] },
+      ),
+    );
+
+    expect(result.success).toBe(true);
+    expect(calls[0]?.[2]).toMatchObject({
+      quotedSentenceKeys: quotedSentenceKeys(stepSource, quote),
+    });
+  });
+
+  test("names every source holding a quote the cited source lacks", async () => {
+    const shared = "Keep it short.";
+    const result = await runWithMemory(
+      {} as MemoryService,
+      createManageMemoryTool().execute(
+        {
+          command: "create",
+          subject: "Reply length",
+          topic: "replies",
+          fact: "They want short replies.",
+          quotes: [{ source_ref: "user:a", source_quote: shared }],
+        },
+        {
+          ...context,
+          memorySources: [
+            { id: "user:a", text: "Hello there." },
+            { id: "user:b", text: shared },
+            { id: "user:c", text: `Again: ${shared}` },
+          ],
+        },
+      ),
+    );
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("appears in user:b, user:c");
+  });
+
   test("rejects the whole write when any quote is not the user's", async () => {
     let writes = 0;
     const service: Partial<MemoryService> = {
@@ -648,7 +709,7 @@ describe("manage_memory", () => {
           fact: "A durable fact about them.",
           subject: "Fruit",
           topic: "Food",
-          quotes: [{ source_ref: "tool:7", source_quote: "banana" }],
+          quotes: [{ source_ref: "tool:7", source_quote: "kiwi" }],
         },
         context,
       ),

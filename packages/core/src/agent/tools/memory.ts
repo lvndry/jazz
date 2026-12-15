@@ -358,8 +358,17 @@ export function createManageMemoryTool(): Tool<MemoryToolDeps> {
             return {
               success: false,
               result: null,
-              error: describeQuoteRejection(check.reason, citation.source_ref),
+              error: describeQuoteRejection(check, citation.source_ref),
             } satisfies ToolExecutionResult;
+          }
+          if (check.source.id !== citation.source_ref) {
+            yield* logger.info("manage_memory took a quote from the source that holds it", {
+              ...toolLogFields(context),
+              command: args.command,
+              sourceRef: check.source.id,
+              citedSourceKnown:
+                context.memorySources?.some((source) => source.id === citation.source_ref) === true,
+            });
           }
           verified.push({ quote: check.quote, source: check.source });
         }

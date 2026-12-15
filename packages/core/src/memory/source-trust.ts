@@ -22,7 +22,14 @@ export const MAX_ENTRY_QUOTES = 5;
 
 export type MemorySourceQuoteCheck =
   | { readonly ok: true; readonly quote: string; readonly source: MemorySource }
-  | { readonly ok: false; readonly reason: "quote_length" | "unknown_source" | "quote_not_found" };
+  | { readonly ok: false; readonly reason: "quote_length" | "unknown_source" | "quote_not_found" }
+  | {
+      readonly ok: false;
+      readonly reason: "quote_in_several_sources";
+      readonly sourceIds: readonly string[];
+    };
+
+export type MemorySourceQuoteRejection = Extract<MemorySourceQuoteCheck, { ok: false }>;
 
 /**
  * Every source the model may quote this run: each earlier user message that carried
@@ -56,7 +63,16 @@ export function typedText(message: Pick<ChatMessage, "content" | "memorySource">
   return message.memorySource?.text ?? message.content.replace(TRAILING_MEMORY_SOURCE_TAG, "");
 }
 
-/** Return the cited span and its source, or why the citation cannot be used. */
+/**
+ * Return the cited span and the source that holds it, or why the citation cannot be used.
+ *
+ * When the span is missing from the cited source but sits in exactly one other source,
+ * that source is returned instead: the trust boundary is that the words are text the
+ * person typed, which still holds, while the ID is bookkeeping a model easily gets wrong.
+ * A message sent mid-turn gets the turn's ID plus a `:step-N` suffix, and models tend to
+ * cite the bare turn ID for it. The caller sees the swap as `source.id` differing from
+ * the cited ID.
+ */
 export function verifyMemorySourceQuote(
   sources: readonly MemorySource[] | undefined,
   citation: MemorySourceCitation,
@@ -65,28 +81,39 @@ export function verifyMemorySourceQuote(
   if (quote.length === 0 || quote.length > MAX_SOURCE_QUOTE_CHARS) {
     return { ok: false, reason: "quote_length" };
   }
-  const source = sources?.find((candidate) => candidate.id === citation.sourceId);
-  if (source === undefined) {
-    return { ok: false, reason: "unknown_source" };
+  const cited = sources?.find((candidate) => candidate.id === citation.sourceId);
+  if (cited?.text.includes(quote) === true) {
+    return { ok: true, quote, source: cited };
   }
-  if (!source.text.includes(quote)) {
-    return { ok: false, reason: "quote_not_found" };
+  const holders = (sources ?? []).filter((candidate) => candidate.text.includes(quote));
+  const [onlyHolder] = holders;
+  if (holders.length === 1 && onlyHolder !== undefined) {
+    return { ok: true, quote, source: onlyHolder };
   }
-  return { ok: true, quote, source };
+  if (holders.length > 1) {
+    return {
+      ok: false,
+      reason: "quote_in_several_sources",
+      sourceIds: holders.map((holder) => holder.id),
+    };
+  }
+  return { ok: false, reason: cited === undefined ? "unknown_source" : "quote_not_found" };
 }
 
 /** Model-facing explanation for a rejected citation, naming the argument to fix. */
 export function describeQuoteRejection(
-  reason: Extract<MemorySourceQuoteCheck, { ok: false }>["reason"],
+  rejection: MemorySourceQuoteRejection,
   sourceId: string,
 ): string {
-  switch (reason) {
+  switch (rejection.reason) {
     case "quote_length":
       return `Memory write rejected: source_quote must be 1–${MAX_SOURCE_QUOTE_CHARS} characters.`;
     case "unknown_source":
       return `Memory write rejected: source_ref "${sourceId}" is not a memory source in this conversation. Use the ID from a ${formatMemorySourceTag("<id>")} tag.`;
     case "quote_not_found":
       return `Memory write rejected: source_quote was not found in ${sourceId}. Copy the user's words exactly.`;
+    case "quote_in_several_sources":
+      return `Memory write rejected: source_quote is not in ${sourceId} but appears in ${rejection.sourceIds.join(", ")}. Set source_ref to the one that states the fact.`;
   }
 }
 

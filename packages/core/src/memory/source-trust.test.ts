@@ -42,15 +42,48 @@ describe("verifyMemorySourceQuote", () => {
   });
 
   test("names the failure so the model can correct the right argument", () => {
-    expect(verifyMemorySourceQuote([fruitSource], { sourceId: "tool:1", quote: "banana" })).toEqual(
-      { ok: false, reason: "unknown_source" },
-    );
+    expect(verifyMemorySourceQuote([fruitSource], { sourceId: "tool:1", quote: "kiwi" })).toEqual({
+      ok: false,
+      reason: "unknown_source",
+    });
     expect(
       verifyMemorySourceQuote(undefined, { sourceId: "user:current", quote: "banana" }),
     ).toEqual({ ok: false, reason: "unknown_source" });
     expect(
       verifyMemorySourceQuote([fruitSource], { sourceId: "user:current", quote: "  " }),
     ).toEqual({ ok: false, reason: "quote_length" });
+  });
+
+  test("takes the quote from the one source that holds it when the cited source lacks it", () => {
+    const turnSource: MemorySource = { id: "user:run-1", text: "Write me a report." };
+    const stepSource: MemorySource = { id: "user:run-1:step-1", text: "Make it modern." };
+    expect(
+      verifyMemorySourceQuote([turnSource, stepSource], {
+        sourceId: "user:run-1",
+        quote: "Make it modern.",
+      }),
+    ).toEqual({ ok: true, quote: "Make it modern.", source: stepSource });
+    expect(
+      verifyMemorySourceQuote([turnSource, stepSource], {
+        sourceId: "user:invented",
+        quote: "Make it modern.",
+      }),
+    ).toEqual({ ok: true, quote: "Make it modern.", source: stepSource });
+  });
+
+  test("prefers the cited source and refuses to guess between several others", () => {
+    const first: MemorySource = { id: "user:a", text: "Keep it short." };
+    const second: MemorySource = { id: "user:b", text: "Keep it short, really." };
+    const unrelated: MemorySource = { id: "user:c", text: "Hello." };
+    expect(
+      verifyMemorySourceQuote([first, second], { sourceId: "user:b", quote: "Keep it short" }),
+    ).toEqual({ ok: true, quote: "Keep it short", source: second });
+    expect(
+      verifyMemorySourceQuote([first, second, unrelated], {
+        sourceId: "user:c",
+        quote: "Keep it short",
+      }),
+    ).toEqual({ ok: false, reason: "quote_in_several_sources", sourceIds: ["user:a", "user:b"] });
   });
 
   test("leads with the fact and keeps one quote line per cited sentence", () => {
