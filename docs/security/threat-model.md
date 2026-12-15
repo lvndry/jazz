@@ -137,7 +137,11 @@ sign-in until it is used or revoked.
 ### Memory writes
 
 `manage_memory` accepts a new fact or correction only with one or more exact quotes, each with a
-source ID from a host-labeled user message; one unverified quote rejects the whole write. The
+source ID from a host-labeled user message; one unverified quote rejects the whole write. When
+a quote is missing from the cited message but appears in exactly one other labeled user message
+of the conversation, the write uses that message, because the words are still the person's and
+only the ID was wrong. A quote that appears in several other messages is rejected, naming at most
+3 of them. The
 entry stores the agent's one-sentence summary above those quotes. Because a page or command output could steer that summary, a create or amend made after the run read external content is queued for `/memory review` instead of written. Tool output, fetched pages,
 model summaries, and a synthetic compaction transcript cannot mint that source ID. Obvious secret
 and sensitive claims are rejected on create or amend, whether they sit in a quoted span, the

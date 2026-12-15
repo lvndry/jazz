@@ -83,7 +83,25 @@ describe("verifyMemorySourceQuote", () => {
         sourceId: "user:c",
         quote: "Keep it short",
       }),
-    ).toEqual({ ok: false, reason: "quote_in_several_sources", sourceIds: ["user:a", "user:b"] });
+    ).toEqual({
+      ok: false,
+      reason: "quote_in_several_sources",
+      sourceIds: ["user:a", "user:b"],
+      moreSources: false,
+    });
+  });
+
+  test("names a bounded set of sources for a quote that is everywhere", () => {
+    const history = Array.from({ length: 50 }, (_, index) => ({
+      id: `user:${index}`,
+      text: `Message ${index}: ok.`,
+    }));
+    expect(verifyMemorySourceQuote(history, { sourceId: "user:missing", quote: "ok" })).toEqual({
+      ok: false,
+      reason: "quote_in_several_sources",
+      sourceIds: ["user:0", "user:1", "user:2"],
+      moreSources: true,
+    });
   });
 
   test("leads with the fact and keeps one quote line per cited sentence", () => {

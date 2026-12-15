@@ -27,7 +27,15 @@ export type MemorySourceQuoteCheck =
       readonly ok: false;
       readonly reason: "quote_in_several_sources";
       readonly sourceIds: readonly string[];
+      readonly moreSources: boolean;
     };
+
+/**
+ * How many message IDs an ambiguous-quote rejection names: enough for the model to pick
+ * the right one. A quote matching more messages than this is too generic to place, so
+ * scanning stops there and the model is asked for a longer span.
+ */
+export const MAX_AMBIGUOUS_SOURCE_IDS = 3;
 
 export type MemorySourceQuoteRejection = Extract<MemorySourceQuoteCheck, { ok: false }>;
 
@@ -85,7 +93,15 @@ export function verifyMemorySourceQuote(
   if (cited?.text.includes(quote) === true) {
     return { ok: true, quote, source: cited };
   }
-  const holders = (sources ?? []).filter((candidate) => candidate.text.includes(quote));
+  const holders: MemorySource[] = [];
+  for (const candidate of sources ?? []) {
+    if (candidate.text.includes(quote)) {
+      holders.push(candidate);
+      if (holders.length > MAX_AMBIGUOUS_SOURCE_IDS) {
+        break;
+      }
+    }
+  }
   const [onlyHolder] = holders;
   if (holders.length === 1 && onlyHolder !== undefined) {
     return { ok: true, quote, source: onlyHolder };
@@ -94,7 +110,8 @@ export function verifyMemorySourceQuote(
     return {
       ok: false,
       reason: "quote_in_several_sources",
-      sourceIds: holders.map((holder) => holder.id),
+      sourceIds: holders.slice(0, MAX_AMBIGUOUS_SOURCE_IDS).map((holder) => holder.id),
+      moreSources: holders.length > MAX_AMBIGUOUS_SOURCE_IDS,
     };
   }
   return { ok: false, reason: cited === undefined ? "unknown_source" : "quote_not_found" };
@@ -113,7 +130,9 @@ export function describeQuoteRejection(
     case "quote_not_found":
       return `Memory write rejected: source_quote was not found in ${sourceId}. Copy the user's words exactly.`;
     case "quote_in_several_sources":
-      return `Memory write rejected: source_quote is not in ${sourceId} but appears in ${rejection.sourceIds.join(", ")}. Set source_ref to the one that states the fact.`;
+      return rejection.moreSources
+        ? `Memory write rejected: source_quote is not in ${sourceId} and appears in many messages, including ${rejection.sourceIds.join(", ")}. Quote a longer span from the message that states the fact, with that message's source_ref.`
+        : `Memory write rejected: source_quote is not in ${sourceId} but appears in ${rejection.sourceIds.join(", ")}. Set source_ref to the one that states the fact.`;
   }
 }
 
