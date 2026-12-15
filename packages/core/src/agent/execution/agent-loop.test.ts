@@ -10,7 +10,6 @@ import { Duration, Effect, Fiber, FileSystem, Layer } from "effect";
 import { createDurationExtension } from "@/core/agent/run/duration-extension";
 import { RunParkRequested } from "@/core/agent/run/park-signal";
 import { DEFAULT_MAX_ITERATIONS } from "@/core/constants/agent";
-import { formatMemorySourceTag } from "@/core/memory/source-trust";
 import { partialFake, standIn } from "@/core/test-support/fakes";
 import { GenerationInterruptedError, LLMRequestError } from "@/core/types/errors";
 import type { ChatMessage, ConversationMessages, MemorySource } from "@/core/types/message";
@@ -747,13 +746,11 @@ describe("executeAgentLoop", () => {
         ).pipe(Effect.provide(TestLayer)),
       );
 
-      const sourceTag = formatMemorySourceTag(admitted[0]?.id ?? "");
       const delivered = result.messages?.find((message) => message.memorySource !== undefined);
       expect(admitted).toHaveLength(1);
       expect(admitted[0]?.text).toBe("I'm vegetarian");
       expect(delivered?.memorySource).toEqual(admitted[0]);
-      expect(String(delivered?.content)).toContain(sourceTag);
-      expect(seenByModel.some((message) => String(message.content).includes(sourceTag))).toBe(true);
+      expect(String(delivered?.content)).toBe("I'm vegetarian");
     } finally {
       ToolExecutor.executeToolCalls = originalExecute;
     }

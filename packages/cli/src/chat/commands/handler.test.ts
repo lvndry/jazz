@@ -871,7 +871,7 @@ describe("handleSpecialCommand resume", () => {
   });
 
   /** The regression: `/retry` resent the model-facing content, source tag and all. */
-  test("/retry resends what was typed, without the memory-source tag", async () => {
+  test("/retry resends what was typed, without model-facing notes", async () => {
     const terminalLayer = Layer.succeed(
       TerminalServiceTag,
       partialFake<TerminalService>({
@@ -884,7 +884,7 @@ describe("handleSpecialCommand resume", () => {
       conversationHistory: [
         {
           role: "user",
-          content: "pick a fruit\n\n[memory source user:abc]",
+          content: "pick a fruit\n\n[notes about an attachment]",
           memorySource: { id: "user:abc", text: "pick a fruit" },
         },
         { role: "assistant", content: "MANGO" },

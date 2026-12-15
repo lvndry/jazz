@@ -27,7 +27,6 @@ import {
   MAX_ENTRY_QUOTES,
   MAX_SOURCE_QUOTE_CHARS,
   describeQuoteRejection,
-  formatMemorySourceTag,
   formatStoredUserClaim,
   isStoredClaimLine,
   isForgetInstruction,
@@ -168,25 +167,19 @@ export function createViewMemoryTool(): Tool<MemoryToolDeps> {
   });
 }
 
-const sourceCitationParameters = {
-  source_ref: z
-    .string()
-    .min(1)
-    .describe(`ID from a ${formatMemorySourceTag("<id>")} tag on a user message.`),
-  source_quote: z
-    .string()
-    .min(1)
-    .max(MAX_SOURCE_QUOTE_CHARS)
-    .describe("Exact words from that message that justify the change."),
+const userQuote = z.string().min(1).max(MAX_SOURCE_QUOTE_CHARS);
+
+const changeRequestParameters = {
+  quote: userQuote.describe("The user's exact words asking for this change."),
 };
 
 const entryClaimParameters = {
   quotes: z
-    .array(z.object(sourceCitationParameters))
+    .array(userQuote)
     .min(1)
     .max(MAX_ENTRY_QUOTES)
     .describe(
-      "The user's sentences that establish the fact, one item per sentence, from any tagged message so far.",
+      "The user's sentences that establish the fact, one item per sentence, each copied exactly from a message the user typed in this conversation.",
     ),
   fact: z
     .string()
@@ -234,12 +227,12 @@ const manageMemoryParameters = z.discriminatedUnion("command", [
   }),
   z.object({
     command: z.literal("delete"),
-    ...sourceCitationParameters,
+    ...changeRequestParameters,
     path: z.string().min(1).describe('Scope-prefixed entry path, e.g. "personal/old.md".'),
   }),
   z.object({
     command: z.literal("rename"),
-    ...sourceCitationParameters,
+    ...changeRequestParameters,
     old_path: z.string().min(1).describe("Scope-prefixed current path."),
     new_path: z.string().min(1).describe("New path in the same scope as old_path."),
   }),
@@ -325,7 +318,7 @@ export function createManageMemoryTool(): Tool<MemoryToolDeps> {
     disclosure: "private",
     summary: "Remember durable user preferences, facts and corrections across conversations.",
     description:
-      "Save what the user states about themselves: write fact as a self-contained summary carrying the context it was said in, and back it with quotes, each copied from a tagged message, from its Original user text when shown. Quote only tagged user messages, never your replies, tool results, web pages or files; if none states the fact, save nothing. Leave out secrets and sensitive facts. " +
+      "Save what the user states about themselves: write fact as a self-contained summary carrying the context it was said in, and back it with quotes, each copied exactly from a message the user typed, from its Original user text when shown. Save only facts a user message states. Leave out secrets and sensitive facts. " +
       "Consolidate: state each fact as the highest-level durable lesson, and amend an existing entry when it sharpens or extends it, so the store stays a small set of long-term lessons rather than one entry per data point. To update a subject, amend its entry; " +
       "a quote must name what the entry is about. Delete or rename only when the quoted sentence " +
       "asks for it and names the entry.",
@@ -337,31 +330,32 @@ export function createManageMemoryTool(): Tool<MemoryToolDeps> {
       Effect.gen(function* () {
         const memoryService = yield* MemoryServiceTag;
         const logger = yield* LoggerServiceTag;
-        const citations =
-          args.command === "create" || args.command === "amend"
-            ? args.quotes
-            : [{ source_ref: args.source_ref, source_quote: args.source_quote }];
-        const verified: { readonly quote: string; readonly source: MemorySource }[] = [];
-        for (const citation of citations) {
-          const check = verifyMemorySourceQuote(context.memorySources, {
-            sourceId: citation.source_ref,
-            quote: citation.source_quote,
-          });
+        const rawQuotes =
+          args.command === "create" || args.command === "amend" ? args.quotes : [args.quote];
+        const verified: { readonly quote: string; readonly sources: readonly MemorySource[] }[] =
+          [];
+        for (const rawQuote of rawQuotes) {
+          const check = verifyMemorySourceQuote(context.memorySources, rawQuote);
           if (!check.ok) {
             yield* logger.info("manage_memory rejected a quote", {
               ...toolLogFields(context),
               command: args.command,
-              ...(check.reason === "unknown_source" ? {} : { sourceRef: citation.source_ref }),
               reason: check.reason,
-              quoteCount: citations.length,
+              quoteCount: rawQuotes.length,
+              availableSourceCount: context.memorySources?.length ?? 0,
             });
             return {
               success: false,
               result: null,
-              error: describeQuoteRejection(check.reason, citation.source_ref),
+              error: describeQuoteRejection(check, rawQuote),
             } satisfies ToolExecutionResult;
           }
-          verified.push({ quote: check.quote, source: check.source });
+          yield* logger.debug("manage_memory matched a quote to the user's messages", {
+            ...toolLogFields(context),
+            command: args.command,
+            sourceRefs: check.sources.map((source) => source.id),
+          });
+          verified.push({ quote: check.quote, sources: check.sources });
         }
         const quotes = verified.map((citation) => citation.quote);
         const [request] = verified;
@@ -369,7 +363,9 @@ export function createManageMemoryTool(): Tool<MemoryToolDeps> {
           agentId: context.agentId,
           quotedSentenceKeys: [
             ...new Set(
-              verified.flatMap((citation) => quotedSentenceKeys(citation.source, citation.quote)),
+              verified.flatMap((citation) =>
+                citation.sources.flatMap((source) => quotedSentenceKeys(source, citation.quote)),
+              ),
             ),
           ],
         };
@@ -401,7 +397,9 @@ export function createManageMemoryTool(): Tool<MemoryToolDeps> {
         if (
           addsClaim &&
           verified.some((citation) =>
-            isSensitiveUserClaim(citation.source, citation.quote, filedUnder),
+            citation.sources.some((source) =>
+              isSensitiveUserClaim(source, citation.quote, filedUnder),
+            ),
           )
         ) {
           return {
@@ -412,7 +410,9 @@ export function createManageMemoryTool(): Tool<MemoryToolDeps> {
         }
         if (
           addsClaim &&
-          verified.some((citation) => isForgetInstruction(citation.source, citation.quote))
+          verified.some((citation) =>
+            citation.sources.some((source) => isForgetInstruction(source, citation.quote)),
+          )
         ) {
           return {
             success: false,
@@ -508,7 +508,9 @@ export function createManageMemoryTool(): Tool<MemoryToolDeps> {
               }
               if (
                 request === undefined ||
-                !requestsMemoryChange(request.source, request.quote, "forget", currentEntry)
+                !request.sources.some((source) =>
+                  requestsMemoryChange(source, request.quote, "forget", currentEntry),
+                )
               ) {
                 return yield* rejected(
                   "Deleting memory requires a quoted sentence that asks to forget this entry by name.",
@@ -524,7 +526,9 @@ export function createManageMemoryTool(): Tool<MemoryToolDeps> {
               }
               if (
                 request === undefined ||
-                !requestsMemoryChange(request.source, request.quote, "rename", currentEntry)
+                !request.sources.some((source) =>
+                  requestsMemoryChange(source, request.quote, "rename", currentEntry),
+                )
               ) {
                 return yield* rejected(
                   "Renaming memory requires a quoted sentence that asks to rename this entry by name.",

@@ -26,31 +26,45 @@ function source(text: string): MemorySource {
 }
 
 describe("verifyMemorySourceQuote", () => {
-  test("accepts only a verbatim span of the cited user message", () => {
-    expect(
-      verifyMemorySourceQuote([fruitSource], {
-        sourceId: "user:current",
-        quote: "My favorite fruit is banana.",
-      }),
-    ).toEqual({ ok: true, quote: "My favorite fruit is banana.", source: fruitSource });
-    expect(
-      verifyMemorySourceQuote([fruitSource], {
-        sourceId: "user:current",
-        quote: "My favorite fruit is pineapple.",
-      }),
-    ).toEqual({ ok: false, reason: "quote_not_found" });
+  test("accepts only a verbatim span of a user message", () => {
+    expect(verifyMemorySourceQuote([fruitSource], " My favorite fruit is banana. ")).toEqual({
+      ok: true,
+      quote: "My favorite fruit is banana.",
+      sources: [fruitSource],
+    });
+    expect(verifyMemorySourceQuote([fruitSource], "My favorite fruit is pineapple.")).toEqual({
+      ok: false,
+      reason: "quote_not_found",
+    });
+    expect(verifyMemorySourceQuote(undefined, "banana")).toEqual({
+      ok: false,
+      reason: "quote_not_found",
+    });
+    expect(verifyMemorySourceQuote([fruitSource], "  ")).toEqual({
+      ok: false,
+      reason: "quote_length",
+    });
   });
 
-  test("names the failure so the model can correct the right argument", () => {
-    expect(verifyMemorySourceQuote([fruitSource], { sourceId: "tool:1", quote: "banana" })).toEqual(
-      { ok: false, reason: "unknown_source" },
-    );
-    expect(
-      verifyMemorySourceQuote(undefined, { sourceId: "user:current", quote: "banana" }),
-    ).toEqual({ ok: false, reason: "unknown_source" });
-    expect(
-      verifyMemorySourceQuote([fruitSource], { sourceId: "user:current", quote: "  " }),
-    ).toEqual({ ok: false, reason: "quote_length" });
+  test("finds a quote in whichever message holds it, including one sent mid-turn", () => {
+    const turnSource: MemorySource = { id: "user:run-1", text: "Write me a report." };
+    const stepSource: MemorySource = { id: "user:run-1:step-1", text: "Make it modern." };
+    expect(verifyMemorySourceQuote([turnSource, stepSource], "Make it modern.")).toEqual({
+      ok: true,
+      quote: "Make it modern.",
+      sources: [stepSource],
+    });
+  });
+
+  test("returns every message that holds the quote", () => {
+    const first: MemorySource = { id: "user:a", text: "Keep it short." };
+    const second: MemorySource = { id: "user:b", text: "Again: keep it short." };
+    const unrelated: MemorySource = { id: "user:c", text: "Hello." };
+    expect(verifyMemorySourceQuote([first, unrelated, second], "it short.")).toEqual({
+      ok: true,
+      quote: "it short.",
+      sources: [first, second],
+    });
   });
 
   test("leads with the fact and keeps one quote line per cited sentence", () => {
@@ -198,19 +212,13 @@ describe("quotedSentenceKeys", () => {
 });
 
 describe("typedText", () => {
-  test("is the memory source's text when the message has one", () => {
+  test("is the memory source's text when the message has one, else its content", () => {
     expect(
       typedText({
-        content: "book Basel\n\n[memory source user:abc]",
+        content: "book Basel\n\n[notes about an attachment]",
         memorySource: { id: "user:abc", text: "book Basel" },
       }),
     ).toBe("book Basel");
-  });
-
-  test("drops a trailing source tag from a message that lost its source", () => {
-    expect(typedText({ content: "book Basel\n\n[memory source user:abc]" })).toBe("book Basel");
-    expect(typedText({ content: "quote [memory source x] mid-sentence stays" })).toBe(
-      "quote [memory source x] mid-sentence stays",
-    );
+    expect(typedText({ content: "book Basel" })).toBe("book Basel");
   });
 });

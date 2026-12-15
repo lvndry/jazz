@@ -126,7 +126,7 @@ describe("fields a tool does not use are ignored", () => {
       command: "delete",
       path: "personal/old.md",
       new_path: "personal/new.md",
-      source_quote: "The user said: x",
+      quote: "The user said: x",
     });
     expect(
       afterRelaxing.valid ||

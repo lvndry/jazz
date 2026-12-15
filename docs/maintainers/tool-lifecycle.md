@@ -536,6 +536,7 @@ command text, output or error messages: an error is reported as `errorCategory`,
 | `Tool call refused: typed secret placement`                                | A typed-secret placeholder was not loaded, or sat in an argument that does not take secrets                      |
 | `manage_scratchpad finished`, `view_scratchpad finished`                   | The scratchpad `command` and whether it succeeded, or what a view found (`outcome: "not_found"`)                 |
 | `manage_memory finished`, `manage_memory rejected a quote`                 | The memory `command`, review queueing and quote checks                                                           |
+| `manage_memory matched a quote to the user's messages`                     | Debug: the `sourceRefs` of every user message holding a quote                                                    |
 | `Command risk decided without the classifier`                              | `execute_command` risk set by a `deterministic` rule, a policy `plugin`, or the `length_limit`                   |
 | `Command risk classifier`                                                  | The classifier's `riskLevel`, model and `durationMs`; `failed closed` means it errored and the call is high-risk |
 | `Command refused by the denylist`                                          | A shell, background-job or `wait_for` command matched the denylist `rule`, at `approval` or `execution`          |

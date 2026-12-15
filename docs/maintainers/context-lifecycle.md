@@ -382,8 +382,8 @@ replace stale facts instead of appending duplicates. The scopes are the parent a
 is a lasting preference or an instruction for the task at hand, and whether the user later took
 it back, shows only in the rest of the conversation. So the extractor also gets a context block
 ahead of the transcript: the prior summary, and the recent tail that stays verbatim (for the
-`conversation-end` pass, the already-reflected earlier messages instead). Nothing in that block
-carries a memory-source tag, so no quote from it passes `manage_memory`. The block takes at most
+`conversation-end` pass, the already-reflected earlier messages instead). That block's messages
+are left out of the extractor's memory sources, so a quote found only there fails `manage_memory`. The block takes at most
 40% of the extractor's input budget; past that it keeps the summary, then the newest later
 messages, then the newest earlier ones.
 

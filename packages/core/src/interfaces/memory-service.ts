@@ -95,7 +95,7 @@ export interface MemoryMutationOutcome {
  * which agents have touched a file.
  *
  * Whether a model-facing write is *allowed* is decided before this, in
- * `manage_memory`: the source ID and exact quote must match a memory source.
+ * `manage_memory`: each quote must appear in a message the user typed.
  * The store additionally rejects quotes from sentences revoked by a correction
  * or forget, so a compaction pass cannot re-save an old statement.
  */

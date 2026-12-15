@@ -198,10 +198,10 @@ describe("recordConversationTranscript", () => {
     ]);
   });
 
-  test("titles an untitled conversation by what was typed, without the memory-source tag", async () => {
+  test("titles an untitled conversation by what was typed, without model-facing notes", async () => {
     const tagged: ChatMessage = {
       role: "user",
-      content: "plan the trip\n\n[memory source user:abc]",
+      content: "plan the trip\n\n[notes about an attachment]",
       memorySource: { id: "user:abc", text: "plan the trip" },
     };
     await runEffect(recordConversationTranscript(record([tagged], ""), tmpDir));

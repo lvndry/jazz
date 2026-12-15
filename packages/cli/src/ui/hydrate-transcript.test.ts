@@ -86,11 +86,11 @@ describe("hydrateInputHistoryFromMessages", () => {
     expect(sink.history).toEqual(["first question", "second question"]);
   });
 
-  /** The regression: a repaint showed, and ↑ recalled, the model-facing memory-source tag. */
-  test("shows and recalls what was typed, not the memory-source tag", () => {
+  /** The regression: a repaint showed, and ↑ recalled, model-facing text appended to the message. */
+  test("shows and recalls what was typed, not the model-facing content", () => {
     const tagged: ChatMessage = {
       role: "user",
-      content: "pick a fruit\n\n[memory source user:abc]",
+      content: "pick a fruit\n\n[notes about an attachment]",
       memorySource: { id: "user:abc", text: "pick a fruit" },
     };
     expect(presentationEntriesFromHistory([tagged], "conversation:main")[0]?.content).toEqual({

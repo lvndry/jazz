@@ -256,7 +256,6 @@ describe("extractMemories", () => {
     const transcript = capturedInput.slice(capturedInput.indexOf("<transcript>"));
     expect(context).toContain("The user is styling their landing page.");
     expect(context).toContain("that was only for this page");
-    expect(context).not.toContain("[memory source");
     expect(transcript).toContain("Make every heading blue.");
     expect(capturedSources).toEqual([{ id: "user:1", text: "Make every heading blue." }]);
   });
