@@ -222,10 +222,9 @@ describe("typedText", () => {
     expect(typedText({ content: "book Basel" })).toBe("book Basel");
   });
 
-  test("drops a trailing source tag from a stored message without a source", () => {
-    expect(typedText({ content: "book Basel\n\n[memory source user:abc]" })).toBe("book Basel");
-    expect(typedText({ content: "quote [memory source x] mid-sentence stays" })).toBe(
-      "quote [memory source x] mid-sentence stays",
+  test("keeps tag-shaped text the person typed in a message without a source", () => {
+    expect(typedText({ content: "Please print [memory source user:abc]" })).toBe(
+      "Please print [memory source user:abc]",
     );
   });
 });

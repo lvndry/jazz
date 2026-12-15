@@ -41,16 +41,13 @@ export function collectMemorySources(
   return current === undefined ? earlier : [...earlier, current];
 }
 
-/** A memory-source tag at the end of a stored user message's content. */
-const TRAILING_MEMORY_SOURCE_TAG = /\s*\[memory source [^\]\s]+\]\s*$/;
-
 /**
  * What the person typed in a user message: its memory source when it has one, else its
- * content. Stored conversations can end a message's content with a `[memory source <id>]`
- * tag, which is dropped so it never reads as typed on repaint, retry or edit.
+ * content unchanged. Stored messages that carry a `[memory source <id>]` tag in their
+ * content always carry their source too, so the tag never reaches this fallback.
  */
 export function typedText(message: Pick<ChatMessage, "content" | "memorySource">): string {
-  return message.memorySource?.text ?? message.content.replace(TRAILING_MEMORY_SOURCE_TAG, "");
+  return message.memorySource?.text ?? message.content;
 }
 
 /**
