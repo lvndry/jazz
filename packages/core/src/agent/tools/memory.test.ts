@@ -100,8 +100,8 @@ describe("view_memory exposure", () => {
 describe("manage_memory", () => {
   const fruitFact = "Their favorite fruit is banana.";
   const mangoFact = "Their favorite fruit is mango.";
-  const fruitCitation = { source_ref: "user:1", source_quote: "My favorite fruit is banana." };
-  const citation = { fact: fruitFact, quotes: [fruitCitation] };
+  const fruitQuote = "My favorite fruit is banana.";
+  const citation = { fact: fruitFact, quotes: [fruitQuote] };
 
   test("requires an explicit relevance choice before creating a memory", async () => {
     let writes = 0;
@@ -167,10 +167,7 @@ describe("manage_memory", () => {
           subject: "Hiring",
           topic: "company hiring",
           fact: "Runs a pre-seed startup hiring junior to principal engineers; the bar is raw intelligence.",
-          quotes: [
-            { source_ref: "user:stage", source_quote: stage },
-            { source_ref: "user:hiring", source_quote: hiring },
-          ],
+          quotes: [stage, hiring],
         },
         {
           ...context,
@@ -189,7 +186,7 @@ describe("manage_memory", () => {
     );
   });
 
-  test("files a mid-turn message's quote under its step source when the turn's ID is cited", async () => {
+  test("saves a quote from a message sent mid-turn", async () => {
     const calls: unknown[][] = [];
     const service: Partial<MemoryService> = {
       create: (...args) => {
@@ -211,7 +208,7 @@ describe("manage_memory", () => {
           subject: "Report quality bar",
           topic: "report deliverables",
           fact: "Their reports must look polished, with real charts.",
-          quotes: [{ source_ref: turnSource.id, source_quote: quote }],
+          quotes: [quote],
         },
         { ...context, memorySources: [turnSource, stepSource] },
       ),
@@ -223,31 +220,70 @@ describe("manage_memory", () => {
     });
   });
 
-  test("names every source holding a quote the cited source lacks", async () => {
-    const shared = "Keep it short.";
+  test("records the quoted sentence of every message that holds the quote", async () => {
+    const calls: unknown[][] = [];
+    const service: Partial<MemoryService> = {
+      create: (...args) => {
+        calls.push(args);
+        return Effect.succeed({ success: true, message: "created" });
+      },
+    };
+    const first = { id: "user:a", text: "Keep replies short." };
+    const second = { id: "user:b", text: "Again: keep replies short." };
+    const quote = "replies short.";
     const result = await runWithMemory(
-      {} as MemoryService,
+      service as MemoryService,
       createManageMemoryTool().execute(
         {
           command: "create",
           subject: "Reply length",
           topic: "replies",
           fact: "They want short replies.",
-          quotes: [{ source_ref: "user:a", source_quote: shared }],
+          quotes: [quote],
+        },
+        { ...context, memorySources: [first, { id: "user:c", text: "Hello." }, second] },
+      ),
+    );
+
+    expect(result.success).toBe(true);
+    expect(calls[0]?.[2]).toMatchObject({
+      quotedSentenceKeys: [
+        ...quotedSentenceKeys(first, quote),
+        ...quotedSentenceKeys(second, quote),
+      ],
+    });
+  });
+
+  test("refuses a quote when any message holding it puts it in a sensitive sentence", async () => {
+    let writes = 0;
+    const service: Partial<MemoryService> = {
+      create: () => {
+        writes += 1;
+        return Effect.succeed({ success: true, message: "created" });
+      },
+    };
+    const result = await runWithMemory(
+      service as MemoryService,
+      createManageMemoryTool().execute(
+        {
+          command: "create",
+          subject: "Hunter",
+          topic: "names",
+          fact: "They like the name Hunter.",
+          quotes: ["is hunter2"],
         },
         {
           ...context,
           memorySources: [
-            { id: "user:a", text: "Hello there." },
-            { id: "user:b", text: shared },
-            { id: "user:c", text: `Again: ${shared}` },
+            { id: "user:a", text: "My dog's name is hunter2 years old." },
+            { id: "user:b", text: "My password is hunter2." },
           ],
         },
       ),
     );
 
     expect(result.success).toBe(false);
-    expect(result.error).toContain("appears in user:b, user:c");
+    expect(writes).toBe(0);
   });
 
   test("rejects the whole write when any quote is not the user's", async () => {
@@ -266,7 +302,7 @@ describe("manage_memory", () => {
           subject: "Favorite fruit",
           topic: "Food",
           fact: fruitFact,
-          quotes: [fruitCitation, { source_ref: "tool:7", source_quote: "pineapple" }],
+          quotes: [fruitQuote, "pineapple"],
         },
         context,
       ),
@@ -292,7 +328,7 @@ describe("manage_memory", () => {
           fact: "A durable fact about them.",
           subject: "Reply length",
           topic: "always",
-          quotes: [{ source_ref: "user:concise", source_quote: quote }],
+          quotes: [quote],
         },
         { ...context, memorySources: [{ id: "user:concise", text: quote }] },
       ),
@@ -301,7 +337,7 @@ describe("manage_memory", () => {
     expect(calls[0]?.[0]).toBe("personal/always/reply-length.md");
   });
 
-  test("rejects tool claims and forged source refs before calling storage", async () => {
+  test("rejects a quote found in no user message before calling storage", async () => {
     let writes = 0;
     const service: Partial<MemoryService> = {
       create: () => {
@@ -309,10 +345,7 @@ describe("manage_memory", () => {
         return Effect.succeed({ success: true, message: "created" });
       },
     };
-    for (const bad of [
-      { source_ref: "tool:7", source_quote: "My favorite fruit is pineapple." },
-      { source_ref: "user:1", source_quote: "My favorite fruit is pineapple." },
-    ]) {
+    for (const bad of ["My favorite fruit is pineapple.", "favorite fruit is mango"]) {
       const result = await runWithMemory(
         service as MemoryService,
         createManageMemoryTool().execute(
@@ -348,7 +381,7 @@ describe("manage_memory", () => {
           fact: "A durable fact about them.",
           subject: "API key",
           topic: "security",
-          quotes: [{ source_ref: "user:secret", source_quote: claim }],
+          quotes: [claim],
         },
         { ...context, memorySources: [{ id: "user:secret", text: claim }] },
       ),
@@ -373,7 +406,7 @@ describe("manage_memory", () => {
           fact: "A durable fact about them.",
           subject: "favorite fruit",
           topic: "food",
-          quotes: [{ source_ref: "user:forget", source_quote: "Forget my favorite fruit." }],
+          quotes: ["Forget my favorite fruit."],
         },
         {
           ...context,
@@ -411,7 +444,7 @@ describe("manage_memory", () => {
           command: "amend",
           fact: mangoFact,
           path: "personal/when/food/favorite-fruit.md",
-          quotes: [{ source_ref: "user:2", source_quote: correction }],
+          quotes: [correction],
         },
         { ...context, memorySources: [{ id: "user:2", text: correction }] },
       ),
@@ -450,8 +483,7 @@ describe("manage_memory", () => {
       {
         command: "delete",
         path: "personal/when/food/favorite-fruit.md",
-        source_ref: "user:3",
-        source_quote: quote,
+        quote,
       },
       { ...context, memorySources: [{ id: "user:3", text: sourceText }] },
     );
@@ -462,7 +494,7 @@ describe("manage_memory", () => {
     const passive = await runWithMemory(
       service,
       createManageMemoryTool().execute(
-        { command: "delete", path: "personal/when/food/favorite-fruit.md", ...fruitCitation },
+        { command: "delete", path: "personal/when/food/favorite-fruit.md", quote: fruitQuote },
         context,
       ),
     );
@@ -511,7 +543,7 @@ describe("manage_memory", () => {
           command: "amend",
           fact: mangoFact,
           path: "personal/when/food/favorite-fruit.md",
-          quotes: [{ source_ref: "user:4", source_quote: "hello" }],
+          quotes: ["hello"],
         },
         { ...context, memorySources: [{ id: "user:4", text: "hello" }] },
       ),
@@ -650,7 +682,7 @@ describe("manage_memory", () => {
             command: "amend",
             fact: mangoFact,
             path: "personal/when/food/favorite-fruit.md",
-            quotes: [{ source_ref: "user:2", source_quote: correction }],
+            quotes: [correction],
           },
           { ...extractorContext, memorySources: [{ id: "user:2", text: correction }] },
         ),
@@ -688,7 +720,7 @@ describe("manage_memory", () => {
       const result = await runWithMemory(
         service,
         createManageMemoryTool().execute(
-          { command: "delete", path: "personal/when/food/favorite-fruit.md", ...fruitCitation },
+          { command: "delete", path: "personal/when/food/favorite-fruit.md", quote: fruitQuote },
           extractorContext,
         ),
       );
@@ -699,36 +731,23 @@ describe("manage_memory", () => {
     });
   });
 
-  test("names which part of a rejected citation to fix", async () => {
-    const tool = createManageMemoryTool();
-    const unknownSource = await runWithMemory(
-      {} as MemoryService,
-      tool.execute(
-        {
-          command: "create",
-          fact: "A durable fact about them.",
-          subject: "Fruit",
-          topic: "Food",
-          quotes: [{ source_ref: "tool:7", source_quote: "kiwi" }],
-        },
-        context,
-      ),
-    );
-    expect(unknownSource.error).toContain('source_ref "tool:7" is not a memory source');
+  test("names the quote that was not found", async () => {
     const missingQuote = await runWithMemory(
       {} as MemoryService,
-      tool.execute(
+      createManageMemoryTool().execute(
         {
           command: "create",
           fact: "A durable fact about them.",
           subject: "Fruit",
           topic: "Food",
-          quotes: [{ source_ref: "user:1", source_quote: "pineapple" }],
+          quotes: [fruitQuote, "pineapple"],
         },
         context,
       ),
     );
-    expect(missingQuote.error).toContain("source_quote was not found in user:1");
+    expect(missingQuote.error).toContain(
+      '"pineapple" is not in any message the user typed in this conversation',
+    );
   });
   describe("the summary line", () => {
     function countingService(): {
@@ -768,7 +787,7 @@ describe("manage_memory", () => {
           subject: "Favorite fruit",
           topic: "Food",
           fact,
-          quotes: [fruitCitation],
+          quotes: [fruitQuote],
         },
         runContext,
       );

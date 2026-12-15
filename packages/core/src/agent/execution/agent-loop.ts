@@ -26,7 +26,6 @@ import {
   type ToolRegistry,
   type ToolRequirements,
 } from "@/core/interfaces/tool-registry";
-import { formatMemorySourceTag } from "@/core/memory/source-trust";
 import type {
   ChatMessage,
   ConversationMessages,
@@ -2042,11 +2041,7 @@ function runIteration(
       const queued: ChatMessage =
         memorySource === undefined
           ? { role: "user", content }
-          : {
-              role: "user",
-              content: `${content}\n\n${formatMemorySourceTag(memorySource.id)}`,
-              memorySource,
-            };
+          : { role: "user", content, memorySource };
       if (ingested !== undefined && ingested.attachments.length > 0) {
         queued.attachments = ingested.attachments;
       }

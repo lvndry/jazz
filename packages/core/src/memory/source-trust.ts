@@ -1,19 +1,15 @@
 /**
  * Checks the user text behind an automatic memory mutation.
  *
- * The runner mints memory sources from real user ingress. A model can cite a
- * source and an exact span, but cannot create either one. Compaction passes the
- * original user messages here instead of trusting its rendered transcript.
+ * The runner mints memory sources from real user ingress. A model quotes the
+ * person's exact words and Jazz finds the messages that hold them, so a model
+ * can pick a span but cannot create one. Compaction passes the original user
+ * messages here instead of trusting its rendered transcript.
  */
 
 import type { ChatMessage, MemorySource } from "@/core/types/message";
 import { sha256Hex } from "@/core/utils/hash";
 import { slugifyMemorySegment } from "./entry-path";
-
-export interface MemorySourceCitation {
-  readonly sourceId: string;
-  readonly quote: string;
-}
 
 export const MAX_SOURCE_QUOTE_CHARS = 500;
 
@@ -21,28 +17,19 @@ export const MAX_SOURCE_QUOTE_CHARS = 500;
 export const MAX_ENTRY_QUOTES = 5;
 
 export type MemorySourceQuoteCheck =
-  | { readonly ok: true; readonly quote: string; readonly source: MemorySource }
-  | { readonly ok: false; readonly reason: "quote_length" | "unknown_source" | "quote_not_found" }
   | {
-      readonly ok: false;
-      readonly reason: "quote_in_several_sources";
-      readonly sourceIds: readonly string[];
-      readonly moreSources: boolean;
-    };
-
-/**
- * How many message IDs an ambiguous-quote rejection names: enough for the model to pick
- * the right one. A quote matching more messages than this is too generic to place, so
- * scanning stops there and the model is asked for a longer span.
- */
-export const MAX_AMBIGUOUS_SOURCE_IDS = 3;
+      readonly ok: true;
+      readonly quote: string;
+      readonly sources: readonly [MemorySource, ...MemorySource[]];
+    }
+  | { readonly ok: false; readonly reason: "quote_length" | "quote_not_found" };
 
 export type MemorySourceQuoteRejection = Extract<MemorySourceQuoteCheck, { ok: false }>;
 
 /**
  * Every source the model may quote this run: each earlier user message that carried
- * one, then the current message. Earlier turns keep their tag in history, so they
- * must stay quotable or the tag would ask for a citation the tool then refuses.
+ * one, then the current message. Earlier turns stay quotable so a fact stated a few
+ * turns back can still be saved.
  */
 export function collectMemorySources(
   history: readonly ChatMessage[],
@@ -54,85 +41,45 @@ export function collectMemorySources(
   return current === undefined ? earlier : [...earlier, current];
 }
 
-/** The tag the model sees on a user message it may quote as a memory source. */
-export function formatMemorySourceTag(sourceId: string): string {
-  return `[memory source ${sourceId}]`;
-}
-
-/** A memory-source tag appended to the end of a user message's model-facing content. */
-const TRAILING_MEMORY_SOURCE_TAG = /\s*\[memory source [^\]\s]+\]\s*$/;
-
-/**
- * What the person typed in a user message: its memory source when it has one, else its content
- * without a trailing source tag. For resending or editing a message, where the tag would
- * otherwise come back as if typed.
- */
+/** What the person typed in a user message: its memory source when it has one, else its content. */
 export function typedText(message: Pick<ChatMessage, "content" | "memorySource">): string {
-  return message.memorySource?.text ?? message.content.replace(TRAILING_MEMORY_SOURCE_TAG, "");
+  return message.memorySource?.text ?? message.content;
 }
 
 /**
- * Return the cited span and the source that holds it, or why the citation cannot be used.
+ * Return the quote and every user message that holds it, or why it cannot be used.
  *
- * When the span is missing from the cited source but sits in exactly one other source,
- * that source is returned instead: the trust boundary is that the words are text the
- * person typed, which still holds, while the ID is bookkeeping a model easily gets wrong.
- * A message sent mid-turn gets the turn's ID plus a `:step-N` suffix, and models tend to
- * cite the bare turn ID for it. The caller sees the swap as `source.id` differing from
- * the cited ID.
+ * The quote alone is the citation: words count when the person typed them, so every
+ * message holding them is evidence, and the checks that read the surrounding sentence
+ * or record it for later revocation run over all of them.
  */
 export function verifyMemorySourceQuote(
   sources: readonly MemorySource[] | undefined,
-  citation: MemorySourceCitation,
+  rawQuote: string,
 ): MemorySourceQuoteCheck {
-  const quote = citation.quote.trim();
+  const quote = rawQuote.trim();
   if (quote.length === 0 || quote.length > MAX_SOURCE_QUOTE_CHARS) {
     return { ok: false, reason: "quote_length" };
   }
-  const cited = sources?.find((candidate) => candidate.id === citation.sourceId);
-  if (cited?.text.includes(quote) === true) {
-    return { ok: true, quote, source: cited };
+  const [firstHolder, ...otherHolders] = (sources ?? []).filter((source) =>
+    source.text.includes(quote),
+  );
+  if (firstHolder === undefined) {
+    return { ok: false, reason: "quote_not_found" };
   }
-  const holders: MemorySource[] = [];
-  for (const candidate of sources ?? []) {
-    if (candidate.text.includes(quote)) {
-      holders.push(candidate);
-      if (holders.length > MAX_AMBIGUOUS_SOURCE_IDS) {
-        break;
-      }
-    }
-  }
-  const [onlyHolder] = holders;
-  if (holders.length === 1 && onlyHolder !== undefined) {
-    return { ok: true, quote, source: onlyHolder };
-  }
-  if (holders.length > 1) {
-    return {
-      ok: false,
-      reason: "quote_in_several_sources",
-      sourceIds: holders.slice(0, MAX_AMBIGUOUS_SOURCE_IDS).map((holder) => holder.id),
-      moreSources: holders.length > MAX_AMBIGUOUS_SOURCE_IDS,
-    };
-  }
-  return { ok: false, reason: cited === undefined ? "unknown_source" : "quote_not_found" };
+  return { ok: true, quote, sources: [firstHolder, ...otherHolders] };
 }
 
-/** Model-facing explanation for a rejected citation, naming the argument to fix. */
+/** Model-facing explanation for a rejected quote, naming the quote to fix. */
 export function describeQuoteRejection(
   rejection: MemorySourceQuoteRejection,
-  sourceId: string,
+  quote: string,
 ): string {
   switch (rejection.reason) {
     case "quote_length":
-      return `Memory write rejected: source_quote must be 1–${MAX_SOURCE_QUOTE_CHARS} characters.`;
-    case "unknown_source":
-      return `Memory write rejected: source_ref "${sourceId}" is not a memory source in this conversation. Use the ID from a ${formatMemorySourceTag("<id>")} tag.`;
+      return `Memory write rejected: each quote must be 1–${MAX_SOURCE_QUOTE_CHARS} characters.`;
     case "quote_not_found":
-      return `Memory write rejected: source_quote was not found in ${sourceId}. Copy the user's words exactly.`;
-    case "quote_in_several_sources":
-      return rejection.moreSources
-        ? `Memory write rejected: source_quote is not in ${sourceId} and appears in many messages, including ${rejection.sourceIds.join(", ")}. Quote a longer span from the message that states the fact, with that message's source_ref.`
-        : `Memory write rejected: source_quote is not in ${sourceId} but appears in ${rejection.sourceIds.join(", ")}. Set source_ref to the one that states the fact.`;
+      return `Memory write rejected: ${JSON.stringify(quote.trim())} is not in any message the user typed in this conversation. Copy the user's words exactly.`;
   }
 }
 

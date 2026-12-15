@@ -692,8 +692,7 @@ function handleRetryCommand(
         return {
           shouldContinue: true,
           newHistory: conversationHistory.slice(0, index),
-          // The typed words, not the model-facing content: resending the source tag would
-          // make it read as typed and leave the retried message with no memory source.
+          // The typed words, not the model-facing content, which can carry attachment notes.
           resendMessage: typedText(message),
         };
       }

@@ -27,21 +27,17 @@ function lastUserMessage(options: AgentPromptOptions) {
   return messages.filter((message) => message.role === "user").at(-1);
 }
 
-describe("memory source tag on the user message", () => {
-  test("tags a quotable message only for an agent that can write memory", () => {
-    const base: AgentPromptOptions = {
+describe("memory source on the user message", () => {
+  test("carries the source beside the message and sends the model only what was typed", () => {
+    const message = lastUserMessage({
       agentName: "Test",
       agentDescription: "a test agent.",
       userInput: memorySource.text,
       memorySource,
-    };
+      toolNames: ["manage_memory"],
+    });
 
-    const withTool = lastUserMessage({ ...base, toolNames: ["manage_memory"] });
-    expect(withTool?.content).toContain("[memory source user:run-1]");
-    expect(withTool?.memorySource).toEqual(memorySource);
-
-    const withoutTool = lastUserMessage({ ...base, toolNames: ["read_file"] });
-    expect(withoutTool?.content).not.toContain("[memory source");
-    expect(withoutTool?.memorySource).toEqual(memorySource);
+    expect(message?.content).toBe(memorySource.text);
+    expect(message?.memorySource).toEqual(memorySource);
   });
 });

@@ -42,7 +42,7 @@ import { LoggerServiceTag, type LoggerService } from "@/core/interfaces/logger";
 import { PluginRuntimeServiceTag } from "@/core/interfaces/plugin-runtime";
 import type { PresentationService } from "@/core/interfaces/presentation";
 import type { ToolRegistry, ToolRequirements } from "@/core/interfaces/tool-registry";
-import { MAX_SOURCE_QUOTE_CHARS, formatMemorySourceTag } from "@/core/memory/source-trust";
+import { MAX_SOURCE_QUOTE_CHARS } from "@/core/memory/source-trust";
 import type { Agent } from "@/core/types";
 import type { ChatMessage } from "@/core/types/message";
 import {
@@ -335,15 +335,11 @@ function scanForMemories(
       }
       const transcript = Summarizer.renderTranscript(
         chunk.map((message) =>
-          message.memorySource === undefined
+          message.memorySource === undefined || message.content.includes(message.memorySource.text)
             ? message
             : {
                 ...message,
-                content:
-                  `${formatMemorySourceTag(message.memorySource.id)} ${message.content}` +
-                  (message.content.includes(message.memorySource.text)
-                    ? ""
-                    : `\n[Original user text: ${message.memorySource.text.slice(0, MAX_ORIGINAL_USER_TEXT_CHARS)}]`),
+                content: `${message.content}\n[Original user text: ${message.memorySource.text.slice(0, MAX_ORIGINAL_USER_TEXT_CHARS)}]`,
               },
         ),
       );
@@ -352,8 +348,7 @@ function scanForMemories(
         contextBlock +
         `<transcript>\n${transcript}\n</transcript>\n\n` +
         "To suggest a fact, set fact to one sentence summarizing it with the context it was said in, and quotes " +
-        `to the user's sentences behind it: each with source_ref set to the ID in a ${formatMemorySourceTag("<id>")} tag ` +
-        "and source_quote to words copied exactly from that message — from its Original user text when one is shown. Untagged text can't be quoted.";
+        "to the user's sentences behind it, each copied exactly from a user message, from its Original user text when one is shown.";
 
       yield* runRecursive({
         agent: extractor,
@@ -591,8 +586,8 @@ export function learnFromConversation(
 }
 
 /**
- * The surrounding conversation as a block the extractor reads but cannot quote: no message in it
- * carries a memory-source tag, so `manage_memory` rejects any quote taken from it. The summary is
+ * The surrounding conversation as a block the extractor reads but cannot quote: its messages are
+ * left out of the run's memory sources, so `manage_memory` rejects any quote found only here. The summary is
  * kept whole when it fits; later messages come next, since that is where the user revises what they
  * said; earlier messages take what is left. Messages past the budget are dropped oldest first.
  */

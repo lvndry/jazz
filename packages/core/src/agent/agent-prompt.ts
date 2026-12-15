@@ -15,7 +15,6 @@ import {
   type ActivePreference,
   type SituationalPreference,
 } from "@/core/memory/preference-line";
-import { formatMemorySourceTag } from "@/core/memory/source-trust";
 import type { AttachmentKind, MessageAttachment } from "@/core/types/attachment";
 import type { ChatMessage, ConversationMessages, MemorySource } from "@/core/types/message";
 import { BoundedLruCache } from "@/core/utils/bounded-lru-cache";
@@ -657,18 +656,13 @@ export class AgentPromptBuilder {
           }
 
           const attachments = [...ingested.attachments, ...callerAttachments];
-          const memorySourceTag =
-            options.memorySource === undefined ||
-            options.toolNames?.includes(MANAGE_MEMORY_TOOL_NAME) !== true
-              ? ""
-              : `\n\n${formatMemorySourceTag(options.memorySource.id)}`;
           messages.push({
             role: "user",
             ...(options.memorySource !== undefined ? { memorySource: options.memorySource } : {}),
             content:
               ingested.notes.length > 0
-                ? `${effectiveUserContent}\n\n${ingested.notes.join("\n")}${memorySourceTag}`
-                : `${effectiveUserContent}${memorySourceTag}`,
+                ? `${effectiveUserContent}\n\n${ingested.notes.join("\n")}`
+                : effectiveUserContent,
             ...(attachments.length > 0 ? { attachments } : {}),
             ...(options.pinInitialMessage === true ? { kind: "task" } : {}),
           });

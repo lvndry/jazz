@@ -9,8 +9,8 @@
  * longer the injected one and shift every line number `str_replace` and
  * `insert` address.
  *
- * Model-facing writes validate an exact quote against a memory source at the
- * memory tool boundary. A verified quote does not prove a statement is durable
+ * Model-facing writes check that each quote appears in a message the user
+ * typed, at the memory tool boundary. A verified quote does not prove a statement is durable
  * or its topic is right.
  *
  * Nothing here is load-bearing for recall. Recall reads the tree, so an entry
