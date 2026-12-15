@@ -238,7 +238,21 @@ describe("sentence scans over a long message", () => {
     const started = performance.now();
     expect(isSensitiveUserClaim(paste, "w", [])).toBe(false);
     expect(quotedSentenceKeys(paste, "w")).toHaveLength(1);
-    expect(isForgetInstruction(paste, "w")).toBe(false);
+    expect(performance.now() - started).toBeLessThan(LONG_MESSAGE_SCAN_BUDGET_MS);
+  });
+
+  test("stay linear for a one-character quote in text that is all short sentences", () => {
+    const dense: MemorySource = { id: "user:dense", text: "a.".repeat(100_000) };
+    const started = performance.now();
+    expect(isSensitiveUserClaim(dense, "a", [])).toBe(false);
+    expect(quotedSentenceKeys(dense, "a")).toHaveLength(1);
+    expect(performance.now() - started).toBeLessThan(LONG_MESSAGE_SCAN_BUDGET_MS);
+  });
+
+  test("stay linear when checking whether a repeated request opens a sentence", () => {
+    const paste: MemorySource = { id: "user:paste", text: `so ${"forget it ".repeat(20_000)}` };
+    const started = performance.now();
+    expect(isForgetInstruction(paste, "forget it")).toBe(false);
     expect(performance.now() - started).toBeLessThan(LONG_MESSAGE_SCAN_BUDGET_MS);
   });
 });

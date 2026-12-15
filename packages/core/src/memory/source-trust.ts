@@ -141,21 +141,6 @@ function isSentenceBoundary(character: string | undefined): boolean {
   return character !== undefined && SENTENCE_BOUNDARY_PATTERN.test(character);
 }
 
-/** Index of the first value in ascending `sorted` that is at least `target`, or `sorted.length`. */
-function firstIndexAtLeast(sorted: readonly number[], target: number): number {
-  let low = 0;
-  let high = sorted.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if ((sorted[middle] ?? 0) < target) {
-      low = middle + 1;
-    } else {
-      high = middle;
-    }
-  }
-  return low;
-}
-
 function quoteOccurrences(source: MemorySource, quote: string): readonly number[] {
   const occurrences: number[] = [];
   let index = source.text.indexOf(quote);
@@ -170,9 +155,10 @@ function quoteOccurrences(source: MemorySource, quote: string): readonly number[
  * The distinct stretches of the source that hold an occurrence of the quote, each widened to
  * the sentences it touches, so a quote cannot hide its own context.
  *
- * Boundaries are found once and each occurrence is placed by binary search, and identical
- * stretches are sliced once: a one-character quote in a long message without punctuation
- * matches thousands of times but costs one pass and one slice.
+ * Occurrences come in order, so two cursors walk the boundaries forward once, a repeat of the
+ * previous stretch is skipped before it is sliced, and identical text is kept once: a
+ * one-character quote matching thousands of times costs one pass either way, with or without
+ * punctuation.
  */
 function enclosingSentences(source: MemorySource, quote: string): readonly string[] {
   const { text } = source;
@@ -182,20 +168,37 @@ function enclosingSentences(source: MemorySource, quote: string): readonly strin
       boundaries.push(index);
     }
   }
-  const stretches = new Map<string, string>();
+  const stretches = new Set<string>();
+  let boundaryBeforeStart = 0;
+  let boundaryAtOrAfterEnd = 0;
+  let previousStart = -1;
+  let previousEnd = -1;
   for (const start of quoteOccurrences(source, quote)) {
     const end = start + quote.length;
-    const previousBoundary = boundaries[firstIndexAtLeast(boundaries, start) - 1];
+    while (
+      boundaryBeforeStart < boundaries.length &&
+      (boundaries[boundaryBeforeStart] ?? 0) < start
+    ) {
+      boundaryBeforeStart += 1;
+    }
+    while (
+      boundaryAtOrAfterEnd < boundaries.length &&
+      (boundaries[boundaryAtOrAfterEnd] ?? 0) < end
+    ) {
+      boundaryAtOrAfterEnd += 1;
+    }
+    const previousBoundary = boundaries[boundaryBeforeStart - 1];
     const sentenceStart = previousBoundary === undefined ? 0 : previousBoundary + 1;
     const sentenceEnd = isSentenceBoundary(text[end - 1])
       ? end
-      : (boundaries[firstIndexAtLeast(boundaries, end)] ?? text.length);
-    const key = `${sentenceStart}:${sentenceEnd}`;
-    if (!stretches.has(key)) {
-      stretches.set(key, text.slice(sentenceStart, sentenceEnd));
+      : (boundaries[boundaryAtOrAfterEnd] ?? text.length);
+    if (sentenceStart !== previousStart || sentenceEnd !== previousEnd) {
+      stretches.add(text.slice(sentenceStart, sentenceEnd));
+      previousStart = sentenceStart;
+      previousEnd = sentenceEnd;
     }
   }
-  return [...stretches.values()];
+  return [...stretches];
 }
 
 /** Sentences of the source overlapped by some occurrence of the quote. */
