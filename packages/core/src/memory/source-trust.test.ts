@@ -221,4 +221,25 @@ describe("typedText", () => {
     ).toBe("book Basel");
     expect(typedText({ content: "book Basel" })).toBe("book Basel");
   });
+
+  test("drops a trailing source tag from a stored message without a source", () => {
+    expect(typedText({ content: "book Basel\n\n[memory source user:abc]" })).toBe("book Basel");
+    expect(typedText({ content: "quote [memory source x] mid-sentence stays" })).toBe(
+      "quote [memory source x] mid-sentence stays",
+    );
+  });
+});
+
+/** Far above the linear scan's few milliseconds, far below the quadratic scan's minutes on this input. */
+const LONG_MESSAGE_SCAN_BUDGET_MS = 1000;
+
+describe("sentence scans over a long message", () => {
+  test("stay linear for a one-character quote in text without punctuation", () => {
+    const paste: MemorySource = { id: "user:paste", text: "word ".repeat(40_000) };
+    const started = performance.now();
+    expect(isSensitiveUserClaim(paste, "w", [])).toBe(false);
+    expect(quotedSentenceKeys(paste, "w")).toHaveLength(1);
+    expect(isForgetInstruction(paste, "w")).toBe(false);
+    expect(performance.now() - started).toBeLessThan(LONG_MESSAGE_SCAN_BUDGET_MS);
+  });
 });
