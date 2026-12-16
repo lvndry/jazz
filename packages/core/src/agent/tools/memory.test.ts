@@ -548,6 +548,18 @@ describe("manage_memory", () => {
     ]);
   });
 
+  test("refuses a direct request that names something other than the entry", async () => {
+    const { service, renames } = countingRenameService();
+    const request = "Move the meeting to Friday.";
+    const result = await runWithMemory(
+      service,
+      renameFruitCiting([{ id: "user:6", text: request }], request),
+    );
+
+    expect(result.success).toBe(false);
+    expect(renames()).toHaveLength(0);
+  });
+
   test("renames only when a message holding the quote opens a sentence with the request", async () => {
     const { service, renames } = countingRenameService();
     const quote = "rename my fruit preference";
