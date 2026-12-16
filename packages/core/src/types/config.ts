@@ -469,6 +469,7 @@ export interface LLMConfig {
   readonly ai_gateway?: LLMProviderConfig;
   readonly alibaba?: LLMProviderConfig;
   readonly anthropic?: AnthropicProviderConfig;
+  readonly atlara?: LLMProviderConfig;
   readonly cerebras?: LLMProviderConfig;
   readonly chatgpt?: ChatGPTProviderConfig;
   readonly claude_code?: ClaudeCodeProviderConfig;

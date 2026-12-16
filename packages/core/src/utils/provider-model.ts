@@ -10,6 +10,7 @@ const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   ai_gateway: "Vercel AI Gateway",
   alibaba: "Alibaba",
   anthropic: "Anthropic",
+  atlara: "Atlara",
   cerebras: "Cerebras",
   chatgpt: "ChatGPT",
   claude_code: "Claude Code",

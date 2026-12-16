@@ -150,13 +150,15 @@ export const BUILTIN_MODEL_CAPABILITY_REGISTRY = {
  * `openai-compatible.*` transport, because those encode the chat-completions
  * wire rather than a vendor. NVIDIA NIM, OrcaRouter and Refuseless ship no built-in profile:
  * NIM rejects unknown top-level request fields, so a guessed control fails the
- * request instead of being ignored. Operators opt a model in through
+ * request instead of being ignored. Atlara ships none either: it routes to many
+ * vendors whose controls differ by model. Operators opt a model in through
  * `capabilityOverrides`.
  */
 const OPENAI_COMPATIBLE_CHAT_PROVIDERS: ReadonlySet<ProviderName> = new Set([
   "llamacpp",
   "vllm",
   "sglang",
+  "atlara",
   "nodecode",
   "nvidia",
   "orcarouter",
