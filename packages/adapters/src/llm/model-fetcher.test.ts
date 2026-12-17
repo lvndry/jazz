@@ -178,6 +178,57 @@ describe("ModelFetcher", () => {
     ]);
   });
 
+  it("lists Hopscotch chat models and skips entries without chat completions", async () => {
+    global.fetch = fakeFetch(
+      mock(() =>
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              data: [
+                {
+                  id: "z-ai/glm-5.3",
+                  uniblock: {
+                    display_name: "GLM-5.3",
+                    context_window_tokens: 1_000_000,
+                    endpoint_families: ["chat_completions"],
+                    capabilities: { tools: "unknown" },
+                  },
+                },
+                {
+                  id: "example/no-tools",
+                  uniblock: {
+                    endpoint_families: ["chat_completions", "responses"],
+                    capabilities: { tools: "no" },
+                  },
+                },
+                {
+                  id: "example/embedding",
+                  uniblock: { endpoint_families: ["embeddings"] },
+                },
+                {
+                  id: "example/image",
+                  uniblock: { endpoint_families: ["image_generations"] },
+                },
+              ],
+            }),
+        }),
+      ),
+    );
+
+    const models = await Effect.runPromise(
+      fetcher.fetchModels("hopscotch", "https://api.hopscotchlabs.ai", "/v1/models", "test-key"),
+    );
+
+    expect(models.map((model) => model.id)).toEqual(["z-ai/glm-5.3", "example/no-tools"]);
+    expect(models[0]).toMatchObject({
+      displayName: "GLM-5.3",
+      contextWindow: 1_000_000,
+      supportsTools: true,
+    });
+    expect(models[1]).toMatchObject({ displayName: "example/no-tools", supportsTools: false });
+  });
+
   it("lists Nodecode chat models and skips non-conversational entries", async () => {
     global.fetch = fakeFetch(
       mock(() =>

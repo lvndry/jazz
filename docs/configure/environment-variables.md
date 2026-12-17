@@ -87,6 +87,7 @@ A provider key in the environment overrides a stored global key. An agent-specif
 | `fireworks`  | `FIREWORKS_API_KEY`                                 |
 | `gemini`     | `GOOGLE_GENERATIVE_AI_API_KEY`, or `GEMINI_API_KEY` |
 | `groq`       | `GROQ_API_KEY`                                      |
+| `hopscotch`  | `HOPSCOTCH_API_KEY`                                 |
 | `llamacpp`   | `LLAMACPP_API_KEY`                                  |
 | `minimax`    | `MINIMAX_API_KEY`                                   |
 | `mistral`    | `MISTRAL_API_KEY`                                   |

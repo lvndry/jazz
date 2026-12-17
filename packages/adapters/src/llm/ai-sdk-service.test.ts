@@ -768,6 +768,110 @@ describe("AI SDK Service - Unit Tests", () => {
       }
     });
 
+    it("sends Hopscotch chat requests to api.hopscotchlabs.ai with Bearer auth", async () => {
+      const requests: {
+        url: string;
+        authorization: string | null;
+        body: Record<string, unknown>;
+      }[] = [];
+      const original = globalThis.fetch;
+      globalThis.fetch = fakeFetch(async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const rawBody = typeof init?.body === "string" ? init.body : "{}";
+        requests.push({
+          url,
+          authorization: new Headers(init?.headers).get("authorization"),
+          body: JSON.parse(rawBody) as Record<string, unknown>,
+        });
+        return new Response(
+          JSON.stringify({
+            id: "chatcmpl-hopscotch-1",
+            object: "chat.completion",
+            created: 0,
+            model: "z-ai/glm-5.3",
+            choices: [
+              {
+                index: 0,
+                message: { role: "assistant", content: "ok" },
+                finish_reason: "stop",
+              },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      });
+      try {
+        const testEffect = Effect.gen(function* () {
+          const llmService = yield* LLMServiceTag;
+          return yield* llmService.createChatCompletion("hopscotch", {
+            model: "z-ai/glm-5.3",
+            messages: [{ role: "user", content: "hello" }],
+          });
+        });
+        const response = await runWithTestLayers(
+          testEffect,
+          createTestConfigLayer({ hopscotch: { api_key: "hopscotch-test" } }),
+        );
+        expect(response.content).toBe("ok");
+        const chatRequest = requests.find((request) => request.url.includes("/chat/completions"));
+        expect(chatRequest?.url).toBe("https://api.hopscotchlabs.ai/v1/chat/completions");
+        expect(chatRequest?.authorization).toBe("Bearer hopscotch-test");
+        expect(chatRequest?.body["model"]).toBe("z-ai/glm-5.3");
+        expect(chatRequest?.body["reasoning_effort"]).toBeUndefined();
+      } finally {
+        globalThis.fetch = original;
+      }
+    });
+
+    it("detects a Hopscotch key from HOPSCOTCH_API_KEY and lists models with it", async () => {
+      const authorizationHeaders: (string | null)[] = [];
+      const originalFetch = global.fetch;
+      const savedKey = process.env["HOPSCOTCH_API_KEY"];
+      process.env["HOPSCOTCH_API_KEY"] = "hopscotch-from-env";
+      global.fetch = fakeFetch(
+        mock((_input: unknown, init?: { headers?: HeadersInit }) => {
+          authorizationHeaders.push(new Headers(init?.headers).get("authorization"));
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                data: [
+                  {
+                    id: "z-ai/glm-5.3",
+                    uniblock: {
+                      display_name: "GLM-5.3",
+                      context_window_tokens: 1_000_000,
+                      endpoint_families: ["chat_completions"],
+                    },
+                  },
+                ],
+              }),
+            ),
+          );
+        }),
+      );
+      try {
+        const provider = await runWithTestLayers(
+          Effect.gen(function* () {
+            const llmService = yield* LLMServiceTag;
+            return yield* llmService.getProvider("hopscotch");
+          }),
+          createTestConfigLayer({ openai: { api_key: "sk-test" } }),
+        );
+        expect(authorizationHeaders).toEqual(["Bearer hopscotch-from-env"]);
+        expect(provider.supportedModels.map((model) => model.id)).toEqual(["z-ai/glm-5.3"]);
+        expect(provider.supportedModels.map((model) => model.contextWindow)).toEqual([1_000_000]);
+      } finally {
+        global.fetch = originalFetch;
+        if (savedKey === undefined) {
+          delete process.env["HOPSCOTCH_API_KEY"];
+        } else {
+          process.env["HOPSCOTCH_API_KEY"] = savedKey;
+        }
+      }
+    });
+
     it("should mark Ollama as configured even without API key", async () => {
       const testEffect = Effect.gen(function* () {
         const llmService = yield* LLMServiceTag;

@@ -865,6 +865,35 @@ const LIST_EXTRACTORS: Partial<Record<ProviderName, (data: unknown) => RawModelE
         },
       }));
   },
+  hopscotch: (data: unknown) => {
+    const response = data as {
+      data?: {
+        id: string;
+        uniblock?: {
+          display_name?: string;
+          context_window_tokens?: number | null;
+          endpoint_families?: string[];
+          capabilities?: { tools?: string };
+        };
+      }[];
+    };
+    // `/v1/models` also lists embedding, image, audio and video models; keep the ones served
+    // on chat completions. Tool support is reported as "yes", "no" or "unknown".
+    return (response.data ?? [])
+      .filter(
+        (model) =>
+          model.uniblock?.endpoint_families === undefined ||
+          model.uniblock.endpoint_families.includes("chat_completions"),
+      )
+      .map((model) => ({
+        id: model.id,
+        displayName: model.uniblock?.display_name ?? model.id,
+        fallback: {
+          contextWindow: model.uniblock?.context_window_tokens ?? DEFAULT_CONTEXT_WINDOW,
+          supportsTools: model.uniblock?.capabilities?.tools !== "no",
+        },
+      }));
+  },
   nvidia: (data: unknown) => {
     const response = data as { data?: { id: string }[] };
     return (response.data ?? [])

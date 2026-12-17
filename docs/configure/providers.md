@@ -26,6 +26,7 @@ The provider identifiers below come from `AVAILABLE_PROVIDERS` in [`packages/cor
 | `fireworks`   | `FIREWORKS_API_KEY`                                               |
 | `gemini`      | `GOOGLE_GENERATIVE_AI_API_KEY`, or `GEMINI_API_KEY`               |
 | `groq`        | `GROQ_API_KEY`                                                    |
+| `hopscotch`   | `HOPSCOTCH_API_KEY`                                               |
 | `llamacpp`    | `LLAMACPP_API_KEY` when the server requires bearer authentication |
 | `minimax`     | `MINIMAX_API_KEY`                                                 |
 | `mistral`     | `MISTRAL_API_KEY`                                                 |
@@ -56,7 +57,7 @@ The configuration wizard writes secrets to macOS Keychain or libsecret when avai
 Each Jazz home has separate credentials. After changing `JAZZ_HOME` or `--data-dir`,
 configure keys and MCP OAuth again for that home.
 
-To set a key by hand, run `jazz config set <provider>` (for example `jazz config set anthropic`) and paste the key when asked, so it never lands in your shell history. Jazz trims a pasted key and, for providers with a free endpoint to ask (OpenAI, Anthropic, Gemini, OpenRouter, xAI, Cerebras, DeepSeek, Fireworks, Groq, Mistral, Nodecode, Together AI), checks it before saving: a key rejected with `401` is asked for again. A `403` saves the key with a warning because a restricted key may allow inference without allowing model listing; the first model request determines whether it can run. A provider pointed at a custom `base_url` is not checked.
+To set a key by hand, run `jazz config set <provider>` (for example `jazz config set anthropic`) and paste the key when asked, so it never lands in your shell history. Jazz trims a pasted key and, for providers with a free endpoint to ask (OpenAI, Anthropic, Gemini, OpenRouter, xAI, Cerebras, DeepSeek, Fireworks, Groq, Hopscotch, Mistral, Nodecode, Together AI), checks it before saving: a key rejected with `401` is asked for again. A `403` saves the key with a warning because a restricted key may allow inference without allowing model listing; the first model request determines whether it can run. A provider pointed at a custom `base_url` is not checked.
 
 In the interactive `/settings` → **Model providers** and **Web search** menus, a configured key stays masked. Press `e` to replace it or `c` to copy it to the system clipboard. Press `Esc` at the key prompt to keep the saved key and return to the provider list. Jazz never prints the key in the terminal. ChatGPT's OAuth credential can also be copied from its provider settings. It includes the refresh token. For hosted CI, set the copied JSON bundle as `JAZZ_CHATGPT_CREDENTIAL`; Jazz removes it from its child-process environment, stores it in its normal private credential store, and refreshes it automatically. A workflow must persist rotated bundles if its runners are ephemeral.
 
@@ -141,6 +142,15 @@ OrcaRouter exposes an OpenAI-compatible catalog of provider-prefixed model IDs, 
 
 ```bash
 export ORCAROUTER_API_KEY="..."
+jazz agent create
+```
+
+## Hopscotch
+
+The `hopscotch` provider talks to [Hopscotch](https://docs.hopscotchlabs.ai/integrations/overview) at `https://api.hopscotchlabs.ai/v1`, an OpenAI-compatible LLM router. Model IDs are pinned as `provider/model`, for example `z-ai/glm-5.3` or `google-aistudio/gemini-4-neon`. Get a key from [Hopscotch API keys](https://platform.hopscotchlabs.ai/keys). Jazz lists the models served on chat completions from `/v1/models` (skipping embedding, image, audio and video models) and fills in context windows and pricing from models.dev when present, otherwise from the listing. Hopscotch ships no built-in reasoning profile; a model can declare controls under [`llm.capabilityOverrides`](#model-capability-overrides).
+
+```bash
+export HOPSCOTCH_API_KEY="..."
 jazz agent create
 ```
 
@@ -339,7 +349,7 @@ Models.dev supplies broad metadata such as context length, tool support, and whe
 
 Keys are exact server-facing model IDs. To set one field from the command line, quote a model ID that contains dots: `jazz config set 'llm.capabilityOverrides.nvidia."deepseek-ai/deepseek-v4.1-flash".supportsTools' true`. An override also corrects the model lists `jazz agent create` and `jazz agent edit` show, so their tool and reasoning steps match what requests do. Resolution is operator override, live local-server metadata, Jazz's exact-model profile, provider default, then Models.dev. When none of them says whether a cloud model takes tools (a model released after the catalog, a custom id, or the catalog unreachable), Jazz assumes it does. A local server's model gets tools only once the server reports them. Whenever a run sends no tools to an agent that has some, every surface warns: stderr for `jazz run`, the chat transcript, `toolsDisabled: true` in the JSON envelope, and a notice under the bot's answer. A template budget (`openai-compatible.chat.template-thinking-budget`) is never assumed from a model family: declare it only when the active template reads `thinking_budget`.
 
-Transports name the request field Jazz sends. OpenAI-compatible providers (`llamacpp`, `vllm`, `sglang`, `nodecode`, `nvidia`, `orcarouter`, `refuseless`) accept all three `openai-compatible.chat.*` transports; the two engine budgets belong to the server that defines the field:
+Transports name the request field Jazz sends. OpenAI-compatible providers (`llamacpp`, `vllm`, `sglang`, `hopscotch`, `nodecode`, `nvidia`, `orcarouter`, `refuseless`) accept all three `openai-compatible.chat.*` transports; the two engine budgets belong to the server that defines the field:
 
 | Transport                                         | Kind     | Request field                                                                              |
 | ------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------ |

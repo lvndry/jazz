@@ -253,4 +253,13 @@ describe("resolveModelCapabilities", () => {
     expect(other.reasoning).toEqual({ kind: "unknown" });
     expect(other.source.reasoning).toBe("unknown");
   });
+
+  test("leaves Hopscotch models unprofiled", () => {
+    const glm = resolveModelCapabilities({
+      provider: "hopscotch",
+      modelId: "z-ai/glm-5.3",
+    });
+    expect(glm.reasoning).toEqual({ kind: "unknown" });
+    expect(glm.source.reasoning).toBe("unknown");
+  });
 });

@@ -37,6 +37,7 @@ export const AVAILABLE_PROVIDERS = [
   "deepseek",
   "fireworks",
   "groq",
+  "hopscotch",
   "llamacpp",
   "minimax",
   "mistral",
