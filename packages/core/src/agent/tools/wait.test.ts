@@ -15,7 +15,7 @@ import {
 } from "@/core/interfaces/job-queue-service";
 import { LoggerServiceTag, type LoggerService } from "@/core/interfaces/logger";
 import type { ToolExecutionContext, ToolExecutionResult } from "@/core/types";
-import { createWaitTools, worstCaseRuns } from "./wait";
+import { createWaitTools, watchingNotice, worstCaseRuns } from "./wait";
 
 const fileSystemContext: FileSystemContextService = {
   getCwd: () => Effect.succeed(process.cwd()),
@@ -151,7 +151,27 @@ describe("wait_for", () => {
     const result = await run({ command: "echo ready", description: "already done" });
 
     expect(result.success).toBe(true);
-    expect(result.result).toEqual({ status: "holds", output: "ready" });
+    expect(result.result).toMatchObject({
+      status: "holds",
+      message: "Already true, nothing is being watched",
+      output: "ready",
+    });
+    expect(enqueueCalls).toHaveLength(0);
+  });
+
+  /** `|| echo running` makes the check exit 0 on every run, so no wait is ever armed. */
+  it("reports a check whose fallback always exits 0 as holding, with nothing scheduled", async () => {
+    enqueueCalls.length = 0;
+    const result = await run({
+      command: "false && echo done || echo running",
+      description: "a fallback that swallows the exit code",
+    });
+
+    expect(result.result).toMatchObject({ status: "holds", output: "running" });
+    expect(result.result).not.toHaveProperty("batchId");
+    const note = (result.result as { note: string }).note;
+    expect(note).toContain("no background wait exists");
+    expect(note).toContain("exits non-zero until it is done");
     expect(enqueueCalls).toHaveLength(0);
   });
 
@@ -171,6 +191,14 @@ describe("wait_for", () => {
     },
     WAIT_FOR_FIRST_CHECK_TIMEOUT_MS + 5_000,
   );
+
+  it("says watching only when a worker started", () => {
+    expect(watchingNotice({ spawned: true })).toEqual({ message: "Watching in the background" });
+
+    const queued = watchingNotice({ spawned: false, reason: "no jazz binary" });
+    expect(queued.message).toBe("Queued, checked only while jazz daemon runs");
+    expect(queued.warning).toContain("no jazz binary");
+  });
 
   /**
    * The check before the call returns is one of the runs the person approved, and it spends the
