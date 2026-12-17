@@ -37,6 +37,7 @@ const PROVIDER_ORIGINS: Partial<Record<ProviderName, string>> = {
   deepseek: "https://api.deepseek.com",
   fireworks: "https://api.fireworks.ai",
   groq: "https://api.groq.com",
+  hopscotch: "https://api.hopscotchlabs.ai",
   mistral: "https://api.mistral.ai",
   nodecode: "https://api.nodecode.ai",
   orcarouter: "https://api.orcarouter.ai",

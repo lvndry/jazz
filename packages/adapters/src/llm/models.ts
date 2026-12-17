@@ -73,6 +73,11 @@ export const PROVIDER_MODELS: Record<ProviderName, ModelSource> = {
     endpointPath: "/models",
     defaultBaseUrl: "https://api.groq.com/openai/v1",
   },
+  hopscotch: {
+    type: "dynamic",
+    endpointPath: "/v1/models",
+    defaultBaseUrl: "https://api.hopscotchlabs.ai",
+  },
   minimax: { type: "models-dev" },
   mistral: { type: "models-dev" },
   moonshotai: { type: "models-dev" },

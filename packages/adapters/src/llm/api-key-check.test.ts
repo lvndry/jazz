@@ -54,4 +54,21 @@ describe("checkApiKey", () => {
       "https://api.nodecode.ai/v1/models",
     ]);
   });
+
+  it("checks Hopscotch keys against /v1/models", async () => {
+    const calls: { url: string; authorization: string | undefined }[] = [];
+    const recording = fakeFetch(async (url: string, init?: RequestInit) => {
+      calls.push({
+        url,
+        authorization: (init?.headers as Record<string, string> | undefined)?.["Authorization"],
+      });
+      return new Response("{}", { status: calls.length === 1 ? 200 : 401 });
+    });
+    expect(await checkApiKey("hopscotch", "hopscotch-good", recording)).toBe("accepted");
+    expect(await checkApiKey("hopscotch", "hopscotch-bad", recording)).toBe("rejected");
+    expect(calls).toEqual([
+      { url: "https://api.hopscotchlabs.ai/v1/models", authorization: "Bearer hopscotch-good" },
+      { url: "https://api.hopscotchlabs.ai/v1/models", authorization: "Bearer hopscotch-bad" },
+    ]);
+  });
 });

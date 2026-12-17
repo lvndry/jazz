@@ -21,6 +21,7 @@ export const LLM_PROVIDER_ENV_VARS: Record<string, string> = {
   fireworks: "FIREWORKS_API_KEY",
   gemini: "GOOGLE_GENERATIVE_AI_API_KEY",
   groq: "GROQ_API_KEY",
+  hopscotch: "HOPSCOTCH_API_KEY",
   llamacpp: "LLAMACPP_API_KEY",
   minimax: "MINIMAX_API_KEY",
   mistral: "MISTRAL_API_KEY",
