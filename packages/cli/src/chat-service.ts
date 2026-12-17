@@ -100,7 +100,13 @@ import { storageSafeSegment } from "@jazz/core/utils/storage-id";
 import type { WorkflowService } from "@jazz/core/workflows/workflow-service";
 import chalk from "chalk";
 import { Effect, Fiber, FileSystem, Layer, Option } from "effect";
-import { chatModeForPolicy, policyForChatMode, startingChatMode } from "@/cli/chat/approval-mode";
+import {
+  chatModeForPolicy,
+  lastUsedChatMode,
+  policyForChatMode,
+  rememberLastUsedChatMode,
+  startingChatMode,
+} from "@/cli/chat/approval-mode";
 import { reasoningEffortLabel } from "@/cli/helpers/reasoning";
 import {
   attachPaneStateReporting,
@@ -686,7 +692,12 @@ export class ChatServiceImpl implements ChatService {
         appConfig.chat?.defaultCostLimitUSD !== undefined
           ? { maxCostUSD: appConfig.chat.defaultCostLimitUSD }
           : {};
-      const initialApprovalMode = startingChatMode(options?.initialApprovalMode, appConfig.chat);
+      const jazzState = yield* JazzStateServiceTag;
+      const lastUsedApprovalMode = yield* lastUsedChatMode();
+      const initialApprovalMode = startingChatMode(
+        { recorded: options?.initialApprovalMode, lastUsed: lastUsedApprovalMode },
+        appConfig.chat,
+      );
       let autoApprovePolicy: AutoApprovePolicy = policyForChatMode(initialApprovalMode);
       yield* logger.info("Chat session started", {
         agentId: agent.id,
@@ -699,6 +710,7 @@ export class ChatServiceImpl implements ChatService {
         hasInitialMessage: options?.initialMessage !== undefined,
         approvalMode: initialApprovalMode,
         recordedApprovalMode: options?.initialApprovalMode ?? null,
+        lastUsedApprovalMode: lastUsedApprovalMode ?? null,
         configuredDefaultApprovalMode: appConfig.chat?.defaultApprovalMode ?? null,
       });
       let autoApprovedCommands: string[] = [];
@@ -916,7 +928,6 @@ export class ChatServiceImpl implements ChatService {
       });
 
       // Load last-used agent from runtime state for sorting /agents and /switch
-      const jazzState = yield* JazzStateServiceTag;
       const lastUsedAgentId = yield* jazzState.get("wizard.lastUsedAgentId").pipe(
         Effect.map((value) => (typeof value === "string" ? value : null)),
         Effect.catch((error) =>
@@ -928,9 +939,32 @@ export class ChatServiceImpl implements ChatService {
         ),
       );
 
+      let rememberedApprovalMode = lastUsedApprovalMode;
+      /**
+       * Remember `mode` in `state.json` as the one new chats start in. An ephemeral chat leaves no
+       * trace, so it never changes what the next chat starts in.
+       */
+      const rememberApprovalModeForNewChats = (mode: ChatApprovalMode): Effect.Effect<void> => {
+        if (ephemeral || mode === rememberedApprovalMode) {
+          return Effect.void;
+        }
+        rememberedApprovalMode = mode;
+        return rememberLastUsedChatMode(mode).pipe(
+          Effect.tap(() => logger.debug("Remembered the approval mode for new chats", { mode })),
+          Effect.catch((error) =>
+            logger.warn("Could not remember the approval mode for new chats", {
+              mode,
+              error: error.message,
+            }),
+          ),
+          Effect.provideService(JazzStateServiceTag, jazzState),
+        );
+      };
+
       /**
        * Put this conversation in `mode` and record it in the conversation's log, so resuming it
-       * starts in the same mode. A conversation not saved yet records it with its first save.
+       * starts in the same mode, and in `state.json`, so the next new chat does too. A
+       * conversation not saved yet records it with its first save.
        */
       const switchApprovalMode = (mode: ChatApprovalMode): void => {
         autoApprovePolicy = policyForChatMode(mode);
@@ -938,6 +972,7 @@ export class ChatServiceImpl implements ChatService {
         if (ephemeral) {
           return;
         }
+        Effect.runFork(rememberApprovalModeForNewChats(mode));
         const recordedFor = conversationId;
         Effect.runFork(
           inConversationLog(
@@ -968,9 +1003,10 @@ export class ChatServiceImpl implements ChatService {
       };
 
       store.setModeIsYolo(chatModeForPolicy(autoApprovePolicy) === "yolo");
-      if (options?.initialApprovalMode === "yolo") {
+      if (initialApprovalMode === "yolo") {
         yield* terminal.info(YOLO_CONVERSATION_NOTICE);
       }
+      yield* rememberApprovalModeForNewChats(initialApprovalMode);
       // The keyboard toggle and approval menu both change this session's live policy.
       store.registerModeSwitchHandler((mode) => {
         if (chatModeForPolicy(autoApprovePolicy) !== mode) {
@@ -1457,11 +1493,15 @@ export class ChatServiceImpl implements ChatService {
               conversationId = commandResult.newConversationId;
               const previousApprovalMode = chatModeForPolicy(autoApprovePolicy);
               const switchedApprovalMode = startingChatMode(
-                commandResult.conversationApprovalMode,
+                {
+                  recorded: commandResult.conversationApprovalMode,
+                  lastUsed: previousApprovalMode,
+                },
                 latestConfig.chat,
               );
               autoApprovePolicy = policyForChatMode(switchedApprovalMode);
               store.setModeIsYolo(switchedApprovalMode === "yolo");
+              yield* rememberApprovalModeForNewChats(switchedApprovalMode);
               yield* logger.debug("Chat approval mode after switching conversations", {
                 fromConversationId: previousConversationId,
                 conversationId,

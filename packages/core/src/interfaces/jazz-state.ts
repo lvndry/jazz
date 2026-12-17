@@ -1,8 +1,12 @@
 import { Context, Effect } from "effect";
+import type { ChatApprovalMode } from "@/core/types/config";
 
 export interface JazzState {
   readonly wizard?: {
     readonly lastUsedAgentId?: string;
+  };
+  readonly chat?: {
+    readonly lastApprovalMode?: ChatApprovalMode;
   };
 }
 
