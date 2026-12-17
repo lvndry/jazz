@@ -201,4 +201,25 @@ describe("the same receipt on fullscreen, Ink and plain output", () => {
       expect(text).toContain("Already true, nothing is being watched");
     }
   });
+
+  it("says when a wait_for is only queued for the daemon", () => {
+    const rendered = renderedEverywhere({
+      type: "tool_execution_complete",
+      toolCallId: "call-3",
+      toolName: "wait_for",
+      result: JSON.stringify({
+        batchId: "abc123",
+        status: "watching",
+        message: "Queued, checked only while jazz daemon runs",
+        warning: "No background worker could be started (no jazz binary).",
+        firstCheck: { exitCode: 1, output: "running" },
+      }),
+      durationMs: 20,
+      success: true,
+    });
+
+    for (const text of rendered) {
+      expect(text).toContain("Queued, checked only while jazz daemon runs");
+    }
+  });
 });

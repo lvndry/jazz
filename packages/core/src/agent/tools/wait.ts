@@ -18,7 +18,7 @@ import { FileSystemContextServiceTag, type FileSystemContextService } from "@/co
 import { JobQueueServiceTag, type JobQueueService } from "@/core/interfaces/job-queue-service";
 import type { LoggerService } from "@/core/interfaces/logger";
 import type { Tool } from "@/core/interfaces/tool-registry";
-import { spawnJobWorker } from "@/core/jobs/spawn-job-worker";
+import { spawnJobWorker, type SpawnJobWorkerResult } from "@/core/jobs/spawn-job-worker";
 import type { ToolExecutionResult } from "@/core/types";
 import { createSanitizedEnv } from "@/core/utils/env";
 import { toError } from "@/core/utils/errors";
@@ -50,6 +50,27 @@ export type WaitToolDeps =
  */
 const HOLDS_MESSAGE = "Already true, nothing is being watched";
 const WATCHING_MESSAGE = "Watching in the background";
+const QUEUED_MESSAGE = "Queued, checked only while jazz daemon runs";
+
+/**
+ * What an enqueued wait tells the person and the model. With no worker started, nothing checks
+ * the batch unless `jazz daemon` is running, so the receipt says queued rather than watching.
+ */
+export function watchingNotice(worker: SpawnJobWorkerResult): {
+  readonly message: string;
+  readonly warning?: string;
+} {
+  if (worker.spawned) {
+    return { message: WATCHING_MESSAGE };
+  }
+  return {
+    message: QUEUED_MESSAGE,
+    warning:
+      `No background worker could be started (${worker.reason ?? "unknown reason"}), ` +
+      "so this wait only runs if `jazz daemon` is running. Do not assume you " +
+      "will be woken — tell the person.",
+  };
+}
 
 /**
  * A check that already exits 0 leaves no wait behind. A fallback such as `|| echo running` exits
@@ -368,16 +389,8 @@ The command runs repeatedly and unattended, in the background, until it succeeds
           result: {
             batchId: outcome.batch.id,
             status: "watching",
-            message: WATCHING_MESSAGE,
+            ...watchingNotice(worker),
             ...describeFirstCheck(firstCheck),
-            ...(worker.spawned
-              ? {}
-              : {
-                  warning:
-                    `No background worker could be started (${worker.reason ?? "unknown reason"}), ` +
-                    "so this wait only runs if `jazz daemon` is running. Do not assume you " +
-                    "will be woken — tell the person.",
-                }),
           },
         } satisfies ToolExecutionResult;
       }).pipe(Effect.catch((error) => caughtToolFailure("wait_for", context, error))),
@@ -385,11 +398,11 @@ The command runs repeatedly and unattended, in the background, until it succeeds
       if (!result.success) {
         return undefined;
       }
-      const data = result.result as { batchId?: string; status: string };
+      const data = result.result as { batchId?: string; message: string };
       if (data.batchId === undefined) {
-        return HOLDS_MESSAGE;
+        return data.message;
       }
-      return `${WATCHING_MESSAGE} (${summarizeJobBatchId(data.batchId)})`;
+      return `${data.message} (${summarizeJobBatchId(data.batchId)})`;
     },
   });
 
