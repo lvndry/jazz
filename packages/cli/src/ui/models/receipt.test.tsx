@@ -28,6 +28,33 @@ describe("toolReceipt", () => {
     expect(receiptPlainText(receipt, glyphs)).toBe("ls  packages  2 entries");
   });
 
+  it("says whether wait_for armed a watch", () => {
+    const holds = toolReceipt({
+      toolName: "wait_for",
+      argsPreview: "command: test -s review.md || echo running",
+      result: JSON.stringify({
+        status: "holds",
+        message: "Already true, nothing is being watched",
+        output: "running",
+      }),
+      durationMs: 20,
+    });
+    const watching = toolReceipt({
+      toolName: "wait_for",
+      argsPreview: "command: test -s review.md",
+      result: JSON.stringify({
+        batchId: "abc123",
+        status: "watching",
+        message: "Watching in the background",
+        firstCheck: { exitCode: 1, output: "" },
+      }),
+      durationMs: 20,
+    });
+
+    expect(holds.summary).toBe("Already true, nothing is being watched");
+    expect(watching.summary).toBe("Watching in the background");
+  });
+
   it("marks a declined call and says what it did not do", () => {
     const receipt = toolReceipt({
       toolName: "write_file",
@@ -83,62 +110,95 @@ describe("receiptParts", () => {
   });
 });
 
+type CompleteEvent = {
+  type: "tool_execution_complete";
+  toolCallId: string;
+  toolName: string;
+  result: string;
+  durationMs: number;
+  success: boolean;
+  error?: string;
+};
+
+/** The settled call as the fullscreen transcript, Ink and plain output each print it. */
+function renderedEverywhere(event: CompleteEvent): readonly string[] {
+  const accumulator = createAccumulator("jazz");
+  const [entry] = reduceEvent(accumulator, event).outputs;
+  if (entry === undefined) {
+    throw new Error("the reducer printed nothing");
+  }
+
+  const blocks = blocksFrom([{ ...entry, id: "e1" }], "", []);
+  const fullscreen = layoutRows(blocks, { width: 120, height: 30 })
+    .map((row) => row.content.map((segment) => segment.text).join(""))
+    .join("\n");
+
+  const ink = stripAnsiCodes(
+    renderToString(
+      <OutputEntryView
+        entry={{ ...entry, id: "e1" }}
+        addSpacing={false}
+      />,
+      { columns: 160 },
+    ),
+  );
+
+  const plain = stripAnsiCodes(
+    viewAs<{ renderEvent(value: CompleteEvent): string | null }>(
+      new CLIRenderer({
+        displayConfig: { mode: "rendered", showReasoning: false, showToolExecution: true },
+        streamingConfig: {},
+        showMetrics: false,
+        agentName: "jazz",
+      }),
+    ).renderEvent(event) ?? "",
+  );
+
+  return [fullscreen, ink, plain].map((text) => text.replace(/\s+/g, " "));
+}
+
 describe("the same receipt on fullscreen, Ink and plain output", () => {
-  const event = {
-    type: "tool_execution_complete" as const,
-    toolCallId: "call-1",
-    toolName: "mcp_slack_post_message",
-    result: "",
-    durationMs: 0,
-    success: false,
-    error: "401 token expired",
-  };
-  const facts = [
-    "mcp_slack_post_message",
-    "401 token expired",
-    "nothing was sent",
-    "/mcp reconnect slack",
-    "to fix",
-  ];
-
   it("states the same facts everywhere", () => {
-    const accumulator = createAccumulator("jazz");
-    const [entry] = reduceEvent(accumulator, event).outputs;
-    if (entry === undefined) {
-      throw new Error("the reducer printed nothing");
+    const facts = [
+      "mcp_slack_post_message",
+      "401 token expired",
+      "nothing was sent",
+      "/mcp reconnect slack",
+      "to fix",
+    ];
+    const rendered = renderedEverywhere({
+      type: "tool_execution_complete",
+      toolCallId: "call-1",
+      toolName: "mcp_slack_post_message",
+      result: "",
+      durationMs: 0,
+      success: false,
+      error: "401 token expired",
+    });
+
+    for (const text of rendered) {
+      for (const fact of facts) {
+        expect(text).toContain(fact);
+      }
     }
+  });
 
-    const blocks = blocksFrom([{ ...entry, id: "e1" }], "", []);
-    const fullscreen = layoutRows(blocks, { width: 120, height: 30 })
-      .map((row) => row.content.map((segment) => segment.text).join(""))
-      .join("\n");
+  it("says when wait_for armed nothing", () => {
+    const rendered = renderedEverywhere({
+      type: "tool_execution_complete",
+      toolCallId: "call-2",
+      toolName: "wait_for",
+      result: JSON.stringify({
+        status: "holds",
+        message: "Already true, nothing is being watched",
+        output: "running",
+      }),
+      durationMs: 20,
+      success: true,
+    });
 
-    const ink = stripAnsiCodes(
-      renderToString(
-        <OutputEntryView
-          entry={{ ...entry, id: "e1" }}
-          addSpacing={false}
-        />,
-        { columns: 160 },
-      ),
-    );
-
-    const plain = stripAnsiCodes(
-      viewAs<{ renderEvent(value: typeof event): string | null }>(
-        new CLIRenderer({
-          displayConfig: { mode: "rendered", showReasoning: false, showToolExecution: true },
-          streamingConfig: {},
-          showMetrics: false,
-          agentName: "jazz",
-        }),
-      ).renderEvent(event) ?? "",
-    );
-
-    const words = (text: string): string => text.replace(/\s+/g, " ");
-    for (const fact of facts) {
-      expect(words(fullscreen)).toContain(fact);
-      expect(words(ink)).toContain(fact);
-      expect(words(plain)).toContain(fact);
+    for (const text of rendered) {
+      expect(text).toContain("Already true, nothing is being watched");
     }
   });
 });

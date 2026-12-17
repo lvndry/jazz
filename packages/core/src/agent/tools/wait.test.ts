@@ -151,7 +151,24 @@ describe("wait_for", () => {
     const result = await run({ command: "echo ready", description: "already done" });
 
     expect(result.success).toBe(true);
-    expect(result.result).toEqual({ status: "holds", output: "ready" });
+    expect(result.result).toMatchObject({
+      status: "holds",
+      message: "Already true, nothing is being watched",
+      output: "ready",
+    });
+    expect(enqueueCalls).toHaveLength(0);
+  });
+
+  /** `|| echo running` makes the check exit 0 on every run, so no wait is ever armed. */
+  it("reports a check whose fallback always exits 0 as holding, with nothing scheduled", async () => {
+    enqueueCalls.length = 0;
+    const result = await run({
+      command: "test -s /nonexistent/review.md && echo done || echo running",
+      description: "a fallback that swallows the exit code",
+    });
+
+    expect(result.result).toMatchObject({ status: "holds", output: "running" });
+    expect(result.result).not.toHaveProperty("batchId");
     expect(enqueueCalls).toHaveLength(0);
   });
 

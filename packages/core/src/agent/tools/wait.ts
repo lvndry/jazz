@@ -44,6 +44,21 @@ import { toolKnownSecrets } from "./tool-secrets";
 export type WaitToolDeps =
   FileSystemContextService | JobQueueService | LoggerService | FileSystem.FileSystem;
 
+/**
+ * The one-line outcomes. The transcript receipt shows a result's short `message`, so the person
+ * sees whether a watch was armed without expanding the call.
+ */
+const HOLDS_MESSAGE = "Already true, nothing is being watched";
+const WATCHING_MESSAGE = "Watching in the background";
+
+/**
+ * A check that already exits 0 leaves no wait behind. A fallback such as `|| echo running` exits
+ * 0 on every run, so the model is told plainly that nothing will wake it.
+ */
+const HOLDS_NOTE =
+  "The first check exited 0, so no background wait exists and nothing will wake you. If the " +
+  "work is still under way, call wait_for again with a check that exits non-zero until it is done.";
+
 function summarizeJobBatchId(batchId: string): string {
   return `wait_for batch ${batchId}`;
 }
@@ -294,7 +309,12 @@ The command runs repeatedly and unattended, in the background, until it succeeds
           yield* logToolDiagnostic("info", "wait_for finished", { ...logFields, status: "holds" });
           return {
             success: true,
-            result: { status: "holds", output: firstCheck.output },
+            result: {
+              status: "holds",
+              message: HOLDS_MESSAGE,
+              note: HOLDS_NOTE,
+              output: firstCheck.output,
+            },
           } satisfies ToolExecutionResult;
         }
 
@@ -348,6 +368,7 @@ The command runs repeatedly and unattended, in the background, until it succeeds
           result: {
             batchId: outcome.batch.id,
             status: "watching",
+            message: WATCHING_MESSAGE,
             ...describeFirstCheck(firstCheck),
             ...(worker.spawned
               ? {}
@@ -366,9 +387,9 @@ The command runs repeatedly and unattended, in the background, until it succeeds
       }
       const data = result.result as { batchId?: string; status: string };
       if (data.batchId === undefined) {
-        return "The condition already holds";
+        return HOLDS_MESSAGE;
       }
-      return `Watching in the background (${summarizeJobBatchId(data.batchId)})`;
+      return `${WATCHING_MESSAGE} (${summarizeJobBatchId(data.batchId)})`;
     },
   });
 
