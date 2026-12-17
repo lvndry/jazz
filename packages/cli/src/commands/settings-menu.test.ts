@@ -36,6 +36,11 @@ describe("settingsMenuOptions", () => {
     expect(hintOf(options, "http-approval")).toBe("allow all");
   });
 
+  it("shows the mode the last chat used over the configured default", () => {
+    const options = settingsMenuOptions(config({ chat: { defaultApprovalMode: "yolo" } }), "safe");
+    expect(hintOf(options, "approval-mode")).toBe("new chats start in safe");
+  });
+
   it("distinguishes unrestricted HTTP requests from an enabled URL list", () => {
     expect(
       hintOf(settingsMenuOptions(config({ network: { httpApproval: "allow" } })), "http-approval"),

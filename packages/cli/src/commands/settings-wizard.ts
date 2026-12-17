@@ -40,6 +40,11 @@ import {
 } from "@jazz/core/utils/provider-model";
 import { sortProvidersForPicker } from "@jazz/core/utils/provider-picker";
 import { Effect } from "effect";
+import {
+  lastUsedChatMode,
+  rememberLastUsedChatMode,
+  startingChatMode,
+} from "@/cli/chat/approval-mode";
 import { commitTheme } from "../chat/commands/handler";
 import { refreshChatGPTSignIn, signInToChatGPT, signOutOfChatGPT } from "../setup/chatgpt-sign-in";
 import { isValidServerAddress } from "../setup/local-provider-url";
@@ -100,7 +105,7 @@ export function settingsWizardCommand() {
 
     while (stayInMenu) {
       const config = yield* (yield* AgentConfigServiceTag).appConfig;
-      const menuOptions = settingsMenuOptions(config);
+      const menuOptions = settingsMenuOptions(config, yield* lastUsedChatMode());
 
       const selection = yield* showConfigMenu(menuOptions);
 
@@ -247,7 +252,10 @@ function spendHint(caps: DaemonConfig | undefined): string {
 }
 
 /** The settings list, each row with the value it has now. */
-export function settingsMenuOptions(config: AppConfig): ActiveMenuOption[] {
+export function settingsMenuOptions(
+  config: AppConfig,
+  lastUsedApprovalMode?: ChatApprovalMode,
+): ActiveMenuOption[] {
   const providers = configuredProviderNames(config).length;
   const searchProviders = Object.entries(config.web_search ?? {}).filter(
     ([, value]) =>
@@ -297,7 +305,10 @@ export function settingsMenuOptions(config: AppConfig): ActiveMenuOption[] {
     {
       label: "Tool approval mode",
       value: "approval-mode",
-      hint: `new chats start in ${config.chat?.defaultApprovalMode ?? "safe"}`,
+      hint: `new chats start in ${startingChatMode(
+        { recorded: undefined, lastUsed: lastUsedApprovalMode },
+        config.chat,
+      )}`,
     },
     {
       label: "HTTP request approvals",
@@ -1063,17 +1074,21 @@ function configureScheduler() {
 }
 
 /**
- * The approval mode new chats start in (`chat.defaultApprovalMode`). A resumed conversation
- * starts in the mode it was last in instead, and Shift+Tab or `/mode` still switch it.
+ * The approval mode new chats start in. Writes `chat.defaultApprovalMode` and the remembered
+ * last-used mode, since switching modes in a chat updates the latter and it wins over the former.
+ * A resumed conversation starts in the mode it was last in instead.
  */
 function configureDefaultApprovalMode() {
   return Effect.gen(function* () {
     const terminal = yield* TerminalServiceTag;
     const configService = yield* AgentConfigServiceTag;
-    const current = (yield* configService.appConfig).chat?.defaultApprovalMode ?? "safe";
+    const current = startingChatMode(
+      { recorded: undefined, lastUsed: yield* lastUsedChatMode() },
+      (yield* configService.appConfig).chat,
+    );
 
     const selection = yield* terminal.select<ChatApprovalMode | "back">(
-      "Tool approval mode for new chats. A resumed chat keeps the mode it was last in.",
+      "Tool approval mode for new chats. Switching modes in a chat changes it too; a resumed chat keeps the mode it was last in.",
       {
         choices: [
           {
@@ -1093,6 +1108,11 @@ function configureDefaultApprovalMode() {
       return;
     }
     yield* configService.set("chat.defaultApprovalMode", selection);
+    yield* rememberLastUsedChatMode(selection).pipe(
+      Effect.catch((error) =>
+        terminal.warn(`Could not save the mode for new chats: ${error.message}`),
+      ),
+    );
     yield* terminal.success(`New chats start in ${selection} mode.`);
     yield* terminal.log("");
   });

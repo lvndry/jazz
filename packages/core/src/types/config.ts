@@ -190,7 +190,8 @@ export interface ChatConfig {
   readonly defaultCostLimitUSD?: number;
   /**
    * The approval mode a new conversation starts in, and a resumed one that never recorded its
-   * own. Unset means `safe`. Only the global config can set `yolo`.
+   * own, until a chat has run: from then on they start in the mode the last chat was in. Unset
+   * means `safe`. Only the global config can set `yolo`.
    */
   readonly defaultApprovalMode?: ChatApprovalMode;
 }
