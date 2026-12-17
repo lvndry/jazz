@@ -14,6 +14,7 @@ import type {
   RevisionSuggestionInput,
 } from "@/core/interfaces/memory-suggestion";
 import { quotedSentenceKeys } from "@/core/memory/source-trust";
+import type { MemorySource } from "@/core/types/message";
 import type { ToolExecutionContext } from "@/core/types/tools";
 import { sha256Hex } from "@/core/utils/hash";
 import {
@@ -505,6 +506,73 @@ describe("manage_memory", () => {
     );
     expect(direct.success).toBe(true);
     expect(deletes()).toBe(1);
+  });
+
+  function countingRenameService(): { service: MemoryService; renames: () => unknown[][] } {
+    const calls: unknown[][] = [];
+    const service: Partial<MemoryService> = {
+      view: () => Effect.succeed(fruitEntryView),
+      rename: (...args) => {
+        calls.push(args);
+        return Effect.succeed({ success: true, message: "renamed" });
+      },
+    };
+    return { service: service as MemoryService, renames: () => calls };
+  }
+
+  function renameFruitCiting(memorySources: readonly MemorySource[], quote: string) {
+    return createManageMemoryTool().execute(
+      {
+        command: "rename",
+        old_path: "personal/when/food/favorite-fruit.md",
+        new_path: "personal/when/food/snacks.md",
+        quote,
+      },
+      { ...context, memorySources },
+    );
+  }
+
+  test("renames on a direct request that names the entry", async () => {
+    const { service, renames } = countingRenameService();
+    const request = "Rename my fruit preference to snacks.";
+    const result = await runWithMemory(
+      service,
+      renameFruitCiting([{ id: "user:5", text: request }], request),
+    );
+
+    expect(result.success).toBe(true);
+    expect(renames()).toHaveLength(1);
+    expect(renames()[0]?.slice(0, 2)).toEqual([
+      "personal/when/food/favorite-fruit.md",
+      "personal/when/food/snacks.md",
+    ]);
+  });
+
+  test("refuses a direct request that names something other than the entry", async () => {
+    const { service, renames } = countingRenameService();
+    const request = "Move the meeting to Friday.";
+    const result = await runWithMemory(
+      service,
+      renameFruitCiting([{ id: "user:6", text: request }], request),
+    );
+
+    expect(result.success).toBe(false);
+    expect(renames()).toHaveLength(0);
+  });
+
+  test("renames only when a message holding the quote opens a sentence with the request", async () => {
+    const { service, renames } = countingRenameService();
+    const quote = "rename my fruit preference";
+    const reported = { id: "user:reported", text: "I never said rename my fruit preference." };
+    const asked = { id: "user:asked", text: "OK. rename my fruit preference to snacks." };
+
+    const reportedOnly = await runWithMemory(service, renameFruitCiting([reported], quote));
+    expect(reportedOnly.success).toBe(false);
+    expect(renames()).toHaveLength(0);
+
+    const alsoAsked = await runWithMemory(service, renameFruitCiting([reported, asked], quote));
+    expect(alsoAsked.success).toBe(true);
+    expect(renames()).toHaveLength(1);
   });
 
   test("refuses a forget verb cut from the middle of a sentence", async () => {

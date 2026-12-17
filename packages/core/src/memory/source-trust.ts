@@ -41,7 +41,11 @@ export function collectMemorySources(
   return current === undefined ? earlier : [...earlier, current];
 }
 
-/** What the person typed in a user message: its memory source when it has one, else its content. */
+/**
+ * What the person typed in a user message: its memory source when it has one, else its
+ * content unchanged. Stored messages that carry a `[memory source <id>]` tag in their
+ * content always carry their source too, so the tag never reaches this fallback.
+ */
 export function typedText(message: Pick<ChatMessage, "content" | "memorySource">): string {
   return message.memorySource?.text ?? message.content;
 }
@@ -133,22 +137,8 @@ const SENSITIVE_CLAIM_PATTERN =
 /** Characters that end a sentence for the purpose of scoping a quote to one. */
 const SENTENCE_BOUNDARY_PATTERN = /[.!?\n]/;
 
-/** The sentence of `text` that contains `text[start, end)`, so a quote cannot hide its own context. */
-function enclosingSentence(text: string, start: number, end: number): string {
-  let sentenceStart = start;
-  while (sentenceStart > 0 && !SENTENCE_BOUNDARY_PATTERN.test(text[sentenceStart - 1] ?? "")) {
-    sentenceStart -= 1;
-  }
-  const endsOnBoundary = end > start && SENTENCE_BOUNDARY_PATTERN.test(text[end - 1] ?? "");
-  let sentenceEnd = end;
-  while (
-    !endsOnBoundary &&
-    sentenceEnd < text.length &&
-    !SENTENCE_BOUNDARY_PATTERN.test(text[sentenceEnd] ?? "")
-  ) {
-    sentenceEnd += 1;
-  }
-  return text.slice(sentenceStart, sentenceEnd);
+function isSentenceBoundary(character: string | undefined): boolean {
+  return character !== undefined && SENTENCE_BOUNDARY_PATTERN.test(character);
 }
 
 function quoteOccurrences(source: MemorySource, quote: string): readonly number[] {
@@ -161,11 +151,60 @@ function quoteOccurrences(source: MemorySource, quote: string): readonly number[
   return occurrences;
 }
 
+/**
+ * The distinct stretches of the source that hold an occurrence of the quote, each widened to
+ * the sentences it touches, so a quote cannot hide its own context.
+ *
+ * Occurrences come in order, so two cursors walk the boundaries forward once, a repeat of the
+ * previous stretch is skipped before it is sliced, and identical text is kept once: a
+ * one-character quote matching thousands of times costs one pass either way, with or without
+ * punctuation.
+ */
+function enclosingSentences(source: MemorySource, quote: string): readonly string[] {
+  const { text } = source;
+  const boundaries: number[] = [];
+  for (let index = 0; index < text.length; index++) {
+    if (isSentenceBoundary(text[index])) {
+      boundaries.push(index);
+    }
+  }
+  const stretches = new Set<string>();
+  let boundaryBeforeStart = 0;
+  let boundaryAtOrAfterEnd = 0;
+  let previousStart = -1;
+  let previousEnd = -1;
+  for (const start of quoteOccurrences(source, quote)) {
+    const end = start + quote.length;
+    while (
+      boundaryBeforeStart < boundaries.length &&
+      (boundaries[boundaryBeforeStart] ?? 0) < start
+    ) {
+      boundaryBeforeStart += 1;
+    }
+    while (
+      boundaryAtOrAfterEnd < boundaries.length &&
+      (boundaries[boundaryAtOrAfterEnd] ?? 0) < end
+    ) {
+      boundaryAtOrAfterEnd += 1;
+    }
+    const previousBoundary = boundaries[boundaryBeforeStart - 1];
+    const sentenceStart = previousBoundary === undefined ? 0 : previousBoundary + 1;
+    const sentenceEnd = isSentenceBoundary(text[end - 1])
+      ? end
+      : (boundaries[boundaryAtOrAfterEnd] ?? text.length);
+    if (sentenceStart !== previousStart || sentenceEnd !== previousEnd) {
+      stretches.add(text.slice(sentenceStart, sentenceEnd));
+      previousStart = sentenceStart;
+      previousEnd = sentenceEnd;
+    }
+  }
+  return [...stretches];
+}
+
 /** Sentences of the source overlapped by some occurrence of the quote. */
 function quotedSentences(source: MemorySource, quote: string): readonly string[] {
   const sentences = new Set<string>();
-  for (const start of quoteOccurrences(source, quote)) {
-    const covered = enclosingSentence(source.text, start, start + quote.length);
+  for (const covered of enclosingSentences(source, quote)) {
     for (const sentence of covered.split(SENTENCE_BOUNDARY_PATTERN)) {
       const trimmed = sentence.trim();
       if (trimmed.length > 0) {
@@ -199,10 +238,9 @@ export function isSensitiveUserClaim(
   quote: string,
   filedUnder: readonly string[],
 ): boolean {
-  const sentences = quoteOccurrences(source, quote).map((start) =>
-    enclosingSentence(source.text, start, start + quote.length),
+  return [quote, ...enclosingSentences(source, quote), ...filedUnder].some((text) =>
+    SENSITIVE_CLAIM_PATTERN.test(text),
   );
-  return [quote, ...sentences, ...filedUnder].some((text) => SENSITIVE_CLAIM_PATTERN.test(text));
 }
 
 /** Words shorter than this carry no subject ("is", "my", "to"). */
@@ -282,11 +320,19 @@ function startsWithVerb(text: string, verbs: string): boolean {
   return new RegExp(`^\\s*${POLITE_LEAD_IN}(?:${verbs})\\b`, "i").test(text);
 }
 
-/** Whether some occurrence of the quote starts a sentence of the source, not the middle of one. */
+/**
+ * Whether some occurrence of the quote starts a sentence of the source, not the middle of one.
+ *
+ * Steps back over the whitespace before each occurrence. A quote is trimmed, so it starts on a
+ * non-space character and the whitespace runs stepped over never overlap: one pass in all.
+ */
 function startsSentence(source: MemorySource, quote: string): boolean {
   return quoteOccurrences(source, quote).some((start) => {
-    const before = source.text.slice(0, start).trimEnd();
-    return before.length === 0 || SENTENCE_BOUNDARY_PATTERN.test(before.at(-1) ?? "");
+    let before = start - 1;
+    while (before >= 0 && /\s/.test(source.text[before] ?? "")) {
+      before -= 1;
+    }
+    return before < 0 || isSentenceBoundary(source.text[before]);
   });
 }
 
