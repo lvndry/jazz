@@ -8,6 +8,7 @@ on:
       - "scripts/**"
       - "package.json"
       - "bun.lock"
+      - ".bun-version"
       - ".github/workflows/performance-pr.yml"
 
 permissions:

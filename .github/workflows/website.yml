@@ -15,6 +15,7 @@ on:
       - "plugins/**"
       - "skills/**"
       - "scripts/build-plugin-catalog.ts"
+      - ".bun-version"
       - ".github/workflows/website.yml"
   push:
     branches: [main]
@@ -28,6 +29,7 @@ on:
       - "plugins/**"
       - "skills/**"
       - "scripts/build-plugin-catalog.ts"
+      - ".bun-version"
       - ".github/workflows/website.yml"
   workflow_dispatch:
 
