@@ -705,6 +705,42 @@ describe("detached results through the production chat loop", () => {
   });
 });
 
+describe("handleSpecialCommand /export", () => {
+  test("writes what the person typed, not the model-facing wording of a mid-turn message", async () => {
+    const framed = frameMidTurnUserMessage("use staging");
+    const targetPath = path.join(tmpDir, "export.md");
+    const context: CommandContext = {
+      agent: testAgent,
+      conversationHistory: [
+        { role: "user", content: "deploy the app" },
+        { role: "assistant", content: "Deploying." },
+        {
+          role: "user",
+          content: framed,
+          memorySource: { id: "user:run:step-1", text: "use staging" },
+        },
+        { role: "assistant", content: "Deployed to staging." },
+      ],
+      conversationId: "export-session",
+      conversationRevision: EMPTY_CONVERSATION_REVISION,
+      sessionUsage: { requests: 0, promptTokens: 0, completionTokens: 0 },
+      sessionTurnCount: 0,
+      sessionLimits: {},
+      sessionStartedAt: new Date(),
+    };
+    await runEffect(
+      handleSpecialCommand({ type: "export", args: [targetPath] }, context).pipe(
+        Effect.provideService(TerminalServiceTag, terminalFixture({ success: () => Effect.void })),
+      ) as Effect.Effect<CommandResult, unknown, FileSystem.FileSystem>,
+    );
+    const exported = fs.readFileSync(targetPath, "utf8");
+    expect(exported).toContain("## You\n\ndeploy the app\n");
+    expect(exported).toContain("## You\n\nuse staging\n");
+    expect(exported).not.toContain(framed);
+    expect(exported).toContain("Deployed to staging.");
+  });
+});
+
 describe("handleSpecialCommand /rename", () => {
   const context: CommandContext = {
     agent: testAgent,
