@@ -11,6 +11,7 @@ import {
 } from "@jazz/adapters/history/conversation-history-service";
 import { agentConversationsDirectory } from "@jazz/adapters/history/conversation-log";
 import { AgentRunner } from "@jazz/core/agent/agent-runner";
+import { frameMidTurnUserMessage } from "@jazz/core/agent/execution/mid-turn-message";
 import { silentLogger } from "@jazz/core/agent/test-logger";
 import { matchForbiddenCommand } from "@jazz/core/agent/tools/shell";
 import { AgentConfigServiceTag, type AgentConfigService } from "@jazz/core/interfaces/agent-config";
@@ -518,7 +519,9 @@ describe("queued messages through the production chat loop", () => {
             .pipe(Effect.provide(layer)),
         );
         expect(result.reason).toBe("exit");
-        expect(steering).toEqual([{ content: "use staging", typed: "use staging" }]);
+        expect(steering).toEqual([
+          { content: frameMidTurnUserMessage("use staging"), typed: "use staging" },
+        ]);
         expect(turns).toEqual(
           outcome === "failed-draft"
             ? ["start"]

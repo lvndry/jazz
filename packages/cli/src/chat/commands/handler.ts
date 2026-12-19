@@ -660,8 +660,11 @@ function handleExportCommand(
       if (!message.content) {
         continue;
       }
-      const speaker = message.role === "user" ? "You" : agent.name;
-      lines.push(`## ${speaker}`, "", message.content, "");
+      if (message.role === "user") {
+        lines.push("## You", "", typedText(message), "");
+      } else {
+        lines.push(`## ${agent.name}`, "", message.content, "");
+      }
     }
 
     const fs = yield* FileSystem.FileSystem;

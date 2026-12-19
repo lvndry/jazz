@@ -8,6 +8,7 @@
  * answer) is the bridge's to answer in a turn of its own.
  */
 
+import { frameMidTurnUserMessage } from "@/core/agent/execution/mid-turn-message";
 import type { QueuedMessage } from "@/core/agent/types";
 
 interface WaitingMessage {
@@ -49,7 +50,7 @@ export class RunMessageInbox {
     const delivered = this.waiting.splice(0);
     this.reader?.reportDelivered(delivered.map((message) => message.id));
     const typed = delivered.map((message) => message.text).join("\n");
-    return { content: typed, typed };
+    return { content: frameMidTurnUserMessage(typed), typed };
   }
 
   /** Calls `listener` once a message is waiting, at once when one already is; returns a cancel. */

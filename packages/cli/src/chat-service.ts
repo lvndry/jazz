@@ -44,6 +44,7 @@ import {
 import { formatExchangeForNamer } from "@jazz/core/agent/conversation-title";
 import { processDetachedCalls } from "@jazz/core/agent/detach/auto-detach";
 import { carryEgressTaint } from "@jazz/core/agent/execution/egress-taint";
+import { frameMidTurnUserMessage } from "@jazz/core/agent/execution/mid-turn-message";
 import type { RunSpendReport } from "@jazz/core/agent/metrics/agent-run-metrics";
 import type { RunOutcome } from "@jazz/core/agent/run/park-signal";
 import { createBlackboard } from "@jazz/core/agent/subagents/blackboard";
@@ -896,7 +897,8 @@ export class ChatServiceImpl implements ChatService {
           if (detached.length > 0) {
             Effect.runSync(terminal.info(detachedResultsNotice(detached)));
           }
-          const parts = detached.length > 0 ? [queued, detachedResultsMessage(detached)] : [queued];
+          const framed = queued.length > 0 ? frameMidTurnUserMessage(queued) : "";
+          const parts = detached.length > 0 ? [framed, detachedResultsMessage(detached)] : [framed];
           const message = parts.filter((part) => part.length > 0).join("\n\n");
           if (message.length === 0) {
             return undefined;
