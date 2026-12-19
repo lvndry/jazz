@@ -1174,8 +1174,8 @@ A message sent while the agent is working joins the queue shown above the compos
 kinds of queued message:
 
 - **Steering** is what Enter queues. The agent reads it at its next step, as guidance on the
-  turn already running. It answers both your earlier request and the new message, unless the new
-  message changes or cancels the earlier one.
+  turn already running. The agent is asked to answer both your earlier request and the new
+  message, unless the new message changes or cancels the earlier one.
 - **Follow-up** is what Tab queues. It stays out of the running turn: when that turn ends, the
   follow-up is sent as a turn of its own. It is listed with `after this turn`, so
   "also do this when you finish" does not redirect the work in progress.
