@@ -224,7 +224,7 @@ jobs:
         if: steps.global-cap-checkout.conclusion == 'success'
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version-file: .bun-version
 
       - name: Enforce the global review cap
         id: global-cap
@@ -367,7 +367,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version-file: .bun-version
 
       - name: Install Jazz
         run: bun install -g jazz-ai@latest --trust
@@ -858,7 +858,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version-file: .bun-version
 
       - name: Install Jazz
         run: bun install -g jazz-ai@latest --trust
