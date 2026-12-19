@@ -12,6 +12,6 @@ export function frameMidTurnUserMessage(message: string): string {
     "[MESSAGE FROM THE USER WHILE YOU WORK]",
     message,
     "",
-    "The user sent this while you were working on their earlier request. Answer both: finish the earlier request and address this message. When this message changes or cancels the earlier request, follow this message.",
+    "Sent while you worked on their earlier request. Answer both, unless this changes or cancels that request.",
   ].join("\n");
 }
