@@ -71,6 +71,6 @@ export interface SizeBudget {
  * and are estimates until measured with the same Bun.
  */
 export const SIZE_BUDGETS: Readonly<Record<string, SizeBudget>> = {
-  "linux-x64": { binaryBytes: 228_800_000, gzipBytes: 100_200_000 },
-  "darwin-arm64": { binaryBytes: 201_200_000, gzipBytes: 85_800_000 },
+  "linux-x64": { binaryBytes: 291_800_000, gzipBytes: 132_100_000 },
+  "darwin-arm64": { binaryBytes: 256_600_000, gzipBytes: 113_100_000 },
 };

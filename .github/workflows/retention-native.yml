@@ -29,9 +29,9 @@ jobs:
       matrix:
         include:
           - libc: glibc
-            image: oven/bun:1.4.2
+            image: oven/bun:1.5.0
           - libc: musl
-            image: oven/bun:1.4.2-alpine
+            image: oven/bun:1.5.0-alpine
     name: retention (${{ matrix.libc }})
     steps:
       - uses: actions/checkout@v6
@@ -39,7 +39,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: "1.4.2"
+          bun-version: latest
       - run: bun install --frozen-lockfile
       - name: Verify bind mounts, turn leases and standalone source assets
         env:
