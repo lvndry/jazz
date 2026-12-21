@@ -39,7 +39,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.5.0
       - run: bun install --frozen-lockfile
       - name: Verify bind mounts, turn leases and standalone source assets
         env:
