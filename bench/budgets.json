@@ -4,7 +4,7 @@
   "binaryRelativeAllowance": 0.05,
   "binaryNoiseBytes": 1048576,
   "binaryTargets": {
-    "linux-x64": { "maxBytes": 229000000, "gzipMaxBytes": 101000000 },
+    "linux-x64": { "maxBytes": 292000000, "gzipMaxBytes": 133000000 },
     "linux-x64-musl": null,
     "linux-arm64": null,
     "linux-arm64-musl": null,

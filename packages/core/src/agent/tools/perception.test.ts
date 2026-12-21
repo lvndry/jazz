@@ -19,7 +19,6 @@ import { partialFake, standIn } from "@/core/test-support/fakes";
 import type { Agent } from "@/core/types/agent";
 import type { ToolExecutionContext, ToolExecutionResult } from "@/core/types/tools";
 import * as modelsDevActual from "@/core/utils/models-dev";
-import { AgentRunner } from "../agent-runner";
 
 // Deterministic catalog for the unconfigured-provider lookup: openai has an
 // image-capable chat model, everything else is absent.
@@ -53,8 +52,13 @@ mock.module("@/core/utils/models-dev", () => ({
   },
 }));
 
-// Imported after mock.module so the tool's catalog lookup sees the stub.
+/**
+ * Imported after mock.module so the tool's catalog lookup sees the stub. AgentRunner is imported
+ * the same way: Bun can load the module graph again after a mock, and a spy on a statically
+ * imported AgentRunner would then sit on a copy the tool never calls.
+ */
 const { createPerceptionTools, describeGeneratedMedia } = await import("./perception");
+const { AgentRunner } = await import("../agent-runner");
 
 const parentAgent: Agent = {
   id: "agent-parent",
