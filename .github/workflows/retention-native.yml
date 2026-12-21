@@ -29,9 +29,9 @@ jobs:
       matrix:
         include:
           - libc: glibc
-            image: oven/bun:1.4.2
+            image: oven/bun:1.5.0
           - libc: musl
-            image: oven/bun:1.4.2-alpine
+            image: oven/bun:1.5.0-alpine
     name: retention (${{ matrix.libc }})
     steps:
       - uses: actions/checkout@v6
