@@ -49,6 +49,9 @@ function runConfined(script: string): { exitCode: number; stderr: string } {
     stderr: "pipe",
     stdout: "pipe",
   });
+  if (result.exitCode === null) {
+    throw new Error(`confined shell was killed by ${result.signalCode ?? "a signal"}`);
+  }
   return { exitCode: result.exitCode, stderr: result.stderr.toString() };
 }
 
