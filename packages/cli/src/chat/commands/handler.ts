@@ -36,6 +36,7 @@ import {
   workStateSizeBytes,
 } from "@jazz/core/agent/context/work-journal";
 import { formatWorkState, readWorkState } from "@jazz/core/agent/context/work-state";
+import { withoutMidTurnFrame } from "@jazz/core/agent/execution/mid-turn-message";
 import { formatRetryWaste } from "@jazz/core/agent/metrics/failed-attempts";
 import { lastCacheObservation, promptCacheKey } from "@jazz/core/agent/metrics/prompt-cache";
 import {
@@ -660,8 +661,11 @@ function handleExportCommand(
       if (!message.content) {
         continue;
       }
-      const speaker = message.role === "user" ? "You" : agent.name;
-      lines.push(`## ${speaker}`, "", message.content, "");
+      if (message.role === "user") {
+        lines.push("## You", "", withoutMidTurnFrame(message), "");
+      } else {
+        lines.push(`## ${agent.name}`, "", message.content, "");
+      }
     }
 
     const fs = yield* FileSystem.FileSystem;

@@ -21,6 +21,7 @@ import { frameUntrusted } from "@/core/utils/untrusted-content";
 import { AgentRunner } from "../agent-runner";
 import { drainBackgroundMemoryPasses } from "../context/background-memory-passes";
 import { createEgressTaint } from "../execution/egress-taint";
+import { frameMidTurnUserMessage } from "../execution/mid-turn-message";
 import type { RunCost, RunSpendReport } from "../metrics/agent-run-metrics";
 import { createSubagentSupervisor } from "../subagents/supervisor";
 import type { AgentRunnerOptions } from "../types";
@@ -1371,9 +1372,7 @@ describe("spawn_subagent steering", () => {
       await runSpawn(steerable);
       const check = captured.options?.checkQueuedMessage;
       expect(check).toBeDefined();
-      const delivered = check?.()?.content;
-      expect(delivered).toContain("try the corner cells first");
-      expect(delivered).toContain("continue the task");
+      expect(check?.()?.content).toBe(frameMidTurnUserMessage("try the corner cells first"));
       expect(check?.()).toBeUndefined();
       expect(takenFrom).toEqual(["eph-test", "eph-test"]);
     } finally {

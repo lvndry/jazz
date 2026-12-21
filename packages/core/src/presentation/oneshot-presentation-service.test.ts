@@ -1,6 +1,7 @@
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it } from "bun:test";
 import { Effect } from "effect";
+import { frameMidTurnUserMessage } from "@/core/agent/execution/mid-turn-message";
 import { DEFAULT_DISPLAY_CONFIG } from "@/core/agent/types";
 import type { StreamingRendererConfig } from "@/core/interfaces/presentation";
 import { invalidInput } from "@/core/test-support/fakes";
@@ -789,7 +790,7 @@ describe("OneShotPresentationService user messages", () => {
     await tick();
 
     expect(inbox.take()).toEqual({
-      content: "for 4 people\naround 8pm",
+      content: frameMidTurnUserMessage("for 4 people\naround 8pm"),
       typed: "for 4 people\naround 8pm",
     });
     expect(lines.map((line): unknown => JSON.parse(line))).toEqual([

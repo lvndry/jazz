@@ -31,6 +31,7 @@ import { DEFAULT_TOOL_RESULT_MAX_CHARS } from "@/core/utils/tool-result-formatte
 import { AgentRunner } from "../agent-runner";
 import { resolveEffectiveContextWindow } from "../context/effective-context-window";
 import { Summarizer, type RecursiveRunner } from "../context/summarizer";
+import { frameMidTurnUserMessage } from "../execution/mid-turn-message";
 import type { RunSpendReport } from "../metrics/agent-run-metrics";
 import { judgeAnswer } from "../run/answer-outcome";
 import { combinedProvenance, fitSubagentResults } from "../subagents/results";
@@ -105,15 +106,6 @@ function childEgressTaint(parent: EgressTaint): {
     },
     childReadExternal: () => readExternal,
   };
-}
-
-/**
- * The child was told it is a one-shot run with nobody to ask, so a bare user turn
- * mid-task reads like a new task. Framing it as guidance on the current one keeps
- * the child working instead of starting over or stopping to answer it.
- */
-function frameSteeringMessage(message: string): string {
-  return `[MESSAGE FROM THE USER WHILE YOU WORK]\nTake this into account and continue the task:\n\n${message}`;
 }
 
 /**
@@ -531,7 +523,7 @@ ${args.task}${args.resultSchema ? structuredCompletionInstructions(args.resultSc
               const steering = Effect.runSync(presentation.takeEphemeralRegionMessage(regionId));
               return steering === undefined
                 ? undefined
-                : { content: frameSteeringMessage(steering) };
+                : { content: frameMidTurnUserMessage(steering) };
             },
           }
         : {}),

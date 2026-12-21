@@ -11,6 +11,8 @@ import {
 } from "@jazz/adapters/history/conversation-history-service";
 import { agentConversationsDirectory } from "@jazz/adapters/history/conversation-log";
 import { AgentRunner } from "@jazz/core/agent/agent-runner";
+import { detachedResultMessage } from "@jazz/core/agent/execution/egress-taint";
+import { frameMidTurnUserMessage } from "@jazz/core/agent/execution/mid-turn-message";
 import { silentLogger } from "@jazz/core/agent/test-logger";
 import { matchForbiddenCommand } from "@jazz/core/agent/tools/shell";
 import { AgentConfigServiceTag, type AgentConfigService } from "@jazz/core/interfaces/agent-config";
@@ -518,7 +520,9 @@ describe("queued messages through the production chat loop", () => {
             .pipe(Effect.provide(layer)),
         );
         expect(result.reason).toBe("exit");
-        expect(steering).toEqual([{ content: "use staging", typed: "use staging" }]);
+        expect(steering).toEqual([
+          { content: frameMidTurnUserMessage("use staging"), typed: "use staging" },
+        ]);
         expect(turns).toEqual(
           outcome === "failed-draft"
             ? ["start"]
@@ -699,6 +703,72 @@ describe("detached results through the production chat loop", () => {
       store.consumeFlushQueue();
       store.registerModeSwitchHandler(null);
     }
+  });
+});
+
+describe("handleSpecialCommand /export", () => {
+  test("writes what the person typed, not the model-facing wording of a mid-turn message", async () => {
+    const framed = frameMidTurnUserMessage("use staging");
+    const targetPath = path.join(tmpDir, "export.md");
+    const context: CommandContext = {
+      agent: testAgent,
+      conversationHistory: [
+        { role: "user", content: "deploy the app" },
+        { role: "assistant", content: "Deploying." },
+        {
+          role: "user",
+          content: framed,
+          memorySource: { id: "user:run:step-1", text: "use staging" },
+        },
+        { role: "assistant", content: "Deployed to staging." },
+      ],
+      conversationId: "export-session",
+      conversationRevision: EMPTY_CONVERSATION_REVISION,
+      sessionUsage: { requests: 0, promptTokens: 0, completionTokens: 0 },
+      sessionTurnCount: 0,
+      sessionLimits: {},
+      sessionStartedAt: new Date(),
+    };
+    await runEffect(
+      handleSpecialCommand({ type: "export", args: [targetPath] }, context).pipe(
+        Effect.provideService(TerminalServiceTag, terminalFixture({ success: () => Effect.void })),
+      ) as Effect.Effect<CommandResult, unknown, FileSystem.FileSystem>,
+    );
+    const exported = fs.readFileSync(targetPath, "utf8");
+    expect(exported).toContain("## You\n\ndeploy the app\n");
+    expect(exported).toContain("## You\n\nuse staging\n");
+    expect(exported).not.toContain(framed);
+    expect(exported).toContain("Deployed to staging.");
+  });
+
+  test("keeps a background result delivered in the same message as a mid-turn message", async () => {
+    const framed = frameMidTurnUserMessage("use staging");
+    const background = detachedResultMessage("build finished: 0 errors");
+    const targetPath = path.join(tmpDir, "export-with-background.md");
+    const context: CommandContext = {
+      agent: testAgent,
+      conversationHistory: [
+        {
+          role: "user",
+          content: `${framed}\n\n${background}`,
+          memorySource: { id: "user:run:step-1", text: "use staging" },
+        },
+      ],
+      conversationId: "export-session",
+      conversationRevision: EMPTY_CONVERSATION_REVISION,
+      sessionUsage: { requests: 0, promptTokens: 0, completionTokens: 0 },
+      sessionTurnCount: 0,
+      sessionLimits: {},
+      sessionStartedAt: new Date(),
+    };
+    await runEffect(
+      handleSpecialCommand({ type: "export", args: [targetPath] }, context).pipe(
+        Effect.provideService(TerminalServiceTag, terminalFixture({ success: () => Effect.void })),
+      ) as Effect.Effect<CommandResult, unknown, FileSystem.FileSystem>,
+    );
+    const exported = fs.readFileSync(targetPath, "utf8");
+    expect(exported).toContain(`## You\n\nuse staging\n\n${background}\n`);
+    expect(exported).not.toContain(framed);
   });
 });
 
