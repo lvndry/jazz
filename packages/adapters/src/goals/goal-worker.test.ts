@@ -27,6 +27,7 @@ import type { ChatMessage } from "@jazz/core/types/message";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { Effect, Fiber, Layer } from "effect";
 import {
+  chargeHeldGoalSpend,
   chargeLateGoalSpend,
   claimChatGoalTurn,
   resumeGoalRun,
@@ -959,6 +960,39 @@ describe("a goal worked on in chat", () => {
     const goal = await current(test);
     expect(goal.name).toBe("renamed");
     expect(goal.usage.costUSD).toBe(0.25);
+  });
+
+  it("keeps held spend while the store fails, and charges each entry once", async () => {
+    const test = harness();
+    const fresh = testGoal();
+    await run(
+      test,
+      test.goals.create({ ...fresh, usage: { ...fresh.usage, costKnown: true, costUSD: 0 } }),
+    );
+    const held = [
+      { goalId: GOAL_ID, spend: { costUSD: 0.25, costIncomplete: false } },
+      { goalId: "goal-gone", spend: { costUSD: 9, costIncomplete: false } },
+      { goalId: GOAL_ID, spend: { costUSD: 0.5, costIncomplete: false } },
+    ];
+    const kept = [held[0], held[2]];
+
+    const get = test.goals.get.bind(test.goals);
+    test.goals.get = (goalId) =>
+      goalId === GOAL_ID ? Effect.die(new Error("goal file unreadable")) : get(goalId);
+    await run(test, chargeHeldGoalSpend(held));
+    expect(held).toEqual(kept as typeof held);
+    test.goals.get = get;
+
+    const compareAndSet = test.goals.compareAndSet.bind(test.goals);
+    test.goals.compareAndSet = () => Effect.fail(new Error("disk full"));
+    await run(test, chargeHeldGoalSpend(held));
+    expect(held).toEqual(kept as typeof held);
+    test.goals.compareAndSet = compareAndSet;
+
+    await run(test, chargeHeldGoalSpend(held));
+    await run(test, chargeHeldGoalSpend(held));
+    expect(held).toEqual([]);
+    expect((await current(test)).usage.costUSD).toBe(0.75);
   });
 
   it("pauses where the user stopped a turn, keeping its spend", async () => {

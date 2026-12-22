@@ -691,6 +691,8 @@ const MAX_LATE_SPEND_ATTEMPTS = 5;
  * Add what a goal's sub-agents spent after the turn that started them was settled. Adding is
  * independent of what another writer changed, so a version conflict is retried on the fresh
  * record. Call it between turns: a write while a cycle settles would make that settle conflict.
+ *
+ * Succeeds with whether the spend is accounted for: written, or its goal no longer exists.
  */
 export function chargeLateGoalSpend(goalId: string, spend: RunCost) {
   return Effect.gen(function* () {
@@ -700,7 +702,7 @@ export function chargeLateGoalSpend(goalId: string, spend: RunCost) {
       const goal = yield* goals.get(goalId);
       if (goal === undefined) {
         yield* logger.debug("Late goal spend skipped", { goalId, reason: "goal-missing" });
-        return;
+        return true;
       }
       const usage = addSpend(goal.usage, {
         totalTokens: 0,
@@ -712,7 +714,7 @@ export function chargeLateGoalSpend(goalId: string, spend: RunCost) {
         .pipe(Effect.result);
       if (written._tag === "Success") {
         yield* logger.debug("Late goal spend added", { goalId, attempt });
-        return;
+        return true;
       }
       const reason = refusedWriteReason(yield* goals.get(goalId), goal.version);
       if (reason !== "version-conflict" || attempt === MAX_LATE_SPEND_ATTEMPTS) {
@@ -722,8 +724,50 @@ export function chargeLateGoalSpend(goalId: string, spend: RunCost) {
           attempts: attempt,
           ...errorLogFields(written.failure),
         });
-        return;
+        return false;
       }
+    }
+  });
+}
+
+export interface LateGoalSpend {
+  readonly goalId: string;
+  readonly spend: RunCost;
+}
+
+/**
+ * Charge every held spend to its goal, removing from `held` only what is accounted for, so a
+ * later call retries the rest. A goal store that cannot be read dies rather than fails, so
+ * defects are caught too: accounting never ends the chat that calls this.
+ */
+export function chargeHeldGoalSpend(held: LateGoalSpend[]) {
+  return Effect.gen(function* () {
+    const logger = yield* LoggerServiceTag;
+    for (const entry of [...held]) {
+      yield* chargeLateGoalSpend(entry.goalId, entry.spend).pipe(
+        Effect.catchCause((cause) =>
+          Effect.as(
+            logger.warn("Late goal spend not added", {
+              goalId: entry.goalId,
+              reason: "store-failed",
+              ...causeLogFields(cause),
+            }),
+            false,
+          ),
+        ),
+        Effect.tap((accountedFor) =>
+          Effect.sync(() => {
+            if (accountedFor) {
+              held.splice(held.indexOf(entry), 1);
+            }
+          }),
+        ),
+        // Stopping between the write and the removal would charge the goal twice.
+        Effect.uninterruptible,
+      );
+    }
+    if (held.length > 0) {
+      yield* logger.warn("Late goal spend kept for the next attempt", { held: held.length });
     }
   });
 }
