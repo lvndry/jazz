@@ -11,7 +11,9 @@
  * - **A whole chat** (`outlivesRuns: true`, made by a host that can give the parent another turn).
  *   Each of the host's runs attaches to it; the parent answers without waiting, its children keep
  *   working after the turn ends, and the host starts a turn when one finishes
- *   ({@link SubagentSupervisor.awaitFinished}). What a child holds of its run (the browser, typed
+ *   ({@link SubagentSupervisor.awaitFinished}). The turns of a goal the chat works on attach to
+ *   it too, and the next one waits while children work
+ *   ({@link SubagentSupervisor.workContinues}). What a child holds of its run (the browser, typed
  *   secrets) is released only once every child of that run has finished
  *   ({@link RunAttachment.releaseAfterChildren}), and what it spends after its run ended is charged
  *   through {@link RunAttachmentInput.chargeLateSpend}. The host closes it when the chat ends.
@@ -230,6 +232,14 @@ export interface SubagentSupervisor {
   /** Completes once a child has finished that the parent was not told about yet. */
   readonly awaitFinished: () => Effect.Effect<void>;
   /**
+   * Whether the parent has nothing to act on yet: a child is queued, working or waiting on a
+   * person's approval, and none has finished unannounced. Paused children do not count, as only
+   * the parent can resume them.
+   */
+  readonly workContinues: () => boolean;
+  /** Completes once `workContinues` is false. */
+  readonly awaitParentNeeded: () => Effect.Effect<void>;
+  /**
    * Called when the parent answers. Returns the notice to give the parent when some finished work
    * was never read; undefined when there is nothing to read, so the answer can stand. A
    * supervisor of one run first cancels paused children and waits for running ones; one that
@@ -352,6 +362,24 @@ export function createSubagentSupervisor(
     });
 
     const isLive = (entry: Entry) => !FINISHED.has(entry.status);
+    const hasUnannounced = () => {
+      for (const entry of entries.values()) {
+        if (!isLive(entry) && !entry.announced) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const workContinues = () => {
+      let working = false;
+      for (const entry of entries.values()) {
+        if (!isLive(entry) && !entry.announced) {
+          return false;
+        }
+        working ||= isLive(entry) && entry.status !== "paused";
+      }
+      return working;
+    };
     const runningCount = () =>
       [...entries.values()].filter((entry) => isLive(entry) && entry.status !== "queued").length;
 
@@ -887,9 +915,16 @@ export function createSubagentSupervisor(
 
       awaitFinished: () =>
         Effect.gen(function* () {
-          const unannounced = () =>
-            [...entries.values()].some((entry) => FINISHED.has(entry.status) && !entry.announced);
-          while (!unannounced()) {
+          while (!hasUnannounced()) {
+            yield* Deferred.await(changed);
+          }
+        }),
+
+      workContinues,
+
+      awaitParentNeeded: () =>
+        Effect.gen(function* () {
+          while (workContinues()) {
             yield* Deferred.await(changed);
           }
         }),

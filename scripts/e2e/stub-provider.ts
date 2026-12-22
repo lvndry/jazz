@@ -30,18 +30,18 @@ interface ChatMessage {
   readonly content?: unknown;
 }
 
-interface ChatRequest {
+export interface ChatRequest {
   readonly messages?: readonly ChatMessage[];
   readonly tools?: readonly unknown[];
   readonly stream?: boolean;
 }
 
-interface ScriptedTurn {
+export interface ScriptedTurn {
   readonly content: string;
   readonly toolCall?: { readonly name: string; readonly arguments: Record<string, unknown> };
 }
 
-function textOf(content: unknown): string {
+export function textOf(content: unknown): string {
   if (typeof content === "string") {
     return content;
   }
@@ -99,7 +99,7 @@ function completionBody(turn: ScriptedTurn): Record<string, unknown> {
   const toolCalls = turn.toolCall
     ? [
         {
-          id: "call_e2e_1",
+          id: `call_e2e_${crypto.randomUUID()}`,
           type: "function",
           function: {
             name: turn.toolCall.name,
@@ -141,7 +141,7 @@ function streamBody(turn: ScriptedTurn): string {
         tool_calls: [
           {
             index: 0,
-            id: "call_e2e_1",
+            id: `call_e2e_${crypto.randomUUID()}`,
             type: "function",
             function: {
               name: turn.toolCall.name,
@@ -162,7 +162,11 @@ function streamBody(turn: ScriptedTurn): string {
   return `${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`;
 }
 
-export function startStubProvider(port = 0): ReturnType<typeof Bun.serve> {
+/** `respond` scripts a scenario of its own; a request it returns undefined for uses the markers. */
+export function startStubProvider(
+  port = 0,
+  respond?: (request: ChatRequest) => Promise<ScriptedTurn | undefined>,
+): ReturnType<typeof Bun.serve> {
   return Bun.serve({
     hostname: "127.0.0.1",
     port,
@@ -176,7 +180,7 @@ export function startStubProvider(port = 0): ReturnType<typeof Bun.serve> {
       }
       if (request.method === "POST" && url.pathname === "/v1/chat/completions") {
         const body = (await request.json()) as ChatRequest;
-        const turn = scriptTurn(body);
+        const turn = (await respond?.(body)) ?? scriptTurn(body);
         if (body.stream === true) {
           return new Response(streamBody(turn), {
             headers: { "Content-Type": "text/event-stream" },

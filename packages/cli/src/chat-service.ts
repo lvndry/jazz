@@ -12,7 +12,11 @@ import {
   type CommandApprovals,
 } from "@jazz/adapters/command-approval-tracker";
 import { getOwnedGoal } from "@jazz/adapters/goals/goal-actions";
-import { claimChatGoalTurn, settleChatGoalTurn } from "@jazz/adapters/goals/goal-worker";
+import {
+  chargeLateGoalSpend,
+  claimChatGoalTurn,
+  settleChatGoalTurn,
+} from "@jazz/adapters/goals/goal-worker";
 import {
   ConversationChangedError,
   conversationRevision,
@@ -45,7 +49,7 @@ import { formatExchangeForNamer } from "@jazz/core/agent/conversation-title";
 import { processDetachedCalls } from "@jazz/core/agent/detach/auto-detach";
 import { carryEgressTaint } from "@jazz/core/agent/execution/egress-taint";
 import { frameMidTurnUserMessage } from "@jazz/core/agent/execution/mid-turn-message";
-import type { RunSpendReport } from "@jazz/core/agent/metrics/agent-run-metrics";
+import type { RunCost, RunSpendReport } from "@jazz/core/agent/metrics/agent-run-metrics";
 import type { RunOutcome } from "@jazz/core/agent/run/park-signal";
 import { createBlackboard } from "@jazz/core/agent/subagents/blackboard";
 import {
@@ -458,9 +462,31 @@ export class ChatServiceImpl implements ChatService {
       // or ending the session stops them.
       let subagents = yield* createSubagentSupervisor({ outlivesRuns: true });
       let blackboard = createBlackboard();
+      /**
+       * What goal turns' sub-agents spent after their turn, held until the chat is between turns:
+       * writing it to the goal while a turn settles would make that settle conflict.
+       */
+      const lateGoalSpend: { readonly goalId: string; readonly spend: RunCost }[] = [];
+      const chargeHeldGoalSpend = Effect.suspend(() =>
+        Effect.forEach(
+          lateGoalSpend.splice(0),
+          ({ goalId, spend }) =>
+            goalLayers(chargeLateGoalSpend(goalId, spend)).pipe(
+              Effect.catch((error) =>
+                logger.warn("Could not add late sub-agent spend to the goal", {
+                  conversationId,
+                  goalId,
+                  errorType: errorTypeOf(error),
+                }),
+              ),
+            ),
+          { discard: true },
+        ),
+      );
       const stopBackgroundWork = Effect.gen(function* () {
         const live = subagents.liveCount();
         yield* subagents.close();
+        yield* chargeHeldGoalSpend;
         if (live > 0) {
           yield* terminal.warn(
             `Stopped ${String(live)} sub-agent${live === 1 ? "" : "s"} that ${live === 1 ? "was" : "were"} still working.`,
@@ -1098,6 +1124,11 @@ export class ChatServiceImpl implements ChatService {
       // an ordinary turn whose prompt comes from the goal instead of the user.
       let attendedGoalId: string | undefined;
       let goalContinues = false;
+      /**
+       * Set when a goal turn ended with sub-agents still working: the goal's next turn waits
+       * until one finishes, instead of running only to find them still at it.
+       */
+      let goalWaitsForSubagents = false;
 
       /** Set when the idle prompt gave way because something was owed to the conversation. */
       let deliveryOwedAtLastLook = false;
@@ -1119,6 +1150,7 @@ export class ChatServiceImpl implements ChatService {
       let messagesReceived = 0;
 
       while (chatActive) {
+        yield* chargeHeldGoalSpend;
         let userMessage: string | undefined;
         let turnOrigin: ChatTurnOrigin = "typed";
         const queued = store.peekQueue();
@@ -1152,8 +1184,14 @@ export class ChatServiceImpl implements ChatService {
           firstMessage = undefined;
           store.pushInputHistory(userMessage);
           yield* terminal.user(userMessage);
-        } else if (queued.length === 0 && attendedGoalId !== undefined && goalContinues) {
+        } else if (
+          queued.length === 0 &&
+          attendedGoalId !== undefined &&
+          goalContinues &&
+          !(goalWaitsForSubagents && subagents.workContinues())
+        ) {
           goalContinues = false;
+          goalWaitsForSubagents = false;
           const goalId = attendedGoalId;
           goalTurn = yield* goalLayers(claimChatGoalTurn(goalId)).pipe(
             Effect.catch((error) =>
@@ -1257,10 +1295,16 @@ export class ChatServiceImpl implements ChatService {
           // Otherwise the prompt gives way to sub-agents or a Ctrl+B background call finishing,
           // and, in a chat that takes deliveries, to a finished wait or a due wake trigger for
           // this conversation.
-          const typed = Effect.map(asked, (text) => ({ kind: "typed", text }) as const);
-          const subagentsFinished = Effect.as(subagents.awaitFinished(), {
-            kind: "subagents-finished",
-          } as const);
+          const goalHeld = goalContinues && goalWaitsForSubagents;
+          // Piped input has nobody to prompt, and its end would close the chat under the goal.
+          const typed =
+            goalHeld && !terminal.isInteractive
+              ? Effect.never
+              : Effect.map(asked, (text) => ({ kind: "typed", text }) as const);
+          const subagentsFinished = Effect.as(
+            goalHeld ? subagents.awaitParentNeeded() : subagents.awaitFinished(),
+            { kind: "subagents-finished" } as const,
+          );
           const detachedFinished = Effect.callback<{ readonly kind: "detached-finished" }>(
             (resume) => {
               const cancel = detachedResults.once(() =>
@@ -1290,7 +1334,10 @@ export class ChatServiceImpl implements ChatService {
           if (idle.kind !== "typed") {
             yield* logger.info("Idle prompt gave way", { conversationId, reason: idle.kind });
           }
-          if (idle.kind === "subagents-finished") {
+          if (idle.kind === "subagents-finished" && goalHeld) {
+            // The goal's next turn announces what finished at its first step.
+            continue;
+          } else if (idle.kind === "subagents-finished") {
             turnOrigin = "subagents-finished";
             const finished = subagents.takeFinished();
             yield* terminal.info(
@@ -1715,6 +1762,7 @@ export class ChatServiceImpl implements ChatService {
             if (commandResult.attendGoal !== undefined) {
               attendedGoalId = commandResult.attendGoal;
               goalContinues = true;
+              goalWaitsForSubagents = false;
             }
 
             if (commandResult.resendMessage !== undefined) {
@@ -1820,6 +1868,7 @@ export class ChatServiceImpl implements ChatService {
         );
         sessionTurnCount += 1;
 
+        const turnGoalId = goalTurn?.goal.goalId;
         const chatTurn = Effect.gen(function* () {
           yield* pickUpTurnsSavedElsewhere;
           // Set only when the turn fails: its work so far, so "continue" doesn't revert to
@@ -1836,11 +1885,18 @@ export class ChatServiceImpl implements ChatService {
             conversationHistory,
             ...(historyCompactedSinceLastTurn ? { historyCompacted: true } : {}),
             origin: deliveryTurn?.origin ?? { source: goalTurn === undefined ? "chat" : "goal" },
-            // A goal cycle is charged as one run, so its sub-agents end with it.
-            ...(goalTurn === undefined ? { subagents, blackboard } : {}),
+            subagents,
+            blackboard,
             onRunSpend: (spend) => {
               turnSpend = spend;
             },
+            ...(turnGoalId !== undefined
+              ? {
+                  onLateChildSpend: (spend: RunCost) => {
+                    lateGoalSpend.push({ goalId: turnGoalId, spend });
+                  },
+                }
+              : {}),
             onFailedTurn: (messages) => {
               failedTurnMessages = [...messages];
             },
@@ -2147,6 +2203,18 @@ export class ChatServiceImpl implements ChatService {
             });
             attendedGoalId = next ?? attendedGoalId;
             goalContinues = next !== undefined;
+            goalWaitsForSubagents = goalContinues && subagents.workContinues();
+            if (goalWaitsForSubagents) {
+              const live = subagents.liveCount();
+              yield* logger.info("Goal waits for sub-agents before its next turn", {
+                conversationId,
+                goalId: claimed.goal.goalId,
+                liveSubagents: live,
+              });
+              yield* terminal.info(
+                `Goal continues when a sub-agent finishes (${String(live)} still working). You can keep chatting.`,
+              );
+            }
           } else if (!ephemeral) {
             const accepted = yield* offerProposedGoals(conversationId).pipe(
               Effect.catch((error) =>

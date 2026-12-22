@@ -249,8 +249,11 @@ Delegation limits:
   Children belong to the conversation: `/new`, switching conversations or leaving the chat stops
   the ones still working. In fullscreen, select a running child in the list under the composer
   and press `x` to stop it; anywhere, ask the parent to cancel it.
-- **Elsewhere, children never outlive the run.** In `jazz run`, a workflow, a bot, or a goal's
-  cycle, nobody is there to hand the parent another turn, so if it answers while children are
+- **A goal in chat shares the chat's children.** Its turns can read, steer and wait for children
+  started before it. When a goal turn ends with children still working, the next one starts once
+  one finishes, and you can keep chatting until then. Pausing the goal leaves them working.
+- **Elsewhere, children never outlive the run.** In `jazz run`, a workflow, a bot, or a cycle of a
+  goal running in the background, nobody is there to hand the parent another turn, so if it answers while children are
   still going, Jazz cancels the paused ones, waits for the rest, and gives the parent one more
   step to read their results. Work that should continue after the run is a
   [goal](./goals-and-loops.md). A run that parks or detaches stops its children; a resumed run

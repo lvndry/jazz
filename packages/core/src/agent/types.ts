@@ -37,7 +37,7 @@ import type { Agent } from "../types";
 import type { UserInputAttachmentResolution } from "./agent-prompt";
 import type { ReduceToolResultsFn } from "./context/advised-tool-clearing";
 import type { MemoryOpportunityRecorder } from "./memory-opportunity-recorder";
-import type { createAgentRunMetrics, RunSpendReport } from "./metrics/agent-run-metrics";
+import type { createAgentRunMetrics, RunCost, RunSpendReport } from "./metrics/agent-run-metrics";
 import type { CacheMissReason } from "./metrics/prompt-cache";
 import type { CancelCause } from "./run/cancel-cause";
 import type { Blackboard } from "./subagents/blackboard";
@@ -228,6 +228,11 @@ export interface AgentRunnerOptions {
    * it spent. The one place a caller learns the cost of a run that produced no response.
    */
   readonly onRunSpend?: (spend: RunSpendReport) => void;
+  /**
+   * Called for each sub-agent whose spend arrives after `onRunSpend`, because it kept working
+   * once the run ended. The spend ledger records it either way.
+   */
+  readonly onLateChildSpend?: (spend: RunCost) => void;
   /**
    * Full conversation history to date, including prior assistant, user, and tool messages.
    * Use this to preserve context across turns (e.g., approval flows, multi-step tasks).

@@ -27,6 +27,7 @@ import {
 } from "@jazz/core/agent/goal/goal-record";
 import { CLAIMED_GOAL_STATES } from "@jazz/core/agent/goal/goal-state";
 import { addSpend, reachedLimit } from "@jazz/core/agent/goal/goal-usage";
+import type { RunCost } from "@jazz/core/agent/metrics/agent-run-metrics";
 import type { CancelCause } from "@jazz/core/agent/run/cancel-cause";
 import { runToOutcome, type RunOutcome } from "@jazz/core/agent/run/park-signal";
 import { resumeRun, type ResumeRunOptions } from "@jazz/core/agent/run/resume";
@@ -680,6 +681,50 @@ export function settleChatGoalTurn(
       yield* settleRunOutcome(goal, runId, outcome, "chat-owned");
     }
     return yield* goals.get(goal.goalId);
+  });
+}
+
+/** Writers racing one goal are a chat, a daemon and a person; losing this often means a fault. */
+const MAX_LATE_SPEND_ATTEMPTS = 5;
+
+/**
+ * Add what a goal's sub-agents spent after the turn that started them was settled. Adding is
+ * independent of what another writer changed, so a version conflict is retried on the fresh
+ * record. Call it between turns: a write while a cycle settles would make that settle conflict.
+ */
+export function chargeLateGoalSpend(goalId: string, spend: RunCost) {
+  return Effect.gen(function* () {
+    const goals = yield* GoalStoreTag;
+    const logger = yield* LoggerServiceTag;
+    for (let attempt = 1; ; attempt++) {
+      const goal = yield* goals.get(goalId);
+      if (goal === undefined) {
+        yield* logger.debug("Late goal spend skipped", { goalId, reason: "goal-missing" });
+        return;
+      }
+      const usage = addSpend(goal.usage, {
+        totalTokens: 0,
+        activeDurationMs: 0,
+        ...(spend.costIncomplete ? {} : { costUSD: spend.costUSD ?? 0 }),
+      });
+      const written = yield* goals
+        .compareAndSet(goalId, goal.version, { ...asInput(goal), usage })
+        .pipe(Effect.result);
+      if (written._tag === "Success") {
+        yield* logger.debug("Late goal spend added", { goalId, attempt });
+        return;
+      }
+      const reason = refusedWriteReason(yield* goals.get(goalId), goal.version);
+      if (reason !== "version-conflict" || attempt === MAX_LATE_SPEND_ATTEMPTS) {
+        yield* logger.warn("Late goal spend not added", {
+          goalId,
+          reason,
+          attempts: attempt,
+          ...errorLogFields(written.failure),
+        });
+        return;
+      }
+    }
   });
 }
 

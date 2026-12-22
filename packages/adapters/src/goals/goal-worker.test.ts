@@ -27,6 +27,7 @@ import type { ChatMessage } from "@jazz/core/types/message";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { Effect, Fiber, Layer } from "effect";
 import {
+  chargeLateGoalSpend,
   claimChatGoalTurn,
   resumeGoalRun,
   runDueGoals,
@@ -909,6 +910,55 @@ describe("a goal worked on in chat", () => {
     const goal = await current(test);
     expect(goal.usage.cycles).toBe(1);
     expect(goal.cycle?.runId).toBe(turn?.runId);
+  });
+
+  it("adds what sub-agents spent after their turn, and stops reporting a cost once one is unpriced", async () => {
+    const test = harness();
+    const fresh = testGoal();
+    await run(
+      test,
+      test.goals.create({ ...fresh, usage: { ...fresh.usage, costKnown: true, costUSD: 0.05 } }),
+    );
+    const before = await current(test);
+    await run(test, chargeLateGoalSpend(GOAL_ID, { costUSD: 0.25, costIncomplete: false }));
+    const priced = await current(test);
+    expect(priced.usage).toEqual({
+      ...before.usage,
+      costUSD: (before.usage.costUSD ?? 0) + 0.25,
+    });
+    await run(test, chargeLateGoalSpend(GOAL_ID, { costUSD: 0.1, costIncomplete: true }));
+    const unpriced = await current(test);
+    expect(unpriced.usage.costKnown).toBe(false);
+    expect(unpriced.usage.costUSD).toBeUndefined();
+  });
+
+  it("adds late spend on top of a change another writer made meanwhile", async () => {
+    const test = harness();
+    const fresh = testGoal();
+    await run(
+      test,
+      test.goals.create({ ...fresh, usage: { ...fresh.usage, costKnown: true, costUSD: 0 } }),
+    );
+    const compareAndSet = test.goals.compareAndSet.bind(test.goals);
+    let raced = false;
+    test.goals.compareAndSet = (goalId, expectedVersion, next) => {
+      if (raced) {
+        return compareAndSet(goalId, expectedVersion, next);
+      }
+      raced = true;
+      return Effect.flatMap(
+        compareAndSet(goalId, expectedVersion, {
+          ...next,
+          usage: { ...fresh.usage, costKnown: true, costUSD: 0 },
+          name: "renamed",
+        }),
+        () => compareAndSet(goalId, expectedVersion, next),
+      );
+    };
+    await run(test, chargeLateGoalSpend(GOAL_ID, { costUSD: 0.25, costIncomplete: false }));
+    const goal = await current(test);
+    expect(goal.name).toBe("renamed");
+    expect(goal.usage.costUSD).toBe(0.25);
   });
 
   it("pauses where the user stopped a turn, keeping its spend", async () => {
