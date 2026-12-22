@@ -1,5 +1,6 @@
 /**
- * End-to-end check of the `jazz run --json` contract against a scripted model server.
+ * End-to-end check of the CLI against a scripted model server: the `jazz run --json` contract, and
+ * a goal in chat.
  *
  * Starts `stub-provider.ts` in-process, points a throwaway Jazz home at it through the vLLM
  * provider, and runs the real CLI as a child process for each case:
@@ -8,7 +9,9 @@
  * - a tool call: the stub calls `read_file`, Jazz runs it, and the answer carries the file;
  * - an approval park: an unallowlisted `execute_command` under `--park` exits 2 with an
  *   `input-required` envelope naming the tool;
- * - the approval: `jazz runs approve <runId> --json` resumes the parked run to `ok: true`.
+ * - the approval: `jazz runs approve <runId> --json` resumes the parked run to `ok: true`;
+ * - a goal in a piped chat: it sees a sub-agent the chat started earlier, waits for it instead of
+ *   running turn after turn, and finishes from its answer.
  *
  * Usage: `bun run test:e2e`. Set `JAZZ_BIN` to a compiled binary to test that instead of the
  * sources (CI runs it against the binary it just built). Exits non-zero on the first failed
@@ -18,6 +21,7 @@
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createGoalScript, GOAL_CHAT_PROMPT } from "./goal-script";
 import { startStubProvider, STUB_MODEL_ID } from "./stub-provider";
 
 /** Longest a single CLI invocation may take before the case is failed. */
@@ -47,12 +51,13 @@ interface JazzEnvironment extends Record<string, string> {
 async function runJazz(
   args: readonly string[],
   environment: JazzEnvironment,
+  input?: string,
 ): Promise<CommandResult> {
   const command = [...jazzCommand(), ...args];
   const child = Bun.spawn(command, {
     cwd: environment.JAZZ_HOME,
     env: { ...process.env, ...environment },
-    stdin: "ignore",
+    stdin: input === undefined ? "ignore" : new Blob([input]),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -98,7 +103,8 @@ function toolNames(envelope: Envelope): readonly string[] {
 }
 
 async function main(): Promise<void> {
-  const server = startStubProvider();
+  const goalScript = createGoalScript();
+  const server = startStubProvider(0, goalScript.respond);
   const home = mkdtempSync(join(tmpdir(), "jazz-e2e-"));
   try {
     mkdirSync(join(home, "agents"));
@@ -111,7 +117,7 @@ async function main(): Promise<void> {
         config: {
           persona: "default",
           llm: { provider: "vllm", model: STUB_MODEL_ID },
-          tools: ["read_file", "execute_command"],
+          tools: ["read_file", "execute_command", "spawn_subagent"],
         },
         createdAt: "2026-01-01T00:00:00.000Z",
         updatedAt: "2026-01-01T00:00:00.000Z",
@@ -172,6 +178,26 @@ async function main(): Promise<void> {
       "the resumed run ran the approved command",
     );
     process.stdout.write("ok   approve and resume\n");
+
+    const goalChat = await runJazz(
+      ["agent", "chat", "e2e"],
+      environment,
+      `${GOAL_CHAT_PROMPT}\n/goal report the word the sub-agent finds\n`,
+    );
+    const listings = goalScript.listings();
+    expectThat(goalChat, goalChat.exitCode === 0, "a piped chat with a goal exits 0");
+    expectThat(
+      goalChat,
+      listings[0]?.includes('"running"') === true,
+      `the goal's first turn sees the chat's running sub-agent, got ${listings[0] ?? "no listing"}`,
+    );
+    expectThat(
+      goalChat,
+      listings.length === 2,
+      `the goal waits for the sub-agent and takes 2 turns, took ${listings.length}`,
+    );
+    expectThat(goalChat, goalChat.stdout.includes("achieved"), "the goal is achieved");
+    process.stdout.write("ok   goal in chat waits for an earlier sub-agent\n");
   } finally {
     await server.stop(true);
     rmSync(home, { recursive: true, force: true });

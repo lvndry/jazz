@@ -932,6 +932,35 @@ describe("a goal worked on in chat", () => {
     expect(unpriced.usage.costUSD).toBeUndefined();
   });
 
+  it("adds late spend on top of a change another writer made meanwhile", async () => {
+    const test = harness();
+    const fresh = testGoal();
+    await run(
+      test,
+      test.goals.create({ ...fresh, usage: { ...fresh.usage, costKnown: true, costUSD: 0 } }),
+    );
+    const compareAndSet = test.goals.compareAndSet.bind(test.goals);
+    let raced = false;
+    test.goals.compareAndSet = (goalId, expectedVersion, next) => {
+      if (raced) {
+        return compareAndSet(goalId, expectedVersion, next);
+      }
+      raced = true;
+      return Effect.flatMap(
+        compareAndSet(goalId, expectedVersion, {
+          ...next,
+          usage: { ...fresh.usage, costKnown: true, costUSD: 0 },
+          name: "renamed",
+        }),
+        () => compareAndSet(goalId, expectedVersion, next),
+      );
+    };
+    await run(test, chargeLateGoalSpend(GOAL_ID, { costUSD: 0.25, costIncomplete: false }));
+    const goal = await current(test);
+    expect(goal.name).toBe("renamed");
+    expect(goal.usage.costUSD).toBe(0.25);
+  });
+
   it("pauses where the user stopped a turn, keeping its spend", async () => {
     const test = harness();
     await run(test, test.goals.create(testGoal()));

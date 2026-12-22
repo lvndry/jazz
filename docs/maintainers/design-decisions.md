@@ -273,7 +273,8 @@ process instead, so they share its approvals, policy and presentation as they al
 
 **Cost accepted.** One extra model call for a single delegation (spawn, wait, answer), and one more
 for the turn a finished child starts, since its result is read through `wait_subagents` so the
-egress taint sees it. A child cannot survive a park, a detach, or the end of the conversation.
+egress taint sees it. A run's own children cannot survive
+its park or detach, and a chat's cannot survive the end of the conversation.
 Steering reaches a child only between its steps; only cancel is immediate.
 
 📄 [`supervisor.ts`](../../packages/core/src/agent/subagents/supervisor.ts)

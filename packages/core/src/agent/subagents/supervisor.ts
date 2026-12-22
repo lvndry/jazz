@@ -362,11 +362,24 @@ export function createSubagentSupervisor(
     });
 
     const isLive = (entry: Entry) => !FINISHED.has(entry.status);
-    const hasUnannounced = () =>
-      [...entries.values()].some((entry) => FINISHED.has(entry.status) && !entry.announced);
-    const workContinues = () =>
-      !hasUnannounced() &&
-      [...entries.values()].some((entry) => isLive(entry) && entry.status !== "paused");
+    const hasUnannounced = () => {
+      for (const entry of entries.values()) {
+        if (!isLive(entry) && !entry.announced) {
+          return true;
+        }
+      }
+      return false;
+    };
+    const workContinues = () => {
+      let working = false;
+      for (const entry of entries.values()) {
+        if (!isLive(entry) && !entry.announced) {
+          return false;
+        }
+        working ||= isLive(entry) && entry.status !== "paused";
+      }
+      return working;
+    };
     const runningCount = () =>
       [...entries.values()].filter((entry) => isLive(entry) && entry.status !== "queued").length;
 
