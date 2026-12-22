@@ -27,6 +27,7 @@ import {
 } from "@jazz/core/agent/goal/goal-record";
 import { CLAIMED_GOAL_STATES } from "@jazz/core/agent/goal/goal-state";
 import { addSpend, reachedLimit } from "@jazz/core/agent/goal/goal-usage";
+import type { RunCost } from "@jazz/core/agent/metrics/agent-run-metrics";
 import type { CancelCause } from "@jazz/core/agent/run/cancel-cause";
 import { runToOutcome, type RunOutcome } from "@jazz/core/agent/run/park-signal";
 import { resumeRun, type ResumeRunOptions } from "@jazz/core/agent/run/resume";
@@ -680,6 +681,28 @@ export function settleChatGoalTurn(
       yield* settleRunOutcome(goal, runId, outcome, "chat-owned");
     }
     return yield* goals.get(goal.goalId);
+  });
+}
+
+/**
+ * Add what a goal's sub-agents spent after the turn that started them was settled. Call it
+ * between turns: a write while a cycle settles would make that settle conflict.
+ */
+export function chargeLateGoalSpend(goalId: string, spend: RunCost) {
+  return Effect.gen(function* () {
+    const goals = yield* GoalStoreTag;
+    const goal = yield* goals.get(goalId);
+    if (goal === undefined) {
+      const logger = yield* LoggerServiceTag;
+      yield* logger.debug("Late goal spend skipped", { goalId, reason: "goal-missing" });
+      return;
+    }
+    const usage = addSpend(goal.usage, {
+      totalTokens: 0,
+      activeDurationMs: 0,
+      ...(spend.costIncomplete ? {} : { costUSD: spend.costUSD ?? 0 }),
+    });
+    yield* writeGoal(goal, { ...asInput(goal), usage }, "add its sub-agents' late spend");
   });
 }
 

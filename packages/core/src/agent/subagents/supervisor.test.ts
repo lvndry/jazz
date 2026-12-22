@@ -487,6 +487,69 @@ describe("SubagentSupervisor that outlives runs", () => {
     expect(outcome.again).toEqual([]);
   });
 
+  it("lets a later run read and steer children an earlier run started", async () => {
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const supervisor = yield* createSubagentSupervisor({ outlivesRuns: true });
+        const chatTurn = supervisor.attachRun({ chargeSpend: noCharge });
+        const release = yield* Deferred.make<string>();
+        const child = yield* startChild(supervisor, "sweep", release);
+        chatTurn.detach();
+        supervisor.attachRun({ chargeSpend: noCharge });
+        const steered = yield* supervisor.steer(child.id, "message", "go deeper");
+        yield* Deferred.succeed(release, "found 150");
+        const waited = yield* supervisor.wait([child.id], "all");
+        return { steered: steered.ok, results: waited.subagents.map((entry) => entry.result) };
+      }),
+    );
+    expect(outcome).toEqual({ steered: true, results: ["found 150"] });
+  });
+
+  it("holds the parent back until a child finishes, and not again for one it was told about", async () => {
+    const seen = await Effect.runPromise(
+      Effect.gen(function* () {
+        const supervisor = yield* createSubagentSupervisor({ outlivesRuns: true });
+        supervisor.attachRun({ chargeSpend: noCharge });
+        const states = [supervisor.workContinues()];
+        const release = yield* Deferred.make<string>();
+        yield* startChild(supervisor, "first", release);
+        yield* startChild(supervisor, "second", yield* Deferred.make<string>());
+        states.push(supervisor.workContinues());
+        const needed = yield* Effect.forkChild(supervisor.awaitParentNeeded());
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(release, "done");
+        yield* Fiber.join(needed).pipe(Effect.timeout(Duration.seconds(1)));
+        states.push(supervisor.workContinues());
+        supervisor.takeNotices();
+        states.push(supervisor.workContinues());
+        return states;
+      }),
+    );
+    expect(seen).toEqual([false, true, false, true]);
+  });
+
+  it("needs the parent once the only children left pause", async () => {
+    const held = await Effect.runPromise(
+      Effect.gen(function* () {
+        const supervisor = yield* createSubagentSupervisor({ outlivesRuns: true });
+        supervisor.attachRun({ chargeSpend: noCharge });
+        const step = yield* Deferred.make<void>();
+        const hooks = supervisor.register({ name: "pausing" });
+        yield* supervisor.start(
+          hooks.id,
+          Deferred.await(step).pipe(Effect.andThen(hooks.beforeStep()), Effect.as(done("resumed"))),
+        );
+        yield* supervisor.steer(hooks.id, "pause");
+        const needed = yield* Effect.forkChild(supervisor.awaitParentNeeded());
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(step, undefined);
+        yield* Fiber.join(needed).pipe(Effect.timeout(Duration.seconds(1)));
+        return supervisor.workContinues();
+      }),
+    );
+    expect(held).toBe(false);
+  });
+
   it("ends a wait early when it is interrupted, leaving the children working", async () => {
     const outcome = await Effect.runPromise(
       Effect.gen(function* () {

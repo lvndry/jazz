@@ -1470,7 +1470,11 @@ export class AgentRunner {
           saveResult: (child) =>
             saveSubagentResult(options.agent.id, runContext.actualConversationId, child),
           chargeSpend: (spend) => recordChildSpend(runContext.runMetrics, spend),
-          chargeLateSpend: (spend) => recordLateChildSpend(accounting, spend, runId),
+          chargeLateSpend: (spend) =>
+            Effect.suspend(() => {
+              options.onLateChildSpend?.(spend);
+              return recordLateChildSpend(accounting, spend, runId);
+            }),
         });
         releaseAfterSubagents = subagentAttachment.releaseAfterChildren;
         // Before the run's spend is recorded: a child stopped here still charges this run.

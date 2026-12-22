@@ -248,8 +248,8 @@ the telemetry records.
 supervisor's scope; `wait_subagents` collects it. There is one mode, not a waiting one and a
 non-waiting one. What differs is who owns the supervisor:
 
-- **A run** owns it by default (`jazz run`, workflows, bots, goal cycles, and every sub-agent's own
-  children). Closing the run, however it ends, cancels every child still going, and an answer the
+- **A run** owns it by default (`jazz run`, workflows, bots, the daemon's goal cycles, and every
+  sub-agent's own children). Closing the run, however it ends, cancels every child still going, and an answer the
   parent gives while children run waits for them and goes back to the model once.
 - **A chat** owns one per conversation and attaches each turn to it. The parent answers without
   waiting, the children keep working, and a child finishing while the chat waits for the user
@@ -258,7 +258,11 @@ non-waiting one. What differs is who owns the supervisor:
   and spend a child reports after its turn was recorded goes to the ledger as a further entry under
   the turn's run id. A message the user sends ends a `wait_subagents` early, so a parent waiting on
   its children never holds the user off. The wait has no time limit of its own: it ends when the
-  children settle, the user writes, or the run's time budget runs out.
+  children settle, the user writes, or the run's time budget runs out. A goal the chat works on
+  runs its turns on the same supervisor, so it sees children started before it. Its next turn is
+  held while children work, because a turn that starts only to find them still working spends a
+  full-context model call on nothing. What they spend after a goal turn settled is added to the
+  goal between turns.
 
 **Alternatives rejected.** Keeping a mode where the spawn call blocks until the child answers: it
 saves one model call when a single child is started and awaited at once, but it is a second

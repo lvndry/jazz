@@ -74,6 +74,7 @@ export function goalCyclePrompt(
     ...(options.attended === true
       ? [
           "The user is in the chat with you. When you need a decision only they can make, ask it with ask_user_question and carry on with their answer in this cycle.",
+          'Sub-agents keep working between cycles. When only their work remains, report "continue"; the next cycle starts when one finishes.',
         ]
       : ['- You need a decision only the user can make: status "question" with the question.']),
     `- You cannot continue safely: status "blocked" with a summary of what stops you and why, and a blocker: a short name for it. The goal stops as blocked once ${BLOCKED_ROUNDS_REQUIRED} consecutive cycles report the same blocker, or ${MAX_CONSECUTIVE_BLOCKED_REPORTS} consecutive blocked reports regardless of wording, so try a different approach each cycle first and reuse the identical blocker text while it still stands.`,

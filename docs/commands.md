@@ -497,7 +497,8 @@ approvals under the chat's safe or yolo mode, and questions asked inline. When a
 next one starts on its own, with a `↻ Goal <name> · turn n` line, until the agent reports
 the goal done. A done report is accepted only when it quotes the tool output that shows the
 objective holds; otherwise the goal goes on with the reason. If it stops for you (a question,
-a blocker), the chat asks right there and carries on with your answer.
+a blocker), the chat asks right there and carries on with your answer. While sub-agents are still
+working when a turn ends, the next turn waits until one finishes.
 
 Esc pauses the goal. Anything you type meanwhile goes first and the goal picks up after it.
 `/goal` shows where it stands, `/goal pause`, `/goal resume [note]`, and `/goal clear` control
