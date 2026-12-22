@@ -54,7 +54,7 @@ A claimed cycle lives on the record as `cycle`: its run ID, the process that sta
 - `stopping` records a pause or cancel while an in-flight cycle settles;
 - `budget-limited` means the goal reached the cycle cap it was given (`maxCycles`, none by default) and waits for an explicit resume, which gives it as many cycles again;
 - `review-required` means progress or side effects cannot be safely inferred;
-- `completed`, `failed`, and `canceled` are terminal.
+- `completed`, `failed`, and `canceled` are terminal: the store refuses any later change except added cost, from a sub-agent that finished after its goal did.
 
 Every way a cycle ends goes through one function, [`settleCycle`](../../packages/core/src/agent/goal/goal-reconcile.ts): the run finished, failed, or was canceled, a resume after an approval ended, the worker died, or the run ended while the goal was paused. It adds the run's spend exactly once and closes the cycle in the same write. Its precedence is a verified completion, then a requested stop, then a budget cap, then the disposition's next step. User controls are pure decisions in [`goal-controls`](../../packages/core/src/agent/goal/goal-controls.ts), shared by the chat command and the daemon API.
 

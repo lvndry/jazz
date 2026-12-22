@@ -995,6 +995,25 @@ describe("a goal worked on in chat", () => {
     expect((await current(test)).usage.costUSD).toBe(0.75);
   });
 
+  it("charges a sub-agent that finished after its goal did", async () => {
+    for (const costUSD of [1, undefined]) {
+      const test = harness();
+      const fresh = testGoal();
+      const usage =
+        costUSD === undefined ? fresh.usage : { ...fresh.usage, costKnown: true, costUSD };
+      const goal = await run(test, test.goals.create({ ...fresh, usage }));
+      const state = { kind: "completed" as const, summary: "Done" };
+      await run(test, test.goals.compareAndSet(GOAL_ID, goal.version, { ...goal, state }));
+
+      const held = [{ goalId: GOAL_ID, spend: { costUSD: 0.5, costIncomplete: false } }];
+      await run(test, chargeHeldGoalSpend(held));
+      expect(held).toEqual([]);
+      const charged = await current(test);
+      expect(charged.state).toEqual(state);
+      expect(charged.usage.costUSD).toBe(costUSD === undefined ? undefined : 1.5);
+    }
+  });
+
   it("pauses where the user stopped a turn, keeping its spend", async () => {
     const test = harness();
     await run(test, test.goals.create(testGoal()));

@@ -114,6 +114,38 @@ describe("goal update invariants", () => {
     );
     expect(rewritten._tag).toBe("Failure");
   });
+
+  it("adds cost to a terminal goal, and nothing else with it", async () => {
+    const store = new InMemoryGoalStore();
+    const proposed = proposedGoal("goal-late-cost");
+    const goal = await Effect.runPromise(
+      store.create({ ...proposed, usage: { ...proposed.usage, costKnown: true, costUSD: 1 } }),
+    );
+    const done = await Effect.runPromise(
+      store.compareAndSet(goal.goalId, goal.version, { ...goal, state: { kind: "canceled" } }),
+    );
+    await Bun.sleep(2);
+    const usage = { ...done.usage, costUSD: 1.5 };
+    const charged = await Effect.runPromise(
+      store.compareAndSet(done.goalId, done.version, { ...done, usage }),
+    );
+    expect(charged).toEqual({ ...done, usage, version: done.version + 1 });
+
+    for (const refused of [
+      { ...charged, usage: { ...charged.usage, costUSD: 1 } },
+      { ...charged, usage: { ...charged.usage, costUSD: 2, totalTokens: 5 } },
+      {
+        ...charged,
+        usage: { ...charged.usage, costUSD: 2 },
+        state: { kind: "failed" as const, error: "Rewritten" },
+      },
+    ]) {
+      const result = await Effect.runPromiseExit(
+        store.compareAndSet(charged.goalId, charged.version, refused),
+      );
+      expect(result._tag).toBe("Failure");
+    }
+  });
 });
 
 describe("FileGoalStore", () => {

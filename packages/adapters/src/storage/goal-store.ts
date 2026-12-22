@@ -7,6 +7,7 @@
  * under a store-wide lock. The in-memory store applies the same rules for tests.
  */
 
+import { isDeepStrictEqual } from "node:util";
 import {
   GOAL_ID_PATTERN,
   parseGoalRecord,
@@ -52,6 +53,16 @@ function sameGoalPlanDefinition(left: GoalRecord["plan"], right: GoalRecord["pla
   );
 }
 
+/** Whether `next` is `current` with, at most, a different cost. */
+function changesOnlyCost(current: GoalRecord, next: Omit<GoalRecord, "version">): boolean {
+  return (
+    next.usage.cycles === current.usage.cycles &&
+    next.usage.totalTokens === current.usage.totalTokens &&
+    next.usage.activeDurationMs === current.usage.activeDurationMs &&
+    isDeepStrictEqual({ ...next, usage: current.usage, version: current.version }, current)
+  );
+}
+
 function nextGoalRecord(
   current: GoalRecord,
   next: Omit<GoalRecord, "version">,
@@ -79,6 +90,11 @@ function nextGoalRecord(
     throw new Error("Goal usage cannot move backwards or treat an unknown cost as known.");
   }
   if (isTerminalGoal(current.state)) {
+    // A sub-agent can outlive the turn that ended its goal. `updatedAt` stays when the goal ended,
+    // so a late cost does not surface the goal as news again.
+    if (changesOnlyCost(current, next)) {
+      return { ...current, usage: next.usage, version: stamped.version };
+    }
     throw new Error(`Goal "${current.goalId}" is ${current.state.kind} and can no longer change.`);
   }
   if (
