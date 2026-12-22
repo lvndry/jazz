@@ -1048,6 +1048,10 @@ function getConfiguredProviders(
       providers.push({ name: "groq", apiKey: llmConfig.groq.api_key });
       addedProviders.add("groq");
     }
+    if (llmConfig.hopscotch?.api_key) {
+      providers.push({ name: "hopscotch", apiKey: llmConfig.hopscotch.api_key });
+      addedProviders.add("hopscotch");
+    }
     if (llmConfig.minimax?.api_key) {
       providers.push({ name: "minimax", apiKey: llmConfig.minimax.api_key });
       addedProviders.add("minimax");
@@ -1461,6 +1465,18 @@ function selectModel(
         fetch: llmFetch,
       });
       model = nodecode(modelId);
+      break;
+    }
+    case "hopscotch": {
+      const apiKey = resolveApiKey("hopscotch");
+      const hopscotch = createOpenAICompatible({
+        name: "hopscotch",
+        baseURL: "https://api.hopscotchlabs.ai/v1",
+        includeUsage: true,
+        ...(apiKey ? { headers: { Authorization: `Bearer ${apiKey}` } } : {}),
+        fetch: llmFetch,
+      });
+      model = hopscotch(modelId);
       break;
     }
     case "nvidia": {

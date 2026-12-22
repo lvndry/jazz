@@ -17,6 +17,7 @@ const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   fireworks: "Fireworks",
   gemini: "Gemini",
   groq: "Groq",
+  hopscotch: "Hopscotch",
   llamacpp: "llama.cpp",
   minimax: "MiniMax",
   mistral: "Mistral",
