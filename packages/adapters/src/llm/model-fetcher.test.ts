@@ -178,6 +178,37 @@ describe("ModelFetcher", () => {
     ]);
   });
 
+  it("lists Atlara chat models and skips embedding, image and transcription models", async () => {
+    global.fetch = fakeFetch(
+      mock(() =>
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              data: [
+                { id: "DeepSeek-V4.1-Flash", display_name: "DeepSeek-V4.1-Flash", object: "model" },
+                { id: "GLM-5.3", display_name: "GLM-5.3", object: "model" },
+                { id: "gemini-embedding-2", display_name: "gemini-embedding-2", object: "model" },
+                {
+                  id: "black-forest-labs/flux.2-klein-4b",
+                  display_name: "black-forest-labs/flux.2-klein-4b",
+                  object: "model",
+                },
+                { id: "openai/gpt-image-2", display_name: "openai/gpt-image-2", object: "model" },
+                { id: "whisper-1", display_name: "whisper-1", object: "model" },
+              ],
+            }),
+        }),
+      ),
+    );
+
+    const models = await Effect.runPromise(
+      fetcher.fetchModels("atlara", "https://api.atlara.ai", "/v1/models", "atlara-test"),
+    );
+
+    expect(models.map((model) => model.id)).toEqual(["DeepSeek-V4.1-Flash", "GLM-5.3"]);
+  });
+
   it("lists Nodecode chat models and skips non-conversational entries", async () => {
     global.fetch = fakeFetch(
       mock(() =>

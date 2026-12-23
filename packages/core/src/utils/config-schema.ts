@@ -311,6 +311,7 @@ const llmShape = {
       workspace_id: text.exactOptional(),
     } satisfies SchemaShape<AnthropicProviderConfig>)
     .exactOptional(),
+  atlara: apiKeyOnly,
   cerebras: apiKeyOnly,
   chatgpt: z
     .strictObject({

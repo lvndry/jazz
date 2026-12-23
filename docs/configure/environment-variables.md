@@ -82,6 +82,7 @@ A provider key in the environment overrides a stored global key. An agent-specif
 | `ai_gateway` | `AI_GATEWAY_API_KEY`                                |
 | `alibaba`    | `ALIBABA_API_KEY`                                   |
 | `anthropic`  | `ANTHROPIC_API_KEY` (and `ANTHROPIC_WORKSPACE_ID`)  |
+| `atlara`     | `ATLARA_API_KEY`                                    |
 | `cerebras`   | `CEREBRAS_API_KEY`                                  |
 | `deepseek`   | `DEEPSEEK_API_KEY`                                  |
 | `fireworks`  | `FIREWORKS_API_KEY`                                 |

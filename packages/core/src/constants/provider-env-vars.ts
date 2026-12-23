@@ -16,6 +16,7 @@ export const LLM_PROVIDER_ENV_VARS: Record<string, string> = {
   ai_gateway: "AI_GATEWAY_API_KEY",
   alibaba: "ALIBABA_API_KEY",
   anthropic: "ANTHROPIC_API_KEY",
+  atlara: "ATLARA_API_KEY",
   cerebras: "CEREBRAS_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
   fireworks: "FIREWORKS_API_KEY",

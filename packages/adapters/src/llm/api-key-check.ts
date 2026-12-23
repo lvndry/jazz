@@ -42,6 +42,7 @@ const KEY_CHECKS: Readonly<Record<string, KeyCheckRequest>> = {
   },
   openrouter: { url: "https://openrouter.ai/api/v1/key", headers: bearer },
   xai: { url: "https://api.x.ai/v1/models", headers: bearer },
+  atlara: { url: "https://api.atlara.ai/v1/models", headers: bearer },
   cerebras: { url: "https://api.cerebras.ai/v1/models", headers: bearer },
   deepseek: { url: "https://api.deepseek.com/models", headers: bearer },
   fireworks: { url: "https://api.fireworks.ai/inference/v1/models", headers: bearer },
