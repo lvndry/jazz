@@ -117,7 +117,6 @@ export interface ChoicePreviewSpan {
 /** One line of a choice preview, as a sequence of styled runs. */
 export type ChoicePreviewLine = readonly ChoicePreviewSpan[];
 
-/** A choice in a list prompt. `tag` is a short state shown flush right, such as "key saved". */
 /** A second thing a `search` choice can do, on its own key and after a confirmation. */
 export interface PromptChoiceAction<T> {
   /** What it does, as a verb phrase: "end goal". */
@@ -126,6 +125,7 @@ export interface PromptChoiceAction<T> {
   readonly value: T;
 }
 
+/** A choice in a list prompt. `tag` is a short state shown flush right, such as "key saved". */
 export interface PromptChoice<T> {
   readonly name: string;
   readonly value: T;
