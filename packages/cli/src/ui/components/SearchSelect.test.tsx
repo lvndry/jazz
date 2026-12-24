@@ -16,7 +16,9 @@ const KEY_SETTLE_MS = 120;
 test("ctrl+x runs the highlighted row's action only once confirmed", async () => {
   const input = Object.assign(new PassThrough(), {
     isTTY: true,
-    setRawMode() {
+    isRaw: false,
+    setRawMode(enabled: boolean) {
+      this.isRaw = enabled;
       return this;
     },
     ref() {
@@ -58,9 +60,9 @@ test("ctrl+x runs the highlighted row's action only once confirmed", async () =>
       />
     </InputProvider>,
     {
-      stdin: input as unknown as NodeJS.ReadStream,
-      stdout: output as unknown as NodeJS.WriteStream,
-      stderr: output as unknown as NodeJS.WriteStream,
+      stdin: input,
+      stdout: output,
+      stderr: output,
       exitOnCtrlC: false,
       patchConsole: false,
       interactive: true,
