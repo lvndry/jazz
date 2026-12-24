@@ -129,6 +129,7 @@ function normalizeChoices<T>(choices: readonly PromptChoiceInput<T>[]): Choice<T
           ...(choice.tag === undefined ? {} : { tag: choice.tag }),
           ...(choice.tagTone === undefined ? {} : { tagTone: choice.tagTone }),
           ...(choice.preview === undefined ? {} : { preview: choice.preview }),
+          ...(choice.action === undefined ? {} : { action: choice.action }),
         },
   );
 }
@@ -542,7 +543,11 @@ export class InkTerminalService implements TerminalService {
         },
         resolve: (val: unknown) => {
           const choice = choices.find((candidate) => candidate.value === val);
-          closePromptWithAnswer(message, choice?.label ?? "");
+          const acted = choices.find((candidate) => candidate.action?.value === val);
+          const answer =
+            choice?.label ??
+            (acted?.action === undefined ? "" : `${acted.action.label}: ${acted.label}`);
+          closePromptWithAnswer(message, answer);
           resume(Effect.succeed(val as T));
         },
         reject: () => {

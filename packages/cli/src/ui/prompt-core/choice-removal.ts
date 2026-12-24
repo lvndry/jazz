@@ -1,10 +1,13 @@
 /**
- * @fileoverview Deleting a choice from a picker: ctrl+d asks about the highlighted row, Enter
- * deletes it, Esc keeps it. A deleted row leaves the list and the picker stays open.
+ * @fileoverview The keys that act on a picker's highlighted row instead of choosing it. Each asks
+ * first: Enter goes ahead, Esc keeps the row as it is.
+ *
+ * ctrl+d deletes the row, which leaves the list while the picker stays open. ctrl+x runs the
+ * row's own action, when it has one, which answers the prompt with the action's value.
  *
  * Pure, like `picker-core`, so the Ink and fullscreen pickers share one rule for what each key
  * does, what the hint row says, and when a row is gone. The renderers only map their key events
- * to these intents and run the deletion the prompt was given.
+ * to these intents, run the deletion the prompt was given, and resolve a confirmed action.
  */
 
 import { toError } from "@jazz/core/utils/errors";
@@ -13,7 +16,13 @@ import { Effect } from "effect";
 export type RemovalStatus =
   | { readonly phase: "idle"; readonly error?: string }
   | { readonly phase: "confirming"; readonly value: unknown; readonly label: string }
-  | { readonly phase: "removing"; readonly value: unknown; readonly label: string };
+  | { readonly phase: "removing"; readonly value: unknown; readonly label: string }
+  | {
+      readonly phase: "confirming-action";
+      readonly value: unknown;
+      readonly label: string;
+      readonly actionLabel: string;
+    };
 
 export interface ChoiceRemovalState {
   readonly status: RemovalStatus;
@@ -28,6 +37,12 @@ export const INITIAL_CHOICE_REMOVAL: ChoiceRemovalState = {
 
 export type ChoiceRemovalIntent =
   | { readonly kind: "ask"; readonly value: unknown; readonly label: string }
+  | {
+      readonly kind: "ask-action";
+      readonly value: unknown;
+      readonly label: string;
+      readonly actionLabel: string;
+    }
   | { readonly kind: "keep" }
   | { readonly kind: "start" }
   | { readonly kind: "removed"; readonly value: unknown }
@@ -56,8 +71,22 @@ export function reduceChoiceRemoval(
             ...state,
             status: { phase: "confirming", value: intent.value, label: clipLabel(intent.label) },
           };
+    case "ask-action":
+      return status.phase === "removing"
+        ? state
+        : {
+            ...state,
+            status: {
+              phase: "confirming-action",
+              value: intent.value,
+              label: clipLabel(intent.label),
+              actionLabel: intent.actionLabel,
+            },
+          };
     case "keep":
-      return status.phase === "confirming" ? { ...state, status: { phase: "idle" } } : state;
+      return status.phase === "confirming" || status.phase === "confirming-action"
+        ? { ...state, status: { phase: "idle" } }
+        : state;
     case "start":
       return status.phase === "confirming"
         ? { ...state, status: { ...status, phase: "removing" } }
@@ -85,6 +114,11 @@ export function isRemovalKey(key: { readonly name?: string; readonly ctrl?: bool
   return key.ctrl === true && key.name === "d";
 }
 
+/** Whether a key press is the ctrl+x that asks to run the highlighted row's own action. */
+export function isActionKey(key: { readonly name?: string; readonly ctrl?: boolean }): boolean {
+  return key.ctrl === true && key.name === "x";
+}
+
 export interface RemovalHintKey {
   readonly key: string;
   readonly label: string;
@@ -93,7 +127,12 @@ export interface RemovalHintKey {
 /** The key that starts a deletion, listed with the picker's other keys while nothing is pending. */
 export const REMOVAL_HINT: RemovalHintKey = { key: "ctrl+d", label: "delete" };
 
-/** The keys to show instead of the picker's own while a deletion is pending, if one is. */
+/** The key that runs the highlighted row's own action, listed while that row has one. */
+export function actionHint(actionLabel: string): RemovalHintKey {
+  return { key: "ctrl+x", label: actionLabel };
+}
+
+/** The keys to show instead of the picker's own while a deletion or action is pending. */
 export function pendingRemovalHints(
   state: ChoiceRemovalState,
 ): readonly RemovalHintKey[] | undefined {
@@ -102,6 +141,11 @@ export function pendingRemovalHints(
       return [
         { key: "enter", label: `delete "${state.status.label}"` },
         { key: "esc", label: "keep it" },
+      ];
+    case "confirming-action":
+      return [
+        { key: "enter", label: `${state.status.actionLabel}: "${state.status.label}"` },
+        { key: "esc", label: "go back" },
       ];
     case "removing":
       return [{ key: "", label: `deleting "${state.status.label}"…` }];
