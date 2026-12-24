@@ -325,4 +325,24 @@ describe("Ink terminal semantic acceptance", () => {
     });
     store.clearOutputs();
   });
+
+  test("search carries a choice's action to the prompt and records which action answered", async () => {
+    store.clearOutputs();
+    const action = { label: "end goal", value: "end:0" };
+    const pending = Effect.runPromise(
+      terminal.search("Which conversation?", {
+        choices: [{ name: "Find leads", value: "resume:0", action }],
+      }),
+    );
+    await Promise.resolve();
+    const prompt = store.getPromptSnapshot()!;
+    expect(prompt.options?.choices?.[0]?.action).toEqual(action);
+    prompt.resolve(action.value);
+    expect(await pending).toBe("end:0");
+    store.flushOutputBatchNow();
+    expect(store.getDocumentSnapshot().entries[0]?.content).toMatchObject({
+      text: "Which conversation? end goal: Find leads",
+    });
+    store.clearOutputs();
+  });
 });
