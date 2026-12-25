@@ -13,9 +13,10 @@ import {
 } from "@jazz/adapters/command-approval-tracker";
 import { getOwnedGoal } from "@jazz/adapters/goals/goal-actions";
 import {
-  chargeLateGoalSpend,
+  chargeHeldGoalSpend,
   claimChatGoalTurn,
   settleChatGoalTurn,
+  type LateGoalSpend,
 } from "@jazz/adapters/goals/goal-worker";
 import {
   ConversationChangedError,
@@ -466,27 +467,12 @@ export class ChatServiceImpl implements ChatService {
        * What goal turns' sub-agents spent after their turn, held until the chat is between turns:
        * writing it to the goal while a turn settles would make that settle conflict.
        */
-      const lateGoalSpend: { readonly goalId: string; readonly spend: RunCost }[] = [];
-      const chargeHeldGoalSpend = Effect.suspend(() =>
-        Effect.forEach(
-          lateGoalSpend.splice(0),
-          ({ goalId, spend }) =>
-            goalLayers(chargeLateGoalSpend(goalId, spend)).pipe(
-              Effect.catch((error) =>
-                logger.warn("Could not add late sub-agent spend to the goal", {
-                  conversationId,
-                  goalId,
-                  errorType: errorTypeOf(error),
-                }),
-              ),
-            ),
-          { discard: true },
-        ),
-      );
+      const lateGoalSpend: LateGoalSpend[] = [];
+      const chargeLateSpend = goalLayers(chargeHeldGoalSpend(lateGoalSpend));
       const stopBackgroundWork = Effect.gen(function* () {
         const live = subagents.liveCount();
         yield* subagents.close();
-        yield* chargeHeldGoalSpend;
+        yield* chargeLateSpend;
         if (live > 0) {
           yield* terminal.warn(
             `Stopped ${String(live)} sub-agent${live === 1 ? "" : "s"} that ${live === 1 ? "was" : "were"} still working.`,
@@ -1150,7 +1136,7 @@ export class ChatServiceImpl implements ChatService {
       let messagesReceived = 0;
 
       while (chatActive) {
-        yield* chargeHeldGoalSpend;
+        yield* chargeLateSpend;
         let userMessage: string | undefined;
         let turnOrigin: ChatTurnOrigin = "typed";
         const queued = store.peekQueue();

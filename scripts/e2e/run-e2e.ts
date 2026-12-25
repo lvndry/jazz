@@ -48,10 +48,24 @@ interface JazzEnvironment extends Record<string, string> {
   readonly JAZZ_HOME: string;
 }
 
+async function readOutput(
+  stream: ReadableStream<Uint8Array>,
+  onOutput?: (output: string) => void,
+): Promise<string> {
+  const decoder = new TextDecoder();
+  let output = "";
+  for await (const chunk of stream) {
+    output += decoder.decode(chunk, { stream: true });
+    onOutput?.(output);
+  }
+  return output + decoder.decode();
+}
+
 async function runJazz(
   args: readonly string[],
   environment: JazzEnvironment,
   input?: string,
+  onOutput?: (stdout: string) => void,
 ): Promise<CommandResult> {
   const command = [...jazzCommand(), ...args];
   const child = Bun.spawn(command, {
@@ -63,7 +77,7 @@ async function runJazz(
   });
   const timer = setTimeout(() => child.kill(), COMMAND_TIMEOUT_MS);
   const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(child.stdout).text(),
+    readOutput(child.stdout, onOutput),
     new Response(child.stderr).text(),
     child.exited,
   ]);
@@ -183,6 +197,7 @@ async function main(): Promise<void> {
       ["agent", "chat", "e2e"],
       environment,
       `${GOAL_CHAT_PROMPT}\n/goal report the word the sub-agent finds\n`,
+      goalScript.onOutput,
     );
     const listings = goalScript.listings();
     expectThat(goalChat, goalChat.exitCode === 0, "a piped chat with a goal exits 0");
@@ -190,6 +205,11 @@ async function main(): Promise<void> {
       goalChat,
       listings[0]?.includes('"running"') === true,
       `the goal's first turn sees the chat's running sub-agent, got ${listings[0] ?? "no listing"}`,
+    );
+    expectThat(
+      goalChat,
+      listings[1]?.includes('"running"') === false,
+      `the goal's next turn starts once the sub-agent finished, got ${listings[1] ?? "no listing"}`,
     );
     expectThat(
       goalChat,
