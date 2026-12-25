@@ -53,6 +53,7 @@ import { detachHint, offersDetach } from "../models/tool-detach";
 import { filterAndRank, TYPED_ANSWER_DESCRIPTION, type PickerChoice } from "../prompt-core";
 import {
   INITIAL_CHOICE_REMOVAL,
+  isActionKey,
   isRemovalKey,
   pendingRemovalHints,
   reduceChoiceRemoval,
@@ -656,6 +657,11 @@ function overlayFromPrompt(
       const indices = filterable
         ? matchingChoiceIndices(choices, question.filter)
         : choices.map((_choice, index) => index);
+      const highlighted = choices[indices[question.selected] ?? -1];
+      const action =
+        prompt.type === "search" && highlighted?.disabled !== true
+          ? highlighted?.action
+          : undefined;
       const typedAnswer = typedAnswerFor(prompt, question.filter);
       const matches = choiceModel(
         indices.map((index) => choices[index] as Choice),
@@ -684,6 +690,7 @@ function overlayFromPrompt(
           ? { checked: question.checked.map((index) => `choice-${String(index)}`) }
           : {}),
         ...(removable ? { removable: true } : {}),
+        ...(action === undefined ? {} : { actionLabel: action.label }),
         ...(removalHints === undefined ? {} : { pendingKeys: removalHints }),
         ...(removalProblem === undefined ? {} : { notice: removalProblem }),
         ...stepField(prompt),
@@ -2383,6 +2390,12 @@ export function FullscreenBridge(): React.ReactNode {
 
         const remove = promptRemoval(active);
         const removalStatus = questionState.removal.status;
+        if (removalStatus.phase === "confirming-action") {
+          if (name === "return" || name === "enter") {
+            active.resolve(removalStatus.value);
+          }
+          return true;
+        }
         if (removalStatus.phase !== "idle") {
           if (
             remove !== undefined &&
@@ -2422,6 +2435,23 @@ export function FullscreenBridge(): React.ReactNode {
                 kind: "ask",
                 value: highlighted.value,
                 label: highlighted.label,
+              }),
+            }));
+          }
+          return true;
+        }
+
+        if (active.type === "search" && isActionKey({ name, ctrl })) {
+          const highlighted = visibleChoices[questionState.selected];
+          const action = highlighted?.disabled === true ? undefined : highlighted?.action;
+          if (highlighted !== undefined && action !== undefined) {
+            updatePromptQuestion((state) => ({
+              ...state,
+              removal: reduceChoiceRemoval(state.removal, {
+                kind: "ask-action",
+                value: action.value,
+                label: highlighted.label,
+                actionLabel: action.label,
               }),
             }));
           }

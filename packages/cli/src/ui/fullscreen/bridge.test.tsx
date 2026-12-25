@@ -2205,6 +2205,48 @@ describe("fullscreen bridge", () => {
     expect(cancelled).toBe(true);
   });
 
+  it("runs a highlighted row's action on ctrl+x only once confirmed", async () => {
+    const rendered = await renderForTest(<FullscreenBridge />, { width: WIDTH, height: HEIGHT });
+    await rendered.renderOnce();
+    const resolved: unknown[] = [];
+    store.setPrompt({
+      type: "search",
+      message: "Which conversation?",
+      options: {
+        choices: [
+          { label: "Find leads", value: "resume:0", action: { label: "end goal", value: "end:0" } },
+          { label: "Wedding venue", value: "resume:1" },
+        ],
+      },
+      resolve: (value) => resolved.push(value),
+    });
+    await rendered.flush();
+    expect(rendered.captureCharFrame()).toContain("end goal");
+
+    rendered.mockInput.pressKey("x", { ctrl: true });
+    await settleKeypress(rendered.flush);
+    expect(rendered.captureCharFrame()).toContain('end goal: "Find leads"');
+    rendered.mockInput.pressKey("ESCAPE");
+    await settleKeypress(rendered.flush);
+    expect(resolved).toEqual([]);
+
+    rendered.mockInput.pressKey("ARROW_DOWN");
+    await settleKeypress(rendered.flush);
+    expect(rendered.captureCharFrame()).not.toContain("end goal");
+    rendered.mockInput.pressKey("x", { ctrl: true });
+    await settleKeypress(rendered.flush);
+    expect(rendered.captureCharFrame()).not.toContain("end goal");
+
+    rendered.mockInput.pressKey("ARROW_UP");
+    await settleKeypress(rendered.flush);
+    rendered.mockInput.pressKey("x", { ctrl: true });
+    await settleKeypress(rendered.flush);
+    rendered.mockInput.pressKey("RETURN");
+    await settleKeypress(rendered.flush);
+    rendered.renderer.destroy();
+    expect(resolved).toEqual(["end:0"]);
+  });
+
   it("windows a long select, filters by typing, and wraps selection", async () => {
     const rendered = await renderForTest(<FullscreenBridge />, { width: WIDTH, height: 28 });
     await rendered.renderOnce();

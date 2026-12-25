@@ -4,7 +4,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getGlyphs } from "../glyphs";
 import { useTextInput } from "../hooks/use-input-service";
 import {
+  actionHint,
   INITIAL_CHOICE_REMOVAL,
+  isActionKey,
   pendingRemovalHints,
   reduceChoiceRemoval,
   REMOVAL_HINT,
@@ -119,7 +121,22 @@ export function SearchSelect<T = unknown>({
     }
   }, [query, state.query, dispatch]);
 
+  const highlightedRow = view.rows[view.cursor];
+  const highlightedAction =
+    highlightedRow === undefined || highlightedRow.disabled
+      ? undefined
+      : visibleOptions[highlightedRow.originalIndex]?.action;
+
   useInput((input, key) => {
+    if (pending.phase === "confirming-action") {
+      if (key.return) {
+        dispatchRemoval({ kind: "keep" });
+        onSelect(pending.value as T);
+      } else if (key.escape) {
+        dispatchRemoval({ kind: "keep" });
+      }
+      return;
+    }
     if (pending.phase === "confirming") {
       if (key.return) {
         startRemoval();
@@ -139,6 +156,17 @@ export function SearchSelect<T = unknown>({
           kind: "ask",
           value: originalValueFromPicker(visibleOptions, choice.value),
           label: row.label,
+        });
+      }
+      return;
+    }
+    if (isActionKey({ name: input, ctrl: key.ctrl })) {
+      if (highlightedRow !== undefined && highlightedAction !== undefined) {
+        dispatchRemoval({
+          kind: "ask-action",
+          value: highlightedAction.value,
+          label: highlightedRow.label,
+          actionLabel: highlightedAction.label,
         });
       }
       return;
@@ -240,6 +268,9 @@ export function SearchSelect<T = unknown>({
         {pendingRemovalHints(removal) === undefined ? (
           <Text dimColor>
             Type to filter · ↑/↓ navigate · Enter select
+            {highlightedAction === undefined
+              ? ""
+              : ` · ${actionHint(highlightedAction.label).key} ${highlightedAction.label}`}
             {remove === undefined ? "" : ` · ${REMOVAL_HINT.key} ${REMOVAL_HINT.label}`} · Esc
             cancel
           </Text>

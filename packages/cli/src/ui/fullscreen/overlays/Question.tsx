@@ -34,7 +34,7 @@ import { TextAttributes } from "@opentui/core";
 import type { ReactNode } from "react";
 import { getGlyphs } from "../../glyphs";
 import { CUSTOM_ANSWER_LABEL, questionKeys, questionPositionLabel } from "../../models/question";
-import { REMOVAL_HINT } from "../../prompt-core/choice-removal";
+import { actionHint, REMOVAL_HINT } from "../../prompt-core/choice-removal";
 import { alignTabColumns } from "../../prompt-core/description-columns";
 import { PICKER_WINDOW_SIZE, pickerWindowStart } from "../../text/picker-window";
 import { clipTerminalCells, terminalCellWidth, wrapTerminalCells } from "../../text/terminal-cells";
@@ -183,7 +183,9 @@ export interface QuestionModel {
   readonly step?: QuestionStep;
   /** ctrl+d deletes the highlighted choice, after a confirmation. */
   readonly removable?: boolean;
-  /** Keys that replace the usual legend while a deletion waits for an answer. */
+  /** What ctrl+x does to the highlighted choice, after a confirmation. */
+  readonly actionLabel?: string;
+  /** Keys that replace the usual legend while a deletion or action waits for an answer. */
   readonly pendingKeys?: readonly { readonly key: string; readonly label: string }[];
   /** A short problem to show in place of the tally, such as why a deletion was refused. */
   readonly notice?: string;
@@ -657,6 +659,7 @@ export function Question({ model, viewport }: QuestionProps): ReactNode {
           { key: "up/down", label: "choose" },
           { key: "type", label: "filter" },
           { key: "enter", label: "select" },
+          ...(model.actionLabel === undefined ? [] : [actionHint(model.actionLabel)]),
           ...(model.removable === true ? [REMOVAL_HINT] : []),
           { key: "esc", label: model.skippable === true ? "skip question" : "cancel" },
         ]

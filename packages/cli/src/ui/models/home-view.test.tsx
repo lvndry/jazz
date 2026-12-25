@@ -11,6 +11,7 @@ import {
   homeSentences,
   orderRecentAgents,
   readableTitle,
+  resumeChoice,
   targetAgent,
   waitingEntries,
   waitingTag,
@@ -43,6 +44,38 @@ const HOME: HomeModel = {
 };
 
 const EMPTY: HomeState = { agentId: "sol", waitingValue: undefined, draft: "", commandIndex: 0 };
+
+describe("resume picker rows", () => {
+  const row = { index: 3, agentName: "luna", conversationTitle: "Find leads", age: "2h ago" };
+  const work = {
+    agentId: "luna",
+    agentName: "luna",
+    conversationId: "c1",
+    reason: "review" as const,
+    age: "1d ago",
+    objective: "Find leads",
+  };
+
+  it("puts ending a waiting goal on the conversation's own row", () => {
+    expect(resumeChoice({ ...row, work: { ...work, goalId: "g1" } })).toMatchObject({
+      name: "Find leads",
+      value: "resume:3",
+      tag: "needs review · 1d",
+      action: { label: "end goal", value: "end:3" },
+    });
+  });
+
+  it("offers no goal action without a waiting goal", () => {
+    expect(resumeChoice({ ...row, work }).action).toBeUndefined();
+    expect(resumeChoice({ ...row, work: undefined })).toEqual({
+      name: "Find leads",
+      description: "luna",
+      value: "resume:3",
+      tag: "2h ago",
+      tagTone: "muted",
+    });
+  });
+});
 
 describe("targeting", () => {
   it("starts on the chosen agent and falls back to the first offered", () => {

@@ -6,7 +6,7 @@ import {
 } from "@jazz/adapters/history/conversation-history-service";
 import { formatRelativeWhen } from "@jazz/adapters/history/conversation-search";
 import { deleteConversation } from "@jazz/adapters/history/delete-conversation";
-import { logWarning } from "@jazz/adapters/logger";
+import { logInfo, logWarning } from "@jazz/adapters/logger";
 import { loopsWaitingOnUser, pendingLoopInput } from "@jazz/adapters/loops/loop-actions";
 import { makeFileGoalStoreLayer } from "@jazz/adapters/storage/goal-store";
 import { makeFileLoopStoreLayer } from "@jazz/adapters/storage/loop-store";
@@ -37,10 +37,9 @@ import { configuredProviderNames } from "../ui/models/configured-providers";
 import {
   PICK_AGENT,
   START_COMMAND,
-  briefDetail,
   parseOpenConversationValue,
   readableTitle,
-  waitingTag,
+  resumeChoice,
   startedAgentId,
   type AgentUsage,
   type WaitingSource,
@@ -693,37 +692,15 @@ function resumeConversation(agents: readonly Agent[], terminal: TerminalService)
     );
     entries.splice(MAX_RESUME_CHOICES);
 
-    const choices = entries.flatMap((entry, index) => {
-      const work = waiting.get(entry.conversationId);
-      const age = formatRelativeWhen(lastAt(entry), nowMs);
-      const title =
-        work === undefined
-          ? readableTitle({ conversationTitle: entry.title, agentName: entry.agent.name })
-          : readableTitle(work);
-      const resume = {
-        name: title,
-        description:
-          work?.detail === undefined
-            ? entry.agent.name
-            : `${entry.agent.name} · ${briefDetail(work.detail)}`,
-        value: `resume:${String(index)}`,
-        ...(work === undefined
-          ? { tag: age, tagTone: "muted" as const }
-          : { tag: waitingTag(work.reason, work.age), tagTone: "accent" as const }),
-      };
-      return work?.goalId === undefined
-        ? [resume]
-        : [
-            resume,
-            {
-              name: `End · ${title}`,
-              description: `${entry.agent.name} · stop goal and keep conversation history`,
-              value: `end:${String(index)}`,
-              tag: "end goal",
-              tagTone: "warning" as const,
-            },
-          ];
-    });
+    const choices = entries.map((entry, index) =>
+      resumeChoice({
+        index,
+        agentName: entry.agent.name,
+        conversationTitle: entry.title,
+        age: formatRelativeWhen(lastAt(entry), nowMs),
+        work: waiting.get(entry.conversationId),
+      }),
+    );
 
     const selection = yield* terminal.search<string>(
       waiting.size === 0
@@ -765,6 +742,12 @@ function resumeConversation(agents: readonly Agent[], terminal: TerminalService)
         Effect.provide(makeFileGoalStoreLayer()),
         Effect.provide(makeFileRunStoreLayer()),
       );
+      logInfo("Asked to end a goal from the resume picker", {
+        goalId: work.goalId,
+        conversationId: selected.conversationId,
+        outcome: outcome.kind,
+        ...(outcome.kind === "refused" ? { reason: outcome.reason } : {}),
+      });
       if (outcome.kind === "refused") {
         yield* terminal.warn(`Could not end ${readableTitle(work)}: ${outcome.reason}`);
         return false;

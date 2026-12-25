@@ -1,6 +1,7 @@
 /** Terminal input descriptors; source content is committed to the presentation document. */
 import type {
   ChoicePreviewLine,
+  PromptChoiceAction,
   PromptTagTone,
   TerminalOutput,
   TerminalOutputKind,
@@ -47,6 +48,8 @@ export interface Choice<T = unknown> {
   tagTone?: PromptTagTone;
   /** Rendered live beside (fullscreen) or beneath (Ink) the choice while it is highlighted. */
   preview?: readonly ChoicePreviewLine[];
+  /** Offered on ctrl+x while the choice is highlighted in a `search`; see `choice-removal.ts`. */
+  action?: PromptChoiceAction<T>;
 }
 
 export interface PromptOptions<T = unknown> {

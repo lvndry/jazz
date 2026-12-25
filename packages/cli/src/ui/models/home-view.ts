@@ -5,6 +5,7 @@
  * on home is decided here too, so the two renderers cannot disagree.
  */
 
+import type { PromptChoice } from "@jazz/core/interfaces/terminal";
 import type { ActiveHome, ActiveHomeAgent, ActiveHomeCommand, ActiveHomeWaiting } from "../store";
 import { rankCommands } from "../suggestion-menu";
 
@@ -220,6 +221,41 @@ export function waitingPhrase(reason: WaitingReason, age: string): string {
 /** A need cut to one short line on a word boundary, for lists where it sits beside a name. */
 export function briefDetail(detail: string, max: number = BRIEF_DETAIL_LENGTH): string {
   return cutAtWord(detail.replace(/\s+/g, " ").trim(), max);
+}
+
+/**
+ * A conversation's one row in the resume picker, tagged with what it waits on or when it was last
+ * in. One held by a waiting goal can also end that goal from the same row.
+ */
+export function resumeChoice(row: {
+  readonly index: number;
+  readonly agentName: string;
+  readonly conversationTitle: string;
+  readonly age: string;
+  readonly work: WaitingSource | undefined;
+}): PromptChoice<string> {
+  const { agentName, work } = row;
+  const value = `resume:${String(row.index)}`;
+  if (work === undefined) {
+    return {
+      name: readableTitle({ conversationTitle: row.conversationTitle, agentName }),
+      description: agentName,
+      value,
+      tag: row.age,
+      tagTone: "muted",
+    };
+  }
+  return {
+    name: readableTitle(work),
+    description:
+      work.detail === undefined ? agentName : `${agentName} · ${briefDetail(work.detail)}`,
+    value,
+    tag: waitingTag(work.reason, work.age),
+    tagTone: "accent",
+    ...(work.goalId === undefined
+      ? {}
+      : { action: { label: "end goal", value: `end:${String(row.index)}` } }),
+  };
 }
 
 /** The waiting section, in the order given. */
