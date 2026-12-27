@@ -132,21 +132,27 @@ exists is what is visible — and `jazz memory list` shows the whole landscape.
 
 ### Recalling memory
 
-Every entry is in front of the agent on every turn, with no lookup needed. Entries in `always/`
-are listed under **Preferences**. Entries in `when/` are listed under **Situational
-preferences**, each tagged with the situation its topic names. The agent applies every entry that
-matches the task, and several can apply at once. A request to email a friend can use both a
-`writing-to-friends` entry and a `sending-email` entry.
+Entries in `always/` are in front of the agent on every turn, listed under **Preferences**.
 
-Nothing is truncated, however many entries there are. The agent can read an entry in full with
-`view_memory`.
+How entries in `when/` reach it depends on how many you have:
 
-When the agent saves something, it names the topic after the situation the entry applies to, so a
-request worded differently from your original statement still matches it. If you write entries by
+- **Small store** (up to about 8,000 characters of summaries): all of them are listed under
+  **Situational preferences**, each tagged with the situation its topic names.
+- **Larger store**: the agent sees an index of your topics. For each message you send, Jazz finds
+  the entries whose words match it and attaches the best 12 at most. When a task reaches something
+  your message did not mention, the agent looks it up with `search_memory`.
+
+Matching runs on your machine by keyword, with no model call. It compares your message with each
+entry's topic, subject, summary and your quoted words. The agent applies every entry that fits, and
+several can apply at once: a request to email a friend can use both a `writing-to-friends` entry
+and a `sending-email` entry. It can read an entry in full with `view_memory`.
+
+When the agent saves something, it names the topic with the words a future request would use, since
+those words are how the entry is found. If you write entries by
 hand, name the topic directory the same way: `writing-to-friends`, not `communication`.
 
 `jazz memory recall` reports, per surface, how often the agent also looked something up before
-answering and how many entries were injected per run.
+answering and how many entries it was shown per run without asking.
 
 ### How the agent learns
 
@@ -158,16 +164,17 @@ from its own mistakes.
 fact ("I'm allergic to shellfish", "I prefer dark mode"), or correct how it did something ("too
 formal", "make it shorter"), the agent saves it in the same turn with `manage_memory`, without
 waiting to be asked. Before it answers or acts on a request that
-your preferences or history could shape, it checks memory with `view_memory`. For each
+your preferences or history could shape, it uses the entries it was shown and searches for others with
+`search_memory`. For each
 candidate fact it weighs:
 
 - **Did you state it?** Only your own words count. What the agent inferred does not.
 - **Will it still be true later?** Durable preferences and facts qualify. Task state, in-progress
   work, and small talk do not.
 - **Is it sensitive?** Secrets, credentials, and sensitive claims are never saved.
-- **When should it apply?** An `always` entry is for instructions that shape nearly every task,
-  such as a preference for concise replies. Everything else is filed under a topic in `when/`
-  named for the situation it applies to, so a favorite fruit can inform a shopping list without
+- **When should it apply?** How you want the agent to behave whatever the subject goes in `always`:
+  reply length, tone, backing claims with evidence, when to ask first. Facts, tastes, projects and
+  tools are filed under a topic in `when/` named for the situation they apply to, so a favorite fruit can inform a shopping list without
   entering unrelated requests.
 - **Which scope?** `personal` by default, or a topic scope when the fact clearly belongs to one
   situation, project, or domain.

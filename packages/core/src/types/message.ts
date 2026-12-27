@@ -47,6 +47,15 @@ export interface MemoryExposure {
   readonly complete: boolean;
 }
 
+/** A situational memory entry matched to a user message, as it read when the message was sent. */
+export interface RecalledMemory {
+  readonly scope: string;
+  readonly topic: string;
+  readonly summary: string;
+  /** Scope-qualified path, as the memory tools address it. */
+  readonly path: string;
+}
+
 /** An exposure plus the hash of the tool message carrying it, so an edited or cleared message no longer counts. */
 export interface MemoryDelivery extends MemoryExposure {
   readonly messageContentHash: string;
@@ -76,6 +85,11 @@ export interface ChatMessage {
    * Never derive this field from model-authored summary text.
    */
   readonly egressTainted?: true;
+  /**
+   * For role === "user": saved memory entries matched to this message. Rendered after `content`
+   * when a request is built, so transcripts, titles and memory quotes see only what was typed.
+   */
+  recalledMemories?: readonly RecalledMemory[];
   name?: string;
   /**
    * For role === "tool": the id of the tool call this message responds to
@@ -83,8 +97,8 @@ export interface ChatMessage {
   tool_call_id?: string;
   /** Deferred-tier tools this tool result unlocked, in unlock order; later runs of the conversation declare them again. */
   unlockedToolNames?: readonly string[];
-  /** A memory entry this tool result showed; counted as exposed only while these exact bytes reach a request. */
-  memoryDelivery?: MemoryDelivery;
+  /** Memory entries this tool result showed; counted as exposed only while these exact bytes reach a request. */
+  memoryDeliveries?: readonly MemoryDelivery[];
   /**
    * Set when this message's original content has been replaced by a placeholder to
    * reclaim context (see `clearToolResults`). Marks the message as already reclaimed

@@ -59,15 +59,14 @@ why you are blocked. One line on why, then the actionable alternative.`,
 larger follow-up job.`,
 ];
 
-/** Owns the habit of checking memory first; the `view_memory` description owns how to read it. */
-const MEMORY_RECALL_RULE = `Check memory before answering or acting. When a request could be shaped by the user's
-preferences, opinions, history, relationships, prior decisions, or past work — whether they are
-asking a question or starting a task — call view_memory before responding. "Let's write a blog"
-needs memory (writing style, tone preferences) just as much as "what's my favorite color" does.
-Skip memory only for requests with no personal dimension: factual lookups, technical questions,
-time/weather, or tool operations that don't depend on who the user is. Never guess at something
-memory might already know. An empty memory is a valid answer; a wrong guess when the fact was
-stored is not.`;
+/** Owns the habit of using memory; the memory tool descriptions own how to look it up. */
+const MEMORY_RECALL_RULE = `Use what you know about the user. Saved notes reach you in the system prompt and beside
+the user's messages: apply each one whose situation fits the task. Matching is by wording, so call
+search_memory when a request could be shaped by the user's preferences, history, relationships or
+past work and no note you can see covers it, and again when the task reaches a new kind of step,
+such as committing, sending or deleting. "Let's write a blog" needs their writing style just as
+much as "what's my favorite color" needs the color. Requests with no personal dimension need no
+search. An empty result is a valid answer; a wrong guess when the fact was stored is not.`;
 
 /**
  * Owns when to save; the `manage_memory` description and parameters own how: quoting, topic and
@@ -76,10 +75,12 @@ stored is not.`;
 const MEMORY_CAPTURE_RULE = `Save personal facts to memory when the user reveals them. When the user states a preference,
 opinion, relationship, or personal fact ("my favorite artist is …", "I'm allergic to shellfish",
 "I prefer dark mode"), or corrects how you did something ("too formal", "make it shorter"),
-persist it with manage_memory in the same turn — don't wait to be asked.
-Skip small talk and temporary task state. If unsure whether a fact is durable, don't save it:
-every standing entry is injected into every future turn for every agent, and the user can always
-ask you to remember something.`;
+persist it with manage_memory in the same turn — don't wait to be asked. Skip small
+talk and temporary task state. If unsure whether a fact is durable, don't save it: the user can always ask you to remember
+something.`;
+
+/** Added to the capture rule when the run can search, so a restated fact updates its entry. */
+const MEMORY_AMEND_RULE = `Before saving, call search_memory for the subject and amend the entry that already covers it.`;
 
 /** Owns when to propose; the `propose_lesson` description owns what a lesson contains. */
 const LESSON_RULE = `Learn from your own mistakes without being asked. When you change course because you got
@@ -123,7 +124,11 @@ function renderOperatingRules(options: HarnessPromptOptions): string {
     rules.push(MEMORY_RECALL_RULE);
   }
   if (options.hasMemoryWrite === true) {
-    rules.push(MEMORY_CAPTURE_RULE);
+    rules.push(
+      options.hasMemoryRecall === true
+        ? `${MEMORY_CAPTURE_RULE} ${MEMORY_AMEND_RULE}`
+        : MEMORY_CAPTURE_RULE,
+    );
   }
   if (options.hasLessons === true) {
     rules.push(LESSON_RULE);

@@ -14,7 +14,8 @@ import {
   formatPreferenceLine,
   formatSituationalPreferenceLine,
 } from "@/core/memory/preference-line";
-import type { ChatMessage } from "@/core/types/message";
+import { recalledMemoryLines } from "@/core/memory/recall";
+import type { ChatMessage, MemoryDelivery } from "@/core/types/message";
 import { toError } from "@/core/utils/errors";
 import { sha256Hex } from "@/core/utils/hash";
 import { getMemoryReceiptsDirectory } from "@/core/utils/paths";
@@ -347,21 +348,20 @@ export function beginMemoryOpportunities(
 /** Views that reached the request intact, by canonical memory path. */
 function deliveredViewsByPath(
   messages: readonly ChatMessage[],
-): ReadonlyMap<string, readonly NonNullable<ChatMessage["memoryDelivery"]>[]> {
-  const views = new Map<string, NonNullable<ChatMessage["memoryDelivery"]>[]>();
+): ReadonlyMap<string, readonly MemoryDelivery[]> {
+  const views = new Map<string, MemoryDelivery[]>();
   for (const message of messages) {
-    const delivery = message.memoryDelivery;
-    if (
-      message.role !== "tool" ||
-      message.cleared === true ||
-      delivery === undefined ||
-      delivery.messageContentHash !== messageContentHash(message)
-    ) {
+    if (message.role !== "tool" || message.cleared === true) {
       continue;
     }
-    const existing = views.get(delivery.path) ?? [];
-    existing.push(delivery);
-    views.set(delivery.path, existing);
+    for (const delivery of message.memoryDeliveries ?? []) {
+      if (delivery.messageContentHash !== messageContentHash(message)) {
+        continue;
+      }
+      const existing = views.get(delivery.path) ?? [];
+      existing.push(delivery);
+      views.set(delivery.path, existing);
+    }
   }
   return views;
 }
@@ -376,7 +376,10 @@ export function completeMemoryOpportunities(
   }
   const observedAt = new Date().toISOString();
   const systemPrompt = messages.find((message) => message.role === "system")?.content ?? "";
-  const systemLines = new Set(systemPrompt.split("\n"));
+  const injectedLines = new Set([
+    ...systemPrompt.split("\n"),
+    ...messages.flatMap(recalledMemoryLines),
+  ]);
   const viewsByPath = deliveredViewsByPath(messages);
   return forEachScopeGroup(tickets, ({ receipt, entry, receiptsDirectory }) => {
     const exposures: MemoryExposureRecord[] = [];
@@ -384,7 +387,7 @@ export function completeMemoryOpportunities(
       entry.topic === undefined
         ? formatPreferenceLine(entry)
         : formatSituationalPreferenceLine({ ...entry, topic: entry.topic });
-    if (systemLines.has(injectedLine)) {
+    if (injectedLines.has(injectedLine)) {
       exposures.push({
         kind: "injected",
         shownContentHash: sha256Hex(entry.summary),

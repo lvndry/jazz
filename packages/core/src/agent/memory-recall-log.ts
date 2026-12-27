@@ -1,8 +1,8 @@
 /**
  * A record of whether each run actually consulted memory before answering.
  *
- * This log measures explicit `view_memory` calls. Standing entries can also
- * expose memory without a tool call, so these counts must not be interpreted
+ * This log measures explicit `view_memory` and `search_memory` calls. Injected
+ * entries also expose memory without a tool call, so these counts must not be interpreted
  * as total exposure or outcome credit.
  *
  * Append-only JSONL, unparseable lines skipped, failures swallowed — the same
@@ -16,6 +16,7 @@
 import * as path from "node:path";
 import { Effect } from "effect";
 import { countInjectedPreferenceLines } from "@/core/memory/preference-line";
+import { recalledPaths } from "@/core/memory/recall";
 import type { ChatMessage } from "@/core/types/message";
 import { appendBoundedJsonlLine, readJsonlNewestFirst } from "@/core/utils/bounded-jsonl";
 import { getMemoryRecallLogDirectory } from "@/core/utils/paths";
@@ -26,6 +27,7 @@ const MEMORY_RECALL_LOG_FILENAME = "memory-recall.jsonl";
 export const MEMORY_RECALL_LOG_MAX_BYTES = 4 * 1024 * 1024;
 
 export const VIEW_MEMORY_TOOL_NAME = "view_memory";
+export const SEARCH_MEMORY_TOOL_NAME = "search_memory";
 export const MANAGE_MEMORY_TOOL_NAME = "manage_memory";
 export const PROPOSE_LESSON_TOOL_NAME = "propose_lesson";
 export const REVISE_MEMORY_TOOL_NAME = "revise_memory";
@@ -39,14 +41,17 @@ export interface MemoryRecallObservation {
    */
   readonly memoryToolsOffered: boolean;
   /**
-   * The question this log exists to answer: did a `view_memory` call land before
-   * the run's first substantive answer?
+   * The question this log exists to answer: did a `view_memory` or `search_memory`
+   * call land before the run's first substantive answer?
    */
   readonly viewedBeforeFirstAnswer: boolean;
   readonly viewCallCount: number;
+  /** Absent on entries written before this field existed. */
+  readonly searchCallCount?: number;
   readonly writeCallCount: number;
   /**
-   * Entries the run's system prompt carried, standing and situational together. Absent on
+   * Entries the run showed the model unasked: listed in the system prompt or recalled for a user
+   * message, standing and situational together. Absent on
    * entries written before this field existed.
    */
   readonly injectedCount?: number;
@@ -95,15 +100,19 @@ export function analyzeMemoryRecall(
   memoryToolsOffered: boolean,
 ): MemoryRecallObservation {
   let viewCallCount = 0;
+  let searchCallCount = 0;
   let writeCallCount = 0;
-  let firstViewIndex: number | undefined;
+  let firstLookupIndex: number | undefined;
   let firstAnswerIndex: number | undefined;
 
   for (const [index, message] of messages.entries()) {
     for (const toolCall of message.tool_calls ?? []) {
       if (toolCall.function.name === VIEW_MEMORY_TOOL_NAME) {
         viewCallCount += 1;
-        firstViewIndex ??= index;
+        firstLookupIndex ??= index;
+      } else if (toolCall.function.name === SEARCH_MEMORY_TOOL_NAME) {
+        searchCallCount += 1;
+        firstLookupIndex ??= index;
       } else if (toolCall.function.name === MANAGE_MEMORY_TOOL_NAME) {
         writeCallCount += 1;
       }
@@ -114,16 +123,17 @@ export function analyzeMemoryRecall(
   }
 
   const viewedBeforeFirstAnswer =
-    firstViewIndex !== undefined &&
-    (firstAnswerIndex === undefined || firstViewIndex < firstAnswerIndex);
+    firstLookupIndex !== undefined &&
+    (firstAnswerIndex === undefined || firstLookupIndex < firstAnswerIndex);
 
   const systemPrompt = messages.find((message) => message.role === "system")?.content ?? "";
-  const injectedCount = countInjectedPreferenceLines(systemPrompt);
+  const injectedCount = countInjectedPreferenceLines(systemPrompt) + recalledPaths(messages).size;
 
   return {
     memoryToolsOffered,
     viewedBeforeFirstAnswer,
     viewCallCount,
+    searchCallCount,
     writeCallCount,
     injectedCount,
   };

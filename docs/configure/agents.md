@@ -173,7 +173,7 @@ Memory is shared by every agent. A scope is a topic — `personal` by default, o
 role scope when the context calls for one — and every agent reads and writes every scope, so a
 lesson learned with one agent is available to all of them. See
 [Conversations, working state, and memory](../concepts/conversations-and-memory.md).
-The memory tools (`view_memory`, `manage_memory`) are part of every agent's built-in bundle, like
+The memory tools (`view_memory`, `search_memory`, `manage_memory`) are part of every agent's built-in bundle, like
 the scratchpad, so they cannot be unticked in `jazz agent create`. To keep an agent from writing
 memory, deny `manage_memory` with `deniedTools`, or run it with `jazz run --ephemeral`.
 

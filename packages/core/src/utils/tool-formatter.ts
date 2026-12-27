@@ -5,7 +5,7 @@
 import path from "node:path";
 import chalk from "chalk";
 import { DEFAULT_MEMORY_SCOPE } from "@/core/constants/memory";
-import { ALWAYS_SEGMENT, buildMemoryEntryPath } from "@/core/memory/entry-path";
+import { buildMemoryEntryPath } from "@/core/memory/entry-path";
 import { isRecord } from "@/core/utils/is-record";
 import { abbreviateHomePath } from "./storage";
 import { safeString } from "./string";
@@ -701,6 +701,8 @@ export function compactToolArguments(
         appendQueryParams(url, toolArgs["query"]),
       );
     }
+    case "search_memory":
+      return quoted(toolArgs["query"]);
     case "web_search":
       return quoted(toolArgs["query"] || toolArgs["search_query"] || toolArgs["q"]);
     case "manage_todos":
@@ -722,7 +724,7 @@ export function compactToolArguments(
         const target = buildMemoryEntryPath({
           scope,
           subject,
-          ...(topic === ALWAYS_SEGMENT ? {} : { topic }),
+          ...(toolArgs["applies_to"] === "every_task" ? {} : { topic }),
         });
         return join(command, target);
       }

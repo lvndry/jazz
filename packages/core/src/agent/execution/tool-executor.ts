@@ -1112,8 +1112,8 @@ export class ToolExecutor {
           result: finalResult,
           success: result.success,
           name: finalToolName,
-          ...(result.success && result.memoryExposure !== undefined
-            ? { memoryExposure: result.memoryExposure }
+          ...(result.success && result.memoryExposures !== undefined
+            ? { memoryExposures: result.memoryExposures }
             : {}),
           ...(result.untrusted !== undefined ? { untrusted: result.untrusted } : {}),
           ...(result.success && result.concludesTurn === true ? { concludesTurn: true } : {}),
@@ -1789,7 +1789,7 @@ export interface ToolCallOutcome {
   readonly success: boolean;
   readonly name: string;
   /** Carried from the tool's own result so the loop never re-derives it by tool name. */
-  readonly memoryExposure?: MemoryExposure;
+  readonly memoryExposures?: readonly MemoryExposure[];
   /** Carried from the tool's own result; the loop frames the result it appends. */
   readonly untrusted?: UntrustedProvenance;
   /** Carried from the tool's own result: the turn's tool use ends here. */
