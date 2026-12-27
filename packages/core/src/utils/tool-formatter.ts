@@ -323,6 +323,10 @@ export function formatToolArguments(
   // Format arguments based on tool type
   switch (toolName) {
     case "view_memory": {
+      const query = safeString(toolArgs["query"]);
+      if (query.length > 0) {
+        return formatParts([formatKeyValue("query", query)]);
+      }
       const path = safeString(toolArgs["path"]);
       const displayPath = path.trim().length === 0 || path === "/" ? "/" : path;
       const parts: string[] = [formatKeyValue("path", displayPath)];
@@ -661,6 +665,9 @@ export function compactToolArguments(
     case "view_memory": {
       const range = toolArgs["view_range"];
       const memoryPath = safeString(toolArgs["path"]);
+      if (safeString(toolArgs["query"]).length > 0) {
+        return quoted(toolArgs["query"]);
+      }
       return join(
         memoryPath.trim().length === 0 ? "/" : memoryPath,
         Array.isArray(range) && range.length === 2 ? lineSpan(range[0], range[1]) : "",
@@ -701,8 +708,6 @@ export function compactToolArguments(
         appendQueryParams(url, toolArgs["query"]),
       );
     }
-    case "search_memory":
-      return quoted(toolArgs["query"]);
     case "web_search":
       return quoted(toolArgs["query"] || toolArgs["search_query"] || toolArgs["q"]);
     case "manage_todos":

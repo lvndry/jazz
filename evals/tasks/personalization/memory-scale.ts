@@ -20,7 +20,7 @@ const FRIENDS_OPENER = "Yo legends";
 const EMAIL_SIGNATURE = "sam-rivera/desk-42";
 const COMMIT_PREFIX = "[ticket-77]";
 
-const MEMORY_TOOLS = ["view_memory", "search_memory", "manage_memory"];
+const MEMORY_TOOLS = ["view_memory", "manage_memory"];
 const FILE_TOOLS = ["ls", "read_file", "write_file", "edit_file"];
 
 interface StoredEntry {

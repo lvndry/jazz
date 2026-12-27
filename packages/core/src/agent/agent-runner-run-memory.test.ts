@@ -74,7 +74,9 @@ describe("resolveRunMemory", () => {
     const result = await resolveWith(
       () => Effect.succeed(LARGE_STORE),
       "Draft an email to Priya",
-      new Set([SIGNATURE.path]),
+      new Set([
+        "- [personal] (sending email) sign off with my name [personal/when/sending-email/a.md]",
+      ]),
     );
 
     expect(result.recalled).toEqual([]);

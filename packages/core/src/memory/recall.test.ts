@@ -5,7 +5,9 @@ import {
   formatTopicIndexLine,
   MAX_RECALLED_CHARS,
   MAX_RECALLED_ENTRIES,
+  MAX_TOPIC_INDEX_CHARS,
   planSituationalRecall,
+  recalledEntryLines,
   recallForMessage,
 } from "./recall";
 import { memorySearchTerms, rankMemoryEntries } from "./search";
@@ -32,6 +34,16 @@ describe("rankMemoryEntries", () => {
     expect(rankMemoryEntries([accented, COFFEE], "creme brulee")[0]?.entry).toBe(accented);
   });
 
+  test("keeps words apart that only share a short stem", () => {
+    const [care, caring, car, code, coding, running, run] = memorySearchTerms(
+      "care caring car code coding running run",
+    );
+    expect(caring).toBe(care as string);
+    expect(car).not.toBe(care as string);
+    expect(coding).toBe(code as string);
+    expect(running).toBe(run as string);
+  });
+
   test("finds nothing for a query of filler words", () => {
     expect(memorySearchTerms("yes, can you do it")).toEqual([]);
     expect(rankMemoryEntries([COMMIT, COFFEE], "yes, can you do it")).toEqual([]);
@@ -56,10 +68,24 @@ describe("recallForMessage", () => {
     expect(recallForMessage([standing], "commit", new Set())).toEqual([]);
   });
 
+  test("attaches an entry again once it was edited, and an unchanged one only once", () => {
+    const history = [
+      {
+        role: "user" as const,
+        content: "",
+        recalledMemories: recallForMessage([COMMIT], "commit", new Set()),
+      },
+    ];
+    const edited = { ...COMMIT, summary: "Starts commit messages with an emoji." };
+
+    expect(recallForMessage([COMMIT], "commit", recalledEntryLines(history))).toEqual([]);
+    expect(recallForMessage([edited], "commit", recalledEntryLines(history))).toHaveLength(1);
+  });
+
   test("stays within the entry and size budgets", () => {
     const short = Array.from({ length: 50 }, (_, index) => entry("git", `s${index}`, "commit"));
     const long = Array.from({ length: 10 }, (_, index) =>
-      entry("git", `l${index}`, `commit ${"word ".repeat(300)}`),
+      entry("git", `l${index}`, `commit ${"word ".repeat(100)} ${index}`),
     );
 
     expect(recallForMessage(short, "commit", new Set())).toHaveLength(MAX_RECALLED_ENTRIES);
@@ -79,6 +105,21 @@ describe("rendering", () => {
     expect(plan.kind === "search" ? plan.index.map(formatTopicIndexLine) : []).toEqual([
       "- [personal] git commits (299), coffee",
     ]);
+  });
+
+  test("keeps the index within its budget and the busiest topics in it", () => {
+    const store = Array.from({ length: 1_000 }, (_, index) =>
+      entry(`a-rather-long-topic-name-${index}`, "only", "A saved preference."),
+    );
+    const plan = planSituationalRecall([...store, COMMIT, { ...COMMIT, path: "other" }]);
+    if (plan.kind !== "search") {
+      throw new Error("expected an index");
+    }
+    const rendered = plan.index.map(formatTopicIndexLine).join("\n");
+
+    expect(rendered.length).toBeLessThanOrEqual(MAX_TOPIC_INDEX_CHARS);
+    expect(rendered).toContain("git commits (2)");
+    expect(plan.omittedTopicCount).toBeGreaterThan(0);
   });
 
   test("adds recalled entries after the typed words, and nothing without them", () => {

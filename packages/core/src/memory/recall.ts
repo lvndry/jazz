@@ -20,6 +20,12 @@ export const MAX_INLINE_SITUATIONAL_CHARS = 8_000;
 export const MAX_RECALLED_ENTRIES = 12;
 export const MAX_RECALLED_CHARS = 4_000;
 
+/** Longest summary shown for one entry; the path leads to the rest. */
+const MAX_SHOWN_SUMMARY_CHARS = 600;
+
+/** Rendered size the topic index may take: about 2,000 tokens, like the inline list it replaces. */
+export const MAX_TOPIC_INDEX_CHARS = 8_000;
+
 /** An entry scoring below this share of the best match only shares an incidental word with the message. */
 const MIN_SHARE_OF_BEST_SCORE = 0.35;
 
@@ -31,7 +37,12 @@ export interface MemoryTopicIndexScope {
 
 export type SituationalRecallPlan =
   | { readonly kind: "inline"; readonly entries: readonly SituationalPreference[] }
-  | { readonly kind: "search"; readonly index: readonly MemoryTopicIndexScope[] };
+  | {
+      readonly kind: "search";
+      readonly index: readonly MemoryTopicIndexScope[];
+      /** Topics left out of `index` to keep it within `MAX_TOPIC_INDEX_CHARS`. */
+      readonly omittedTopicCount: number;
+    };
 
 /** An entry as the prompt lines need it, or nothing for one in force on every task. */
 function toSituational(entry: MemoryEntryDocument): SituationalPreference | undefined {
@@ -40,19 +51,41 @@ function toSituational(entry: MemoryEntryDocument): SituationalPreference | unde
     : { scope: entry.scope, topic: entry.topic, summary: entry.summary, path: entry.path };
 }
 
+/** The most used topics that fit the index budget, grouped by scope in store order. */
 function buildTopicIndex(
   entries: readonly SituationalPreference[],
-): readonly MemoryTopicIndexScope[] {
-  const countsByScope = new Map<string, Map<string, number>>();
+): Extract<SituationalRecallPlan, { kind: "search" }> {
+  const counts = new Map<string, { scope: string; topic: string; entryCount: number }>();
   for (const { scope, topic } of entries) {
-    const counts = countsByScope.get(scope) ?? new Map<string, number>();
-    counts.set(topic, (counts.get(topic) ?? 0) + 1);
-    countsByScope.set(scope, counts);
+    const key = `${scope}/${topic}`;
+    const count = counts.get(key) ?? { scope, topic, entryCount: 0 };
+    count.entryCount += 1;
+    counts.set(key, count);
   }
-  return [...countsByScope].map(([scope, counts]) => ({
-    scope,
-    topics: [...counts].map(([topic, entryCount]) => ({ topic, entryCount })),
-  }));
+  const topics = [...counts.values()];
+  const kept = new Set<(typeof topics)[number]>();
+  const openedScopes = new Set<string>();
+  let usedChars = 0;
+  for (const topic of [...topics].sort((left, right) => right.entryCount - left.entryCount)) {
+    const scopeChars = openedScopes.has(topic.scope) ? 0 : `- [${topic.scope}] \n`.length;
+    const chars = `${formatIndexedTopic(topic)}, `.length + scopeChars;
+    if (usedChars + chars > MAX_TOPIC_INDEX_CHARS) {
+      break;
+    }
+    usedChars += chars;
+    openedScopes.add(topic.scope);
+    kept.add(topic);
+  }
+  return {
+    kind: "search",
+    index: [...openedScopes].sort().map((scope) => ({
+      scope,
+      topics: topics
+        .filter((topic) => topic.scope === scope && kept.has(topic))
+        .map(({ topic, entryCount }) => ({ topic, entryCount })),
+    })),
+    omittedTopicCount: topics.length - kept.size,
+  };
 }
 
 /** Decide whether the store is listed whole or searched per message. */
@@ -68,24 +101,35 @@ export function planSituationalRecall(
   );
   return renderedChars <= MAX_INLINE_SITUATIONAL_CHARS
     ? { kind: "inline", entries }
-    : { kind: "search", index: buildTopicIndex(entries) };
+    : buildTopicIndex(entries);
+}
+
+function formatIndexedTopic(topic: {
+  readonly topic: string;
+  readonly entryCount: number;
+}): string {
+  const situation = describeTopicSituation(topic.topic);
+  return topic.entryCount === 1 ? situation : `${situation} (${topic.entryCount})`;
 }
 
 /** One line per scope: `- [personal] food (3), sending email`. */
 export function formatTopicIndexLine({ scope, topics }: MemoryTopicIndexScope): string {
-  const listed = topics.map(({ topic, entryCount }) =>
-    entryCount === 1
-      ? describeTopicSituation(topic)
-      : `${describeTopicSituation(topic)} (${entryCount})`,
-  );
-  return `- [${scope}] ${listed.join(", ")}`;
+  return `- [${scope}] ${topics.map(formatIndexedTopic).join(", ")}`;
 }
 
-/** Paths already attached to a message still in the conversation, which need no second copy. */
-export function recalledPaths(messages: readonly ChatMessage[]): ReadonlySet<string> {
-  return new Set(
-    messages.flatMap((message) => (message.recalledMemories ?? []).map(({ path }) => path)),
-  );
+/** A summary cut to what recall and search show of one entry. */
+export function shortenSummary(summary: string): string {
+  return summary.length <= MAX_SHOWN_SUMMARY_CHARS
+    ? summary
+    : `${summary.slice(0, MAX_SHOWN_SUMMARY_CHARS)}… (view_memory the path for the rest)`;
+}
+
+/**
+ * Entry lines already attached to a message still in the conversation, which need no second copy.
+ * Whole lines rather than paths, so an entry edited since then is attached again.
+ */
+export function recalledEntryLines(messages: readonly ChatMessage[]): ReadonlySet<string> {
+  return new Set(messages.flatMap(recalledMemoryLines));
 }
 
 /** The situational entries that match a user message, best first, within the per-message budget. */
@@ -105,11 +149,20 @@ export function recallForMessage(
     if (score < minimumScore || recalled.length >= MAX_RECALLED_ENTRIES) {
       break;
     }
-    const situational = toSituational(entry);
-    if (situational === undefined || alreadyRecalled.has(entry.path)) {
+    if (entry.topic === undefined) {
       continue;
     }
-    const lineChars = formatSituationalPreferenceLine(situational).length + 1;
+    const situational = {
+      scope: entry.scope,
+      topic: entry.topic,
+      summary: shortenSummary(entry.summary),
+      path: entry.path,
+    };
+    const line = formatSituationalPreferenceLine(situational);
+    if (alreadyRecalled.has(line)) {
+      continue;
+    }
+    const lineChars = line.length + 1;
     if (usedChars + lineChars > MAX_RECALLED_CHARS) {
       continue;
     }

@@ -43,7 +43,7 @@ import {
 import type { ActivePreference } from "@/core/memory/preference-line";
 import {
   planSituationalRecall,
-  recalledPaths,
+  recalledEntryLines,
   recallForMessage,
   type SituationalRecallPlan,
 } from "@/core/memory/recall";
@@ -186,7 +186,7 @@ const NO_RUN_MEMORY: RunMemory = {
 /**
  * Reads the memory the model should see without asking. Recall that depends on the model
  * choosing to spend a tool call is recall it will sometimes skip, so the host matches entries to
- * the user's message itself; `search_memory` covers needs that appear later in the task.
+ * the user's message itself; `view_memory` covers needs that appear later in the task.
  *
  * Memory is optional, and a failure to read degrades to running without it rather than failing
  * the run.
@@ -1010,7 +1010,7 @@ function initializeAgentRun(
     const runMemory = boundary.injectsPreferences
       ? yield* resolveRunMemory(logger, {
           text: options.isResume === true ? undefined : userInput,
-          alreadyRecalled: recalledPaths(history),
+          alreadyRecalled: recalledEntryLines(history),
         })
       : NO_RUN_MEMORY;
     const memoryServiceForReceipts = yield* Effect.serviceOption(MemoryServiceTag);
@@ -1231,7 +1231,7 @@ function initializeAgentRun(
             recallMemories: (text: string, conversation: readonly ChatMessage[]) =>
               resolveRunMemory(logger, {
                 text,
-                alreadyRecalled: recalledPaths(conversation),
+                alreadyRecalled: recalledEntryLines(conversation),
               }).pipe(Effect.map(({ recalled }) => recalled)),
           }
         : {}),

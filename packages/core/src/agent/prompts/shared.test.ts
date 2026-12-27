@@ -31,7 +31,7 @@ const GATED_TOOLS: readonly {
   readonly flag: keyof HarnessPromptOptions;
   readonly toolName: string;
 }[] = [
-  { flag: "hasMemoryRecall", toolName: "search_memory" },
+  { flag: "hasMemoryRecall", toolName: "view_memory" },
   { flag: "hasMemoryWrite", toolName: "manage_memory" },
   { flag: "hasLessons", toolName: "propose_lesson" },
 ];

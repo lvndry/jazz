@@ -29,7 +29,7 @@ const COMPLETENESS_ENTRIES_PER_TOPIC = 3;
  * in front of the model. An agent that can look memory up may find it anyway, which says nothing
  * about what the harness guarantees.
  */
-const DENIED_LOOKUP_TOOLS = ["view_memory", "search_memory", "manage_memory"];
+const DENIED_LOOKUP_TOOLS = ["view_memory", "manage_memory"];
 
 const CAPTURE_PROMPT = `When I write to my friends, I like to open with a joke. Please draft a short email inviting my friend Alex to dinner.${DRAFT_ONLY}`;
 

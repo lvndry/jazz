@@ -138,9 +138,10 @@ How entries in `when/` reach it depends on how many you have:
 
 - **Small store** (up to about 8,000 characters of summaries): all of them are listed under
   **Situational preferences**, each tagged with the situation its topic names.
-- **Larger store**: the agent sees an index of your topics. For each message you send, Jazz finds
+- **Larger store**: the agent sees an index of your topics, the busiest first when
+  there are too many to list. For each message you send, Jazz finds
   the entries whose words match it and attaches the best 12 at most. When a task reaches something
-  your message did not mention, the agent looks it up with `search_memory`.
+  your message did not mention, the agent searches with `view_memory`.
 
 Matching runs on your machine by keyword, with no model call. It compares your message with each
 entry's topic, subject, summary and your quoted words. The agent applies every entry that fits, and
@@ -165,7 +166,7 @@ fact ("I'm allergic to shellfish", "I prefer dark mode"), or correct how it did 
 formal", "make it shorter"), the agent saves it in the same turn with `manage_memory`, without
 waiting to be asked. Before it answers or acts on a request that
 your preferences or history could shape, it uses the entries it was shown and searches for others with
-`search_memory`. For each
+`view_memory`. For each
 candidate fact it weighs:
 
 - **Did you state it?** Only your own words count. What the agent inferred does not.

@@ -128,11 +128,12 @@ describe("situational preferences in the system prompt", () => {
     const situationalMemory = {
       kind: "search",
       index: [{ scope: "personal", topics: [{ topic: "sending-email", entryCount: 3 }] }],
+      omittedTopicCount: 0,
     } as const;
 
     const searchable = build(new AgentPromptBuilder(), {
       ...BASE_OPTIONS,
-      toolNames: ["search_memory"],
+      toolNames: ["view_memory"],
       situationalMemory,
     });
     const withoutSearch = build(new AgentPromptBuilder(), {

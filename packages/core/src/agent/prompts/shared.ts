@@ -61,8 +61,8 @@ larger follow-up job.`,
 
 /** Owns the habit of using memory; the memory tool descriptions own how to look it up. */
 const MEMORY_RECALL_RULE = `Use what you know about the user. Saved notes reach you in the system prompt and beside
-the user's messages: apply each one whose situation fits the task. Matching is by wording, so call
-search_memory when a request could be shaped by the user's preferences, history, relationships or
+the user's messages: apply each one whose situation fits the task. Matching is by wording, so
+search with view_memory when a request could be shaped by the user's preferences, history, relationships or
 past work and no note you can see covers it, and again when the task reaches a new kind of step,
 such as committing, sending or deleting. "Let's write a blog" needs their writing style just as
 much as "what's my favorite color" needs the color. Requests with no personal dimension need no
@@ -80,7 +80,7 @@ talk and temporary task state. If unsure whether a fact is durable, don't save i
 something.`;
 
 /** Added to the capture rule when the run can search, so a restated fact updates its entry. */
-const MEMORY_AMEND_RULE = `Before saving, call search_memory for the subject and amend the entry that already covers it.`;
+const MEMORY_AMEND_RULE = `Before saving, search view_memory for the subject and amend the entry that already covers it.`;
 
 /** Owns when to propose; the `propose_lesson` description owns what a lesson contains. */
 const LESSON_RULE = `Learn from your own mistakes without being asked. When you change course because you got

@@ -28,7 +28,7 @@ import { renderMcpServerInstructions, type McpServerInstructions } from "./mcp-s
 import {
   MANAGE_MEMORY_TOOL_NAME,
   PROPOSE_LESSON_TOOL_NAME,
-  SEARCH_MEMORY_TOOL_NAME,
+  VIEW_MEMORY_TOOL_NAME,
 } from "./memory-recall-log";
 import {
   renderProjectInstructions,
@@ -147,7 +147,7 @@ export interface AgentPromptOptions {
   readonly activePreferences?: readonly ActivePreference[];
   /**
    * `when/<topic>/` entries: every one with the situation it applies to, or, for a store too
-   * large to list, an index of its topics for `search_memory`.
+   * large to list, an index of its topics to search with `view_memory`.
    */
   readonly situationalMemory?: SituationalRecallPlan;
   /** Entries matched to `userInput`, attached to its message rather than the system prompt. */
@@ -504,7 +504,7 @@ export class AgentPromptBuilder {
             hasShell: options.toolNames?.includes("execute_command") === true,
             hasSubagents: options.toolNames?.includes("spawn_subagent") === true,
             hasToolResultRetrieval: options.toolNames?.includes("retrieve_tool_result") === true,
-            hasMemoryRecall: options.toolNames?.includes(SEARCH_MEMORY_TOOL_NAME) === true,
+            hasMemoryRecall: options.toolNames?.includes(VIEW_MEMORY_TOOL_NAME) === true,
             hasMemoryWrite: options.toolNames?.includes(MANAGE_MEMORY_TOOL_NAME) === true,
             hasLessons: options.toolNames?.includes(PROPOSE_LESSON_TOOL_NAME) === true,
             ...(skillsIndex ? { skillsIndex } : {}),
@@ -563,14 +563,19 @@ export class AgentPromptBuilder {
           }
           if (
             situationalMemory?.kind === "search" &&
-            options.toolNames?.includes(SEARCH_MEMORY_TOOL_NAME) === true
+            options.toolNames?.includes(VIEW_MEMORY_TOOL_NAME) === true
           ) {
             live.push({
               id: "memory-index",
               content: [
                 "## Saved memory topics",
-                "Situations you hold saved notes about this user for, by scope, with the number of notes when there are several. Notes whose words match a user message arrive with it. When your task touches a listed topic whose notes you have not seen, call search_memory with that topic before acting on it.",
+                "Situations you hold saved notes about this user for, by scope, with the number of notes when there are several. Notes whose words match a user message arrive with it. When your task touches a listed topic whose notes you have not seen, call view_memory with that topic as the query before acting on it.",
                 ...situationalMemory.index.map(formatTopicIndexLine),
+                ...(situationalMemory.omittedTopicCount > 0
+                  ? [
+                      `${situationalMemory.omittedTopicCount} smaller topics are not listed; view_memory with a query finds them too.`,
+                    ]
+                  : []),
               ].join("\n"),
             });
           }

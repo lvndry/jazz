@@ -36,15 +36,29 @@ const STOP_WORDS: ReadonlySet<string> = new Set(
   ).split(" "),
 );
 
-/** Strips common English endings, so "emails", "emailed" and "emailing" meet at one stem. */
+/**
+ * Strips common English endings, so "emails", "emailed" and "emailing" meet at one stem.
+ * A short stem keeps or regains its final "e", so "caring" and "care" stay apart from "car".
+ */
 function stem(word: string): string {
-  const withoutEnding = word
+  const singular = word
     .replace(/ies$/, "y")
     .replace(/(ss|sh|ch|x|z)es$/, "$1")
-    .replace(/([^s])s$/, "$1")
-    .replace(/(ing|ed)$/, "");
-  const undoubled = withoutEnding.replace(/([bdgklmnprt])\1$/, "$1").replace(/e$/, "");
-  return undoubled.length >= MIN_STEM_LENGTH ? undoubled : word;
+    .replace(/([^s])s$/, "$1");
+  const withoutSuffix = singular.replace(/(ing|ed)$/, "");
+  const suffixed = withoutSuffix !== singular && /[aeiouy]/.test(withoutSuffix);
+  if (!suffixed) {
+    return dropFinalE(singular);
+  }
+  const undoubled = withoutSuffix.replace(/([bdgklmnprt])\1$/, "$1");
+  const lostFinalE =
+    undoubled === withoutSuffix && /^[^aeiouy]?[aeiouy][^aeiouwxy]$/.test(withoutSuffix);
+  const base = lostFinalE ? `${undoubled}e` : dropFinalE(undoubled);
+  return base.length >= MIN_STEM_LENGTH ? base : singular;
+}
+
+function dropFinalE(word: string): string {
+  return word.endsWith("e") && word.length > MIN_STEM_LENGTH + 1 ? word.slice(0, -1) : word;
 }
 
 /** The stems of a text's meaningful words, repeats kept. */

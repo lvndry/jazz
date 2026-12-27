@@ -46,7 +46,6 @@ import {
   createManageMemoryTool,
   createProposeLessonTool,
   createReviseMemoryTool,
-  createSearchMemoryTool,
   createViewMemoryTool,
 } from "./memory";
 import { createWhoIsHereTool } from "./occupancy";
@@ -246,7 +245,6 @@ export function registerMemoryTools(): Effect.Effect<void, Error, ToolRegistry> 
     const registerTool = registry.registerForCategory(MEMORY_CATEGORY);
 
     yield* registerTool(createViewMemoryTool());
-    yield* registerTool(createSearchMemoryTool());
     yield* registerTool(createManageMemoryTool());
     yield* registerTool(createProposeLessonTool());
     yield* registry.registerForCategory(MEMORY_CURATION_CATEGORY)(createReviseMemoryTool());

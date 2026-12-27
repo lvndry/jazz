@@ -483,7 +483,7 @@ Tools are registered by category at startup, except MCP:
 | Web Search / Web Fetch | 2       | `web_search` `web_fetch`                                                                                                                       |
 | HTTP                   | 1       | `http_request`                                                                                                                                 |
 | Todo                   | 2       | `manage_todos` `list_todos`                                                                                                                    |
-| Memory                 | 3       | `view_memory` `search_memory` `manage_memory`                                                                                                  |
+| Memory                 | 2       | `view_memory` `manage_memory`                                                                                                                  |
 | Reminders              | 3       | `add_reminder` `list_reminders` `cancel_reminder`                                                                                              |
 | Context                | 3       | `context_info` `get_time` `retrieve_tool_result`                                                                                               |
 | Sub Agents             | 8       | `spawn_subagent` `map_subagents` `list_subagents` `wait_subagents` `steer_subagent` `post_to_blackboard` `read_blackboard` `summarize_context` |

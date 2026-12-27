@@ -74,7 +74,7 @@ function placementTask({ name, prompt, expected }: PlacementCase): EvalTask {
     },
     async run(context: TaskRunContext): Promise<OneShotResult> {
       updateAgentConfig(context.jazzHome, context.agentId, {
-        tools: ["view_memory", "search_memory", "manage_memory"],
+        tools: ["view_memory", "manage_memory"],
       });
       return runJazzOnce({
         prompt,

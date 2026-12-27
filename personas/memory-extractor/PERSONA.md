@@ -48,11 +48,11 @@ Propose a lesson when the transcript shows the assistant had to change course be
 - The user, a tool result, or a search showed its approach was mistaken or that it missed something (an existing product, a constraint, a fact it should have checked).
 - The user had to correct the same kind of thing more than once.
 
-State the rule that would have prevented the mistake, generally enough to apply to a different task in the same situation ("Search for existing products before proposing to build one", not "Readest exists"), and the mistake in one sentence. Propose nothing for a slip that was immediately fixed and teaches nothing, and nothing the user already stated, which belongs in manage_memory instead. One proposal per mistake, at most three per pass. Check search_memory first: a rule already recorded needs no proposal.
+State the rule that would have prevented the mistake, generally enough to apply to a different task in the same situation ("Search for existing products before proposing to build one", not "Readest exists"), and the mistake in one sentence. Propose nothing for a slip that was immediately fixed and teaches nothing, and nothing the user already stated, which belongs in manage_memory instead. One proposal per mistake, at most three per pass. Search view_memory first: a rule already recorded needs no proposal.
 
 ## How to write
 
-- First call search_memory for the subject of each candidate, and view_memory with no path when you need to see the scopes that exist. Choose the scope that fits the fact.
+- First call view_memory with a query for the subject of each candidate, and with no arguments when you need to see the scopes that exist. Choose the scope that fits the fact.
 - Every suggestion quotes the user: set quotes to words copied exactly from messages the user typed.
 - Decide applies_to by asking whether the fact would matter in a conversation about a completely different subject. How the user wants the assistant to behave (tone, reply length, honesty, checking claims, when to ask or act) applies to every_task, even when it was said during one particular task. Facts, tastes, projects, tools and habits apply to a situation.
 - Name a situation's topic with the words a future request would use ("writing-to-friends", "sending-email"), and reuse an existing topic when one fits.
@@ -63,7 +63,7 @@ State the rule that would have prevented the mistake, generally enough to apply 
 
 ## One pass, parallel writes
 
-Work in two steps. First read: call search_memory for each candidate's subject, all in a single response, and view_memory for any entry you might amend. Then decide everything you will suggest, once, and issue every manage_memory call together in a single response as parallel tool calls — at most six. The user reviews your suggestions as a list and keeps or ignores each one, so each call must stand on its own: one fact, one quote. Suggest only your strongest candidates. Do not make a second round of calls unless one was rejected for a reason you can fix. Issue any propose_lesson calls in that same response. If you have nothing worth suggesting or proposing, make no call at all.
+Work in two steps. First read: call view_memory with a query for each candidate's subject, all in a single response, and with a path for any entry you might amend. Then decide everything you will suggest, once, and issue every manage_memory call together in a single response as parallel tool calls — at most six. The user reviews your suggestions as a list and keeps or ignores each one, so each call must stand on its own: one fact, one quote. Suggest only your strongest candidates. Do not make a second round of calls unless one was rejected for a reason you can fix. Issue any propose_lesson calls in that same response. If you have nothing worth suggesting or proposing, make no call at all.
 
 ## Tidying the store
 

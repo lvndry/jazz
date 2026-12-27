@@ -14,7 +14,7 @@ import {
   formatPreferenceLine,
   formatSituationalPreferenceLine,
 } from "@/core/memory/preference-line";
-import { recalledMemoryLines } from "@/core/memory/recall";
+import { recalledEntryLines, shortenSummary } from "@/core/memory/recall";
 import type { ChatMessage, MemoryDelivery } from "@/core/types/message";
 import { toError } from "@/core/utils/errors";
 import { sha256Hex } from "@/core/utils/hash";
@@ -376,21 +376,26 @@ export function completeMemoryOpportunities(
   }
   const observedAt = new Date().toISOString();
   const systemPrompt = messages.find((message) => message.role === "system")?.content ?? "";
-  const injectedLines = new Set([
-    ...systemPrompt.split("\n"),
-    ...messages.flatMap(recalledMemoryLines),
-  ]);
+  const systemLines = new Set(systemPrompt.split("\n"));
+  const recalledLines = recalledEntryLines(messages);
   const viewsByPath = deliveredViewsByPath(messages);
   return forEachScopeGroup(tickets, ({ receipt, entry, receiptsDirectory }) => {
     const exposures: MemoryExposureRecord[] = [];
-    const injectedLine =
+    const shownSummary = shortenSummary(entry.summary);
+    const inSystemPrompt = systemLines.has(
       entry.topic === undefined
         ? formatPreferenceLine(entry)
-        : formatSituationalPreferenceLine({ ...entry, topic: entry.topic });
-    if (injectedLines.has(injectedLine)) {
+        : formatSituationalPreferenceLine({ ...entry, topic: entry.topic }),
+    );
+    const besideMessage =
+      entry.topic !== undefined &&
+      recalledLines.has(
+        formatSituationalPreferenceLine({ ...entry, topic: entry.topic, summary: shownSummary }),
+      );
+    if (inSystemPrompt || besideMessage) {
       exposures.push({
         kind: "injected",
-        shownContentHash: sha256Hex(entry.summary),
+        shownContentHash: sha256Hex(inSystemPrompt ? entry.summary : shownSummary),
         complete: false,
         observedAt,
       });

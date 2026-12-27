@@ -144,9 +144,7 @@ describe("system prompt stable prefix", () => {
   });
 
   test("a different tool set is a different stable part", () => {
-    const withMemory = split(
-      assemble({ toolNames: [...BASE_OPTIONS.toolNames!, "search_memory"] }),
-    );
+    const withMemory = split(assemble({ toolNames: [...BASE_OPTIONS.toolNames!, "view_memory"] }));
     const without = split(assemble({}));
 
     expect(withMemory.stable).not.toBe(without.stable);

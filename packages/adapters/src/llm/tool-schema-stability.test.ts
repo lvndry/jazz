@@ -38,7 +38,6 @@ const GUARDED_TOOL_NAMES = [
   "list_todos",
   "update_work_state",
   "view_memory",
-  "search_memory",
   "manage_memory",
   "propose_lesson",
   "view_scratchpad",

@@ -21,7 +21,6 @@ import {
   createManageMemoryTool,
   createProposeLessonTool,
   createReviseMemoryTool,
-  createSearchMemoryTool,
   createViewMemoryTool,
 } from "./memory";
 
@@ -948,7 +947,7 @@ describe("manage_memory", () => {
   });
 });
 
-describe("search_memory", () => {
+describe("view_memory search", () => {
   test("returns matching entries with their paths and declares each as shown", async () => {
     const entries = [
       {
@@ -968,7 +967,7 @@ describe("search_memory", () => {
     ];
     const service: Partial<MemoryService> = { entryDocuments: () => Effect.succeed(entries) };
     const search = (query: string) =>
-      runWithMemory(service as MemoryService, createSearchMemoryTool().execute({ query }, context));
+      runWithMemory(service as MemoryService, createViewMemoryTool().execute({ query }, context));
 
     const found = await search("commit message");
     const nothing = await search("skiing");
