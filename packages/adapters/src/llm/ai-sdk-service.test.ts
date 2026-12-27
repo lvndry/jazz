@@ -723,6 +723,54 @@ describe("AI SDK Service - Unit Tests", () => {
       }
     });
 
+    it("sends TrustedRouter chat requests with Bearer auth and the Jazz app title", async () => {
+      const requests: { url: string; headers: Headers }[] = [];
+      const original = globalThis.fetch;
+      globalThis.fetch = fakeFetch(async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        requests.push({ url, headers: new Headers(init?.headers) });
+        return new Response(
+          JSON.stringify({
+            id: "chatcmpl-trustedrouter-1",
+            object: "chat.completion",
+            created: 0,
+            model: "deepseek/deepseek-v4-flash",
+            choices: [
+              {
+                index: 0,
+                message: { role: "assistant", content: "ok" },
+                finish_reason: "stop",
+              },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      });
+      try {
+        const testEffect = Effect.gen(function* () {
+          const llmService = yield* LLMServiceTag;
+          return yield* llmService.createChatCompletion("trustedrouter", {
+            model: "deepseek/deepseek-v4-flash",
+            messages: [{ role: "user", content: "hello" }],
+          });
+        });
+        const response = await runWithTestLayers(
+          testEffect,
+          createTestConfigLayer({ trustedrouter: { api_key: "tr-test" } }),
+        );
+        expect(response.content).toBe("ok");
+        const chatRequest = requests.find((request) => request.url.includes("/chat/completions"));
+        expect(chatRequest?.url).toBe("https://api.trustedrouter.com/v1/chat/completions");
+        expect(chatRequest?.headers.get("authorization")).toBe("Bearer tr-test");
+        expect(chatRequest?.headers.get("x-title")).toBe("Jazz");
+        expect(chatRequest?.headers.get("http-referer")).toBe("https://github.com/lvndry/jazz");
+      } finally {
+        globalThis.fetch = original;
+      }
+    });
+
     it("detects a Nodecode key from NODECODE_API_KEY and lists models with it", async () => {
       const authorizationHeaders: (string | null)[] = [];
       const originalFetch = global.fetch;

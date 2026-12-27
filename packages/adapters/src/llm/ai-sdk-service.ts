@@ -1088,6 +1088,10 @@ function getConfiguredProviders(
       providers.push({ name: "togetherai", apiKey: llmConfig.togetherai.api_key });
       addedProviders.add("togetherai");
     }
+    if (llmConfig.trustedrouter?.api_key) {
+      providers.push({ name: "trustedrouter", apiKey: llmConfig.trustedrouter.api_key });
+      addedProviders.add("trustedrouter");
+    }
     if (llmConfig.xai?.api_key) {
       providers.push({ name: "xai", apiKey: llmConfig.xai.api_key });
       addedProviders.add("xai");
@@ -1485,6 +1489,22 @@ function selectModel(
         fetch: llmFetch,
       });
       model = refuseless(modelId);
+      break;
+    }
+    case "trustedrouter": {
+      const apiKey = resolveApiKey("trustedrouter");
+      const trustedrouter = createOpenAICompatible({
+        name: "trustedrouter",
+        baseURL: "https://api.trustedrouter.com/v1",
+        includeUsage: true,
+        headers: {
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+          "HTTP-Referer": "https://github.com/lvndry/jazz",
+          "X-Title": "Jazz",
+        },
+        fetch: llmFetch,
+      });
+      model = trustedrouter(modelId);
       break;
     }
     case "ai_gateway": {

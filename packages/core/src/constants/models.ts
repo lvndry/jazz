@@ -48,6 +48,7 @@ export const AVAILABLE_PROVIDERS = [
   "refuseless",
   "sglang",
   "togetherai",
+  "trustedrouter",
   "vllm",
   "zhipuai",
 ] as const;

@@ -30,6 +30,7 @@ const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   refuseless: "Refuseless",
   sglang: "SGLang",
   togetherai: "Together AI",
+  trustedrouter: "TrustedRouter",
   vllm: "vLLM",
   xai: "xAI",
   zhipuai: "Z.ai",
