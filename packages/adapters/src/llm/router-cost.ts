@@ -1,6 +1,6 @@
 /**
  * Normalize provider-reported per-call costs from router response metadata. OpenRouter, OrcaRouter,
- * and Vercel AI Gateway each expose the charge under a different response shape; this module keeps
+ * MartLLM and Vercel AI Gateway each expose the charge under a different response shape; this module keeps
  * that provider-specific parsing out of both the streaming and non-streaming LLM paths.
  */
 
@@ -24,10 +24,11 @@ export function routerBilledCostUSD(provider: string, metadata: unknown): number
       }
       return finiteCostUSD(openRouterMetadata["usage"]["cost"]);
     }
+    case "martllm":
     case "orcarouter": {
-      const orcaRouterMetadata = metadata["orcarouter"];
-      return isRecord(orcaRouterMetadata)
-        ? finiteCostUSD(orcaRouterMetadata["billedCostUSD"])
+      const usageCostMetadata = metadata[provider];
+      return isRecord(usageCostMetadata)
+        ? finiteCostUSD(usageCostMetadata["billedCostUSD"])
         : undefined;
     }
     default:
@@ -35,8 +36,11 @@ export function routerBilledCostUSD(provider: string, metadata: unknown): number
   }
 }
 
-/** Read OrcaRouter's optional `usage.cost_usd` from a parsed response or streaming chunk. */
-export function orcaRouterResponseCostUSD(response: unknown): number | undefined {
+/**
+ * Read `usage.cost_usd` from a parsed response or streaming chunk: OrcaRouter's optional per-call
+ * cost annotation, and the charge MartLLM puts on every chat reply (the final chunk of a stream).
+ */
+export function usageCostUSD(response: unknown): number | undefined {
   if (!isRecord(response) || !isRecord(response["usage"])) {
     return undefined;
   }

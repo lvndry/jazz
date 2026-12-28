@@ -18,6 +18,7 @@ const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   gemini: "Gemini",
   groq: "Groq",
   llamacpp: "llama.cpp",
+  martllm: "MartLLM",
   minimax: "MiniMax",
   mistral: "Mistral",
   moonshotai: "Moonshot AI",

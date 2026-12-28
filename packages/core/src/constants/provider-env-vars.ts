@@ -22,6 +22,7 @@ export const LLM_PROVIDER_ENV_VARS: Record<string, string> = {
   gemini: "GOOGLE_GENERATIVE_AI_API_KEY",
   groq: "GROQ_API_KEY",
   llamacpp: "LLAMACPP_API_KEY",
+  martllm: "MARTLLM_API_KEY",
   minimax: "MINIMAX_API_KEY",
   mistral: "MISTRAL_API_KEY",
   moonshotai: "MOONSHOT_API_KEY",

@@ -41,6 +41,17 @@ describe("checkApiKey", () => {
     expect(seen[2]?.["Authorization"]).toBe("Bearer sk-nc-3");
   });
 
+  it("checks MartLLM keys against /v1/models", async () => {
+    const urls: string[] = [];
+    const recording = fakeFetch(async (url: string) => {
+      urls.push(url);
+      return new Response("{}", { status: urls.length === 1 ? 200 : 401 });
+    });
+    expect(await checkApiKey("martllm", "mart_good", recording)).toBe("accepted");
+    expect(await checkApiKey("martllm", "mart_bad", recording)).toBe("rejected");
+    expect(urls).toEqual(["https://api.martllm.com/v1/models", "https://api.martllm.com/v1/models"]);
+  });
+
   it("checks Nodecode keys against /v1/models", async () => {
     const urls: string[] = [];
     const recording = fakeFetch(async (url: string) => {

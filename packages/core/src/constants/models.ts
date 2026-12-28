@@ -38,6 +38,7 @@ export const AVAILABLE_PROVIDERS = [
   "fireworks",
   "groq",
   "llamacpp",
+  "martllm",
   "minimax",
   "mistral",
   "moonshotai",

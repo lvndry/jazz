@@ -167,7 +167,7 @@ import {
 } from "./models";
 import { selectParser } from "./reasoning";
 import { extractReasoningParts } from "./reasoning-parts";
-import { orcaRouterResponseCostUSD, routerBilledCostUSD } from "./router-cost";
+import { usageCostUSD, routerBilledCostUSD } from "./router-cost";
 import {
   FIRST_CONTENT_TIMEOUT_MS,
   resolveStreamIdleTimeoutMs,
@@ -1050,6 +1050,10 @@ function getConfiguredProviders(
       providers.push({ name: "groq", apiKey: llmConfig.groq.api_key });
       addedProviders.add("groq");
     }
+    if (llmConfig.martllm?.api_key) {
+      providers.push({ name: "martllm", apiKey: llmConfig.martllm.api_key });
+      addedProviders.add("martllm");
+    }
     if (llmConfig.minimax?.api_key) {
       providers.push({ name: "minimax", apiKey: llmConfig.minimax.api_key });
       addedProviders.add("minimax");
@@ -1433,7 +1437,7 @@ function selectModel(
         },
         metadataExtractor: {
           extractMetadata: ({ parsedBody }) => {
-            const cost = orcaRouterResponseCostUSD(parsedBody);
+            const cost = usageCostUSD(parsedBody);
             return Promise.resolve(
               cost === undefined ? undefined : { orcarouter: { billedCostUSD: cost } },
             );
@@ -1442,7 +1446,7 @@ function selectModel(
             let billedCostUSD: number | undefined;
             return {
               processChunk: (parsedChunk: unknown) => {
-                const cost = orcaRouterResponseCostUSD(parsedChunk);
+                const cost = usageCostUSD(parsedChunk);
                 if (cost !== undefined) {
                   billedCostUSD = cost;
                 }
@@ -1455,6 +1459,39 @@ function selectModel(
         fetch: llmFetch,
       });
       model = orcarouter(modelId);
+      break;
+    }
+    case "martllm": {
+      const apiKey = resolveApiKey("martllm");
+      const martllm = createOpenAICompatible({
+        name: "martllm",
+        baseURL: "https://api.martllm.com/v1",
+        includeUsage: true,
+        ...(apiKey ? { headers: { Authorization: `Bearer ${apiKey}` } } : {}),
+        metadataExtractor: {
+          extractMetadata: ({ parsedBody }) => {
+            const cost = usageCostUSD(parsedBody);
+            return Promise.resolve(
+              cost === undefined ? undefined : { martllm: { billedCostUSD: cost } },
+            );
+          },
+          createStreamExtractor: () => {
+            let billedCostUSD: number | undefined;
+            return {
+              processChunk: (parsedChunk: unknown) => {
+                const cost = usageCostUSD(parsedChunk);
+                if (cost !== undefined) {
+                  billedCostUSD = cost;
+                }
+              },
+              buildMetadata: () =>
+                billedCostUSD === undefined ? undefined : { martllm: { billedCostUSD } },
+            };
+          },
+        },
+        fetch: llmFetch,
+      });
+      model = martllm(modelId);
       break;
     }
     case "nodecode": {

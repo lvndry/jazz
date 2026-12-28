@@ -478,6 +478,7 @@ export interface LLMConfig {
   readonly gemini?: LLMProviderConfig;
   readonly groq?: LLMProviderConfig;
   readonly llamacpp?: LlamaCppProviderConfig;
+  readonly martllm?: LLMProviderConfig;
   readonly minimax?: LLMProviderConfig;
   readonly mistral?: LLMProviderConfig;
   readonly moonshotai?: LLMProviderConfig;

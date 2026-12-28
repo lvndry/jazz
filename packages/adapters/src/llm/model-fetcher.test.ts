@@ -222,6 +222,58 @@ describe("ModelFetcher", () => {
     });
   });
 
+  it("lists MartLLM chat models with their capabilities", async () => {
+    global.fetch = fakeFetch(
+      mock(() =>
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              data: [
+                {
+                  id: "example/future-model",
+                  display_name: "Future",
+                  context_length: 1_000_000,
+                  endpoints: ["/v1/chat/completions", "/v1/messages", "/v1/responses"],
+                  architecture: {
+                    input_modalities: ["text", "image"],
+                    output_modalities: ["text"],
+                  },
+                  supported_parameters: ["tools", "include_reasoning", "reasoning", "temperature"],
+                },
+                {
+                  id: "example/plain",
+                  context_length: null,
+                  endpoints: ["/v1/chat/completions"],
+                  architecture: { input_modalities: ["text"], output_modalities: ["text"] },
+                },
+                {
+                  id: "example/messages-only",
+                  context_length: 200_000,
+                  endpoints: ["/v1/messages"],
+                  architecture: { input_modalities: ["text"], output_modalities: ["text"] },
+                },
+              ],
+            }),
+        }),
+      ),
+    );
+
+    const models = await Effect.runPromise(
+      fetcher.fetchModels("martllm", "https://api.martllm.com", "/v1/models", "key"),
+    );
+
+    expect(models.map((model) => model.id)).toEqual(["example/future-model", "example/plain"]);
+    expect(models[0]).toMatchObject({
+      displayName: "Future",
+      contextWindow: 1_000_000,
+      supportsTools: true,
+      isReasoningModel: true,
+      ingestImage: true,
+    });
+    expect(models[1]?.displayName).toBe("example/plain");
+  });
+
   it("lists TrustedRouter text models with their capabilities", async () => {
     global.fetch = fakeFetch(
       mock(() =>
