@@ -3,7 +3,7 @@
  * describe the caller's authority and live callbacks; the run context holds the resolved
  * tools, model gates and services that batch and streaming execution use for that turn.
  */
-import type { Effect } from "effect";
+import type { Effect, FileSystem } from "effect";
 import type { DurationExtension } from "@/core/agent/run/duration-extension";
 import type { BrowserSessions } from "@/core/agent/tools/browser/session";
 import type { ComputerSessions } from "@/core/agent/tools/computer/session";
@@ -14,7 +14,12 @@ import type { RunOrigin } from "@/core/spend/sources";
 import type { GeneratedArtifact } from "@/core/types/artifact";
 import type { AttachmentKind, MessageAttachment } from "@/core/types/attachment";
 import type { FinishReason } from "@/core/types/chat";
-import type { ChatMessage, ConversationMessages, MemorySource } from "@/core/types/message";
+import type {
+  ChatMessage,
+  ConversationMessages,
+  MemorySource,
+  RecalledMemory,
+} from "@/core/types/message";
 import type { DisplayConfig } from "@/core/types/output";
 import type { WorkspaceContextInput } from "@/core/types/plugin";
 import type { RemoteCaller } from "@/core/types/remote-door";
@@ -670,6 +675,11 @@ export interface AgentRunContext {
   readonly memoryOpportunities?: MemoryOpportunityRecorder;
   /** Adds a source to the ones `context.memorySources` lists, for a user message delivered mid-run. */
   readonly admitMemorySource?: (source: MemorySource) => void;
+  /** Memory entries matching a message delivered mid-run; absent where the run gets no saved memory. */
+  readonly recallMemories?: (
+    text: string,
+    conversation: readonly ChatMessage[],
+  ) => Effect.Effect<readonly RecalledMemory[], never, FileSystem.FileSystem>;
   /**
    * Resolves media paths in typed follow-ups with the run's model gates and tracked cwd.
    * Absent for remote callers and runs that must not ingest user-input paths. Never pass

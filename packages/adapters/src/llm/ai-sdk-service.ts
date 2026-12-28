@@ -46,6 +46,7 @@ import {
   type OllamaShowExtras,
 } from "@jazz/core/interfaces/llm";
 import { LoggerServiceTag, type LoggerService } from "@jazz/core/interfaces/logger";
+import { contentWithRecalledMemories } from "@jazz/core/memory/recall";
 import { LLM_PROVIDER_ENV_VARS, llmProviderApiKeyFromEnv } from "@jazz/core/secrets/registry";
 import type {
   ChatCompletionOptions,
@@ -69,7 +70,7 @@ import {
   LLMConfigurationError,
   type LLMError,
 } from "@jazz/core/types/errors";
-import type { JsonValue } from "@jazz/core/types/message";
+import type { JsonValue, RecalledMemory } from "@jazz/core/types/message";
 import {
   CAPABILITY_REASONING_EFFORTS,
   clampReasoningSelection,
@@ -475,6 +476,7 @@ export function toCoreMessages(
       providerOptions?: Record<string, Record<string, JsonValue>>;
     }>;
     attachments?: ReadonlyArray<MessageAttachment>;
+    recalledMemories?: ReadonlyArray<RecalledMemory>;
   }>,
   providerName?: ProviderName,
   resolvedAttachments?: ResolvedAttachments,
@@ -498,7 +500,7 @@ export function toCoreMessages(
 
   const result = messages.map((message, messageIndex) => {
     const role = message.role;
-    const content = sanitize(message.content);
+    const content = sanitize(contentWithRecalledMemories(message));
 
     if (role === "system") {
       if (messageIndex === 0 && systemSplit !== undefined) {

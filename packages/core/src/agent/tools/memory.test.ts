@@ -90,11 +90,13 @@ describe("view_memory exposure", () => {
       service as MemoryService,
       createViewMemoryTool().execute({ path: "/personal/when/food/favorite-fruit.md" }, context),
     );
-    expect(result.memoryExposure).toEqual({
-      path: "personal/when/food/favorite-fruit.md",
-      shownContentHash: sha256Hex(content),
-      complete: true,
-    });
+    expect(result.memoryExposures).toEqual([
+      {
+        path: "personal/when/food/favorite-fruit.md",
+        shownContentHash: sha256Hex(content),
+        complete: true,
+      },
+    ]);
   });
 });
 
@@ -134,7 +136,13 @@ describe("manage_memory", () => {
     const result = await runWithMemory(
       service as MemoryService,
       createManageMemoryTool().execute(
-        { command: "create", subject: "Favorite fruit", topic: "Food", ...citation },
+        {
+          command: "create",
+          subject: "Favorite fruit",
+          applies_to: "situation",
+          topic: "Food",
+          ...citation,
+        },
         context,
       ),
     );
@@ -166,6 +174,7 @@ describe("manage_memory", () => {
         {
           command: "create",
           subject: "Hiring",
+          applies_to: "situation",
           topic: "company hiring",
           fact: "Runs a pre-seed startup hiring junior to principal engineers; the bar is raw intelligence.",
           quotes: [stage, hiring],
@@ -207,6 +216,7 @@ describe("manage_memory", () => {
         {
           command: "create",
           subject: "Report quality bar",
+          applies_to: "situation",
           topic: "report deliverables",
           fact: "Their reports must look polished, with real charts.",
           quotes: [quote],
@@ -238,6 +248,7 @@ describe("manage_memory", () => {
         {
           command: "create",
           subject: "Reply length",
+          applies_to: "situation",
           topic: "replies",
           fact: "They want short replies.",
           quotes: [quote],
@@ -269,6 +280,7 @@ describe("manage_memory", () => {
         {
           command: "create",
           subject: "Hunter",
+          applies_to: "situation",
           topic: "names",
           fact: "They like the name Hunter.",
           quotes: ["is hunter2"],
@@ -301,6 +313,7 @@ describe("manage_memory", () => {
         {
           command: "create",
           subject: "Favorite fruit",
+          applies_to: "situation",
           topic: "Food",
           fact: fruitFact,
           quotes: [fruitQuote, "pineapple"],
@@ -328,7 +341,7 @@ describe("manage_memory", () => {
           command: "create",
           fact: "A durable fact about them.",
           subject: "Reply length",
-          topic: "always",
+          applies_to: "every_task",
           quotes: [quote],
         },
         { ...context, memorySources: [{ id: "user:concise", text: quote }] },
@@ -353,6 +366,7 @@ describe("manage_memory", () => {
           {
             command: "create",
             subject: "Favorite fruit",
+            applies_to: "situation",
             topic: "Food",
             fact: fruitFact,
             quotes: [bad],
@@ -381,6 +395,7 @@ describe("manage_memory", () => {
           command: "create",
           fact: "A durable fact about them.",
           subject: "API key",
+          applies_to: "situation",
           topic: "security",
           quotes: [claim],
         },
@@ -406,6 +421,7 @@ describe("manage_memory", () => {
           command: "create",
           fact: "A durable fact about them.",
           subject: "favorite fruit",
+          applies_to: "situation",
           topic: "food",
           quotes: ["Forget my favorite fruit."],
         },
@@ -631,7 +647,13 @@ describe("manage_memory", () => {
     await runWithMemory(
       service as MemoryService,
       createManageMemoryTool().execute(
-        { command: "create", subject: "Favorite fruit", topic: "Food", ...citation },
+        {
+          command: "create",
+          subject: "Favorite fruit",
+          applies_to: "situation",
+          topic: "Food",
+          ...citation,
+        },
         context,
       ),
     );
@@ -693,7 +715,13 @@ describe("manage_memory", () => {
       const result = await runWithMemory(
         service,
         createManageMemoryTool().execute(
-          { command: "create", subject: "Favorite fruit", topic: "Food", ...citation },
+          {
+            command: "create",
+            subject: "Favorite fruit",
+            applies_to: "situation",
+            topic: "Food",
+            ...citation,
+          },
           extractorContext,
         ),
       );
@@ -724,7 +752,13 @@ describe("manage_memory", () => {
       const result = await runWithMemory(
         service,
         createManageMemoryTool().execute(
-          { command: "create", subject: "Favorite fruit", topic: "Food", ...citation },
+          {
+            command: "create",
+            subject: "Favorite fruit",
+            applies_to: "situation",
+            topic: "Food",
+            ...citation,
+          },
           { ...extractorContext, agentId: MEMORY_LEARNER_AGENT_ID },
         ),
       );
@@ -772,7 +806,13 @@ describe("manage_memory", () => {
       const result = await runWithMemory(
         service,
         createManageMemoryTool().execute(
-          { command: "create", subject: "Favorite fruit", topic: "Food", ...citation },
+          {
+            command: "create",
+            subject: "Favorite fruit",
+            applies_to: "situation",
+            topic: "Food",
+            ...citation,
+          },
           extractorContext,
         ),
       );
@@ -807,6 +847,7 @@ describe("manage_memory", () => {
           command: "create",
           fact: "A durable fact about them.",
           subject: "Fruit",
+          applies_to: "situation",
           topic: "Food",
           quotes: [fruitQuote, "pineapple"],
         },
@@ -853,6 +894,7 @@ describe("manage_memory", () => {
         {
           command: "create",
           subject: "Favorite fruit",
+          applies_to: "situation",
           topic: "Food",
           fact,
           quotes: [fruitQuote],
@@ -905,6 +947,60 @@ describe("manage_memory", () => {
   });
 });
 
+describe("view_memory search", () => {
+  test("returns matching entries with their paths and declares each as shown", async () => {
+    const entries = [
+      {
+        path: "personal/when/git-commits/prefix.md",
+        scope: "personal",
+        topic: "git-commits",
+        summary: "Starts commit messages with a ticket number.",
+        body: "",
+      },
+      {
+        path: "personal/always/tone.md",
+        scope: "personal",
+        topic: undefined,
+        summary: "Prefers short replies.",
+        body: "",
+      },
+    ];
+    const service: Partial<MemoryService> = { entryDocuments: () => Effect.succeed(entries) };
+    const search = (query: string) =>
+      runWithMemory(service as MemoryService, createViewMemoryTool().execute({ query }, context));
+
+    const found = await search("commit message");
+    const nothing = await search("skiing");
+
+    expect(JSON.stringify(found.result)).toContain("personal/when/git-commits/prefix.md");
+    expect(found.memoryExposures?.map(({ path }) => path)).toEqual([
+      "personal/when/git-commits/prefix.md",
+    ]);
+    expect(nothing.success).toBe(true);
+    expect(nothing.memoryExposures).toEqual([]);
+  });
+});
+
+describe("manage_memory placement", () => {
+  test("asks for a topic when the fact applies to a situation", async () => {
+    const result = await runWithMemory(
+      {} as MemoryService,
+      createManageMemoryTool().execute(
+        {
+          command: "create",
+          subject: "Favorite fruit",
+          applies_to: "situation",
+          fact: "Their favorite fruit is banana.",
+          quotes: ["My favorite fruit is banana."],
+        },
+        context,
+      ),
+    );
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("topic");
+  });
+});
+
 describe("propose_lesson", () => {
   const lesson = {
     subject: "prior art before building",
@@ -912,6 +1008,7 @@ describe("propose_lesson", () => {
     mistake: "Planned a reader app without noticing an open-source one existed.",
     topic: "planning-a-new-project",
   };
+  const lessonCall = { ...lesson, applies_to: "situation" };
 
   test("queues the lesson without a quote and never writes memory", async () => {
     const proposals: LessonProposalInput[] = [];
@@ -937,7 +1034,10 @@ describe("propose_lesson", () => {
     };
     const result = await runWithMemory(
       service as MemoryService,
-      createProposeLessonTool().execute(lesson, { ...context, conversationId: "conversation-1" }),
+      createProposeLessonTool().execute(lessonCall, {
+        ...context,
+        conversationId: "conversation-1",
+      }),
     );
 
     expect(result.success).toBe(true);
@@ -957,7 +1057,7 @@ describe("propose_lesson", () => {
     };
     const result = await runWithMemory(
       service as MemoryService,
-      createProposeLessonTool().execute({ ...lesson, topic: "!!!" }, context),
+      createProposeLessonTool().execute({ ...lessonCall, topic: "!!!" }, context),
     );
 
     expect(result.success).toBe(false);

@@ -222,7 +222,7 @@ export interface ToolExecutionResult {
    */
   readonly artifacts?: readonly GeneratedArtifact[];
   /** A memory entry this call showed the model, declared by the producer for the same reason. */
-  readonly memoryExposure?: MemoryExposure;
+  readonly memoryExposures?: readonly MemoryExposure[];
   /**
    * Set when the result carries text from a party other than the user. The agent loop wraps the
    * result in the untrusted envelope, and `external` provenance marks the run's `EgressTaint`.

@@ -48,21 +48,22 @@ Propose a lesson when the transcript shows the assistant had to change course be
 - The user, a tool result, or a search showed its approach was mistaken or that it missed something (an existing product, a constraint, a fact it should have checked).
 - The user had to correct the same kind of thing more than once.
 
-State the rule that would have prevented the mistake, generally enough to apply to a different task in the same situation ("Search for existing products before proposing to build one", not "Readest exists"), and the mistake in one sentence. Propose nothing for a slip that was immediately fixed and teaches nothing, and nothing the user already stated, which belongs in manage_memory instead. One proposal per mistake, at most three per pass. Check view_memory first: a rule already recorded needs no proposal.
+State the rule that would have prevented the mistake, generally enough to apply to a different task in the same situation ("Search for existing products before proposing to build one", not "Readest exists"), and the mistake in one sentence. Propose nothing for a slip that was immediately fixed and teaches nothing, and nothing the user already stated, which belongs in manage_memory instead. One proposal per mistake, at most three per pass. Search view_memory first: a rule already recorded needs no proposal.
 
 ## How to write
 
-- First call view_memory with no path to see the scopes and entries that already exist. Choose the scope that fits the fact; do not guess a path.
-- Every suggestion quotes the user: set source_ref to the ID in a `[memory source <id>]` tag and source_quote to words copied exactly from that message. Untagged text cannot be quoted.
-- Name the topic after the situation the entry applies to ("writing-to-friends", "sending-email"), so the entry matches requests worded differently.
+- First call view_memory with a query for the subject of each candidate, and with no arguments when you need to see the scopes that exist. Choose the scope that fits the fact.
+- Every suggestion quotes the user: set quotes to words copied exactly from messages the user typed.
+- Decide applies_to by asking whether the fact would matter in a conversation about a completely different subject. How the user wants the assistant to behave (tone, reply length, honesty, checking claims, when to ask or act) applies to every_task, even when it was said during one particular task. Facts, tastes, projects, tools and habits apply to a situation.
+- Name a situation's topic with the words a future request would use ("writing-to-friends", "sending-email"), and reuse an existing topic when one fits.
 - Each entry is one subject, stated as the highest-level lesson that stays useful long term — the general rule, not the single incident that revealed it. A future conversation needs to be able to act on the entry without knowing this one happened.
-- Quote short: copy one contiguous run of the user's words, character for character, from the tagged message. Never paraphrase, trim mid-sentence, or join separate sentences; a quote that is not found wastes a round trip.
+- Quote short: copy one contiguous run of the user's words, character for character, from the user's message. Never paraphrase, trim mid-sentence, or join separate sentences; a quote that is not found wastes a round trip.
 - Read the entry with view_memory before changing it. If a fact is already recorded, do nothing.
 - Prefer few, consolidated entries over many narrow ones. Before creating anything, look for an existing entry the fact sharpens, confirms, or extends, and amend it, quoting the words that correct it, instead of creating a duplicate — one entry per recurring situation beats one per data point. The store should look like a small set of durable lessons, not a growing log of captures.
 
 ## One pass, parallel writes
 
-Work in two steps. First read: call view_memory with no path, then view every entry you might amend, all in a single response. Then decide everything you will suggest, once, and issue every manage_memory call together in a single response as parallel tool calls — at most six. The user reviews your suggestions as a list and keeps or ignores each one, so each call must stand on its own: one fact, one quote. Suggest only your strongest candidates. Do not make a second round of calls unless one was rejected for a reason you can fix. Issue any propose_lesson calls in that same response. If you have nothing worth suggesting or proposing, make no call at all.
+Work in two steps. First read: call view_memory with a query for each candidate's subject, all in a single response, and with a path for any entry you might amend. Then decide everything you will suggest, once, and issue every manage_memory call together in a single response as parallel tool calls — at most six. The user reviews your suggestions as a list and keeps or ignores each one, so each call must stand on its own: one fact, one quote. Suggest only your strongest candidates. Do not make a second round of calls unless one was rejected for a reason you can fix. Issue any propose_lesson calls in that same response. If you have nothing worth suggesting or proposing, make no call at all.
 
 ## Tidying the store
 

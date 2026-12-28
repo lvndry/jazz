@@ -1,8 +1,8 @@
 /**
  * A record of whether each run actually consulted memory before answering.
  *
- * This log measures explicit `view_memory` calls. Standing entries can also
- * expose memory without a tool call, so these counts must not be interpreted
+ * This log measures explicit `view_memory` calls. Injected
+ * entries also expose memory without a tool call, so these counts must not be interpreted
  * as total exposure or outcome credit.
  *
  * Append-only JSONL, unparseable lines skipped, failures swallowed — the same
@@ -16,6 +16,7 @@
 import * as path from "node:path";
 import { Effect } from "effect";
 import { countInjectedPreferenceLines } from "@/core/memory/preference-line";
+import { recalledEntryLines } from "@/core/memory/recall";
 import type { ChatMessage } from "@/core/types/message";
 import { appendBoundedJsonlLine, readJsonlNewestFirst } from "@/core/utils/bounded-jsonl";
 import { getMemoryRecallLogDirectory } from "@/core/utils/paths";
@@ -39,14 +40,14 @@ export interface MemoryRecallObservation {
    */
   readonly memoryToolsOffered: boolean;
   /**
-   * The question this log exists to answer: did a `view_memory` call land before
-   * the run's first substantive answer?
+   * The question this log exists to answer: did a `view_memory` call land before the run's first substantive answer?
    */
   readonly viewedBeforeFirstAnswer: boolean;
   readonly viewCallCount: number;
   readonly writeCallCount: number;
   /**
-   * Entries the run's system prompt carried, standing and situational together. Absent on
+   * Entries the run showed the model unasked: listed in the system prompt or recalled for a user
+   * message, standing and situational together. Absent on
    * entries written before this field existed.
    */
   readonly injectedCount?: number;
@@ -118,7 +119,8 @@ export function analyzeMemoryRecall(
     (firstAnswerIndex === undefined || firstViewIndex < firstAnswerIndex);
 
   const systemPrompt = messages.find((message) => message.role === "system")?.content ?? "";
-  const injectedCount = countInjectedPreferenceLines(systemPrompt);
+  const injectedCount =
+    countInjectedPreferenceLines(systemPrompt) + recalledEntryLines(messages).size;
 
   return {
     memoryToolsOffered,

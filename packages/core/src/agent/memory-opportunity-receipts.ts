@@ -14,7 +14,8 @@ import {
   formatPreferenceLine,
   formatSituationalPreferenceLine,
 } from "@/core/memory/preference-line";
-import type { ChatMessage } from "@/core/types/message";
+import { recalledEntryLines, shortenSummary } from "@/core/memory/recall";
+import type { ChatMessage, MemoryDelivery } from "@/core/types/message";
 import { toError } from "@/core/utils/errors";
 import { sha256Hex } from "@/core/utils/hash";
 import { getMemoryReceiptsDirectory } from "@/core/utils/paths";
@@ -347,21 +348,20 @@ export function beginMemoryOpportunities(
 /** Views that reached the request intact, by canonical memory path. */
 function deliveredViewsByPath(
   messages: readonly ChatMessage[],
-): ReadonlyMap<string, readonly NonNullable<ChatMessage["memoryDelivery"]>[]> {
-  const views = new Map<string, NonNullable<ChatMessage["memoryDelivery"]>[]>();
+): ReadonlyMap<string, readonly MemoryDelivery[]> {
+  const views = new Map<string, MemoryDelivery[]>();
   for (const message of messages) {
-    const delivery = message.memoryDelivery;
-    if (
-      message.role !== "tool" ||
-      message.cleared === true ||
-      delivery === undefined ||
-      delivery.messageContentHash !== messageContentHash(message)
-    ) {
+    if (message.role !== "tool" || message.cleared === true) {
       continue;
     }
-    const existing = views.get(delivery.path) ?? [];
-    existing.push(delivery);
-    views.set(delivery.path, existing);
+    for (const delivery of message.memoryDeliveries ?? []) {
+      if (delivery.messageContentHash !== messageContentHash(message)) {
+        continue;
+      }
+      const existing = views.get(delivery.path) ?? [];
+      existing.push(delivery);
+      views.set(delivery.path, existing);
+    }
   }
   return views;
 }
@@ -377,17 +377,25 @@ export function completeMemoryOpportunities(
   const observedAt = new Date().toISOString();
   const systemPrompt = messages.find((message) => message.role === "system")?.content ?? "";
   const systemLines = new Set(systemPrompt.split("\n"));
+  const recalledLines = recalledEntryLines(messages);
   const viewsByPath = deliveredViewsByPath(messages);
   return forEachScopeGroup(tickets, ({ receipt, entry, receiptsDirectory }) => {
     const exposures: MemoryExposureRecord[] = [];
-    const injectedLine =
+    const shownSummary = shortenSummary(entry.summary);
+    const inSystemPrompt = systemLines.has(
       entry.topic === undefined
         ? formatPreferenceLine(entry)
-        : formatSituationalPreferenceLine({ ...entry, topic: entry.topic });
-    if (systemLines.has(injectedLine)) {
+        : formatSituationalPreferenceLine({ ...entry, topic: entry.topic }),
+    );
+    const besideMessage =
+      entry.topic !== undefined &&
+      recalledLines.has(
+        formatSituationalPreferenceLine({ ...entry, topic: entry.topic, summary: shownSummary }),
+      );
+    if (inSystemPrompt || besideMessage) {
       exposures.push({
         kind: "injected",
-        shownContentHash: sha256Hex(entry.summary),
+        shownContentHash: sha256Hex(inSystemPrompt ? entry.summary : shownSummary),
         complete: false,
         observedAt,
       });

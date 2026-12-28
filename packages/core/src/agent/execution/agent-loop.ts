@@ -479,6 +479,7 @@ interface LoopDeps {
   supportedAttachmentKinds: readonly AttachmentKind[];
   memoryOpportunities: AgentRunContext["memoryOpportunities"];
   admitMemorySource: AgentRunContext["admitMemorySource"];
+  recallMemories: AgentRunContext["recallMemories"];
   resolveUserInputAttachments: AgentRunContext["resolveUserInputAttachments"];
 }
 
@@ -1633,9 +1634,9 @@ function handleToolPhase(
     );
     const exposureMap = new Map(
       toolResults.flatMap((toolResult) =>
-        toolResult.memoryExposure === undefined
+        toolResult.memoryExposures === undefined
           ? []
-          : [[toolResult.toolCallId, toolResult.memoryExposure] as const],
+          : [[toolResult.toolCallId, toolResult.memoryExposures] as const],
       ),
     );
     const unlockedToolNamesMap = new Map(
@@ -1735,18 +1736,16 @@ function handleToolPhase(
             provenance,
             keepCutResult,
           );
-          const memoryExposure = exposureMap.get(toolCall.id);
+          const memoryDeliveries: readonly MemoryDelivery[] = (
+            exposureMap.get(toolCall.id) ?? []
+          ).map((exposure) => ({ ...exposure, messageContentHash: sha256Hex(formattedResult) }));
           const unlockedToolNames = unlockedToolNamesMap.get(toolCall.id);
-          const memoryDelivery: MemoryDelivery | undefined =
-            memoryExposure === undefined
-              ? undefined
-              : { ...memoryExposure, messageContentHash: sha256Hex(formattedResult) };
           state.currentMessages.push({
             role: "tool",
             name: toolCall.function.name,
             content: formattedResult,
             tool_call_id: toolCall.id,
-            ...(memoryDelivery !== undefined ? { memoryDelivery } : {}),
+            ...(memoryDeliveries.length > 0 ? { memoryDeliveries } : {}),
             ...(unlockedToolNames !== undefined ? { unlockedToolNames } : {}),
             ...(provenance?.kind === "external" ? { egressTainted: true as const } : {}),
           });
@@ -2047,6 +2046,15 @@ function runIteration(
       }
       if (memorySource !== undefined) {
         deps.admitMemorySource?.(memorySource);
+      }
+      if (queuedMessage.typed !== undefined && deps.recallMemories !== undefined) {
+        const recalledMemories = yield* deps.recallMemories(
+          queuedMessage.typed,
+          state.currentMessages,
+        );
+        if (recalledMemories.length > 0) {
+          queued.recalledMemories = recalledMemories;
+        }
       }
       state.currentMessages.push(queued);
       if (messageCarriesEgressTaint(queued)) {
@@ -2877,6 +2885,7 @@ export function executeAgentLoop(
           supportedAttachmentKinds,
           memoryOpportunities,
           admitMemorySource: runContext.admitMemorySource,
+          recallMemories: runContext.recallMemories,
           resolveUserInputAttachments: runContext.resolveUserInputAttachments,
           subagents,
         };

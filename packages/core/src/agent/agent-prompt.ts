@@ -13,10 +13,15 @@ import {
   PREFERENCES_HEADING,
   SITUATIONAL_PREFERENCES_HEADING,
   type ActivePreference,
-  type SituationalPreference,
 } from "@/core/memory/preference-line";
+import { formatTopicIndexLine, type SituationalRecallPlan } from "@/core/memory/recall";
 import type { AttachmentKind, MessageAttachment } from "@/core/types/attachment";
-import type { ChatMessage, ConversationMessages, MemorySource } from "@/core/types/message";
+import type {
+  ChatMessage,
+  ConversationMessages,
+  MemorySource,
+  RecalledMemory,
+} from "@/core/types/message";
 import { BoundedLruCache } from "@/core/utils/bounded-lru-cache";
 import { systemInfo } from "@/core/utils/system-info";
 import { renderMcpServerInstructions, type McpServerInstructions } from "./mcp-server-instructions";
@@ -141,12 +146,12 @@ export interface AgentPromptOptions {
    */
   readonly activePreferences?: readonly ActivePreference[];
   /**
-   * Every `when/<topic>/` entry in the agent's memory scopes, listed with the situation it
-   * applies to so the model can combine several of them for one task without having to look
-   * any up. The list is never truncated: an entry the model cannot see is an entry it cannot
-   * apply.
+   * `when/<topic>/` entries: every one with the situation it applies to, or, for a store too
+   * large to list, an index of its topics to search with `view_memory`.
    */
-  readonly situationalPreferences?: readonly SituationalPreference[];
+  readonly situationalMemory?: SituationalRecallPlan;
+  /** Entries matched to `userInput`, attached to its message rather than the system prompt. */
+  readonly recalledMemories?: readonly RecalledMemory[];
   /**
    * AGENTS.md files discovered for the working directory, outermost first.
    * Rendered verbatim into the system prompt so project conventions reach the
@@ -305,8 +310,8 @@ export class AgentPromptBuilder {
     if (options.activePreferences && options.activePreferences.length > 0) {
       hash.update(`activePreferences:${JSON.stringify(options.activePreferences)}`);
     }
-    if (options.situationalPreferences && options.situationalPreferences.length > 0) {
-      hash.update(`situationalPreferences:${JSON.stringify(options.situationalPreferences)}`);
+    if (options.situationalMemory !== undefined) {
+      hash.update(`situationalMemory:${JSON.stringify(options.situationalMemory)}`);
     }
     // Content, not just paths: editing an AGENTS.md must take effect on the
     // next turn rather than waiting for a process restart.
@@ -545,13 +550,32 @@ export class AgentPromptBuilder {
             });
           }
 
-          if (options.situationalPreferences && options.situationalPreferences.length > 0) {
+          const situationalMemory = options.situationalMemory;
+          if (situationalMemory?.kind === "inline" && situationalMemory.entries.length > 0) {
             live.push({
               id: "situational-preferences",
               content: [
                 SITUATIONAL_PREFERENCES_HEADING,
                 "How this user wants things done in particular situations. The parentheses name the situation each one applies to; apply every one that matches the task, and several can apply at once. The first bracketed tag is the memory scope each one came from; the trailing brackets hold its path for manage_memory.",
-                ...options.situationalPreferences.map(formatSituationalPreferenceLine),
+                ...situationalMemory.entries.map(formatSituationalPreferenceLine),
+              ].join("\n"),
+            });
+          }
+          if (
+            situationalMemory?.kind === "search" &&
+            options.toolNames?.includes(VIEW_MEMORY_TOOL_NAME) === true
+          ) {
+            live.push({
+              id: "memory-index",
+              content: [
+                "## Saved memory topics",
+                "Situations you hold saved notes about this user for, by scope, with the number of notes when there are several. Notes whose words match a user message arrive with it. When your task touches a listed topic whose notes you have not seen, call view_memory with that topic as the query before acting on it.",
+                ...situationalMemory.index.map(formatTopicIndexLine),
+                ...(situationalMemory.omittedTopicCount > 0
+                  ? [
+                      `${situationalMemory.omittedTopicCount} smaller topics are not listed; view_memory with a query finds them too.`,
+                    ]
+                  : []),
               ].join("\n"),
             });
           }
@@ -664,6 +688,9 @@ export class AgentPromptBuilder {
                 ? `${effectiveUserContent}\n\n${ingested.notes.join("\n")}`
                 : effectiveUserContent,
             ...(attachments.length > 0 ? { attachments } : {}),
+            ...(options.recalledMemories !== undefined && options.recalledMemories.length > 0
+              ? { recalledMemories: options.recalledMemories }
+              : {}),
             ...(options.pinInitialMessage === true ? { kind: "task" } : {}),
           });
         }

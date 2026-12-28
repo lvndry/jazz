@@ -10,6 +10,7 @@ import { z } from "zod";
 import { DEFAULT_MEMORY_SCOPE, SUGGEST_ONLY_MEMORY_AGENT_IDS } from "@/core/constants/memory";
 import { LoggerServiceTag, type LoggerService } from "@/core/interfaces/logger";
 import type {
+  MemoryEntryDocument,
   MemoryService,
   MemoryViewOutcome,
   MemoryWriteContext,
@@ -23,6 +24,12 @@ import {
   describeUnusableTopic,
 } from "@/core/memory/entry-path";
 import { formatLessonEntry } from "@/core/memory/lesson-entry";
+import {
+  formatPreferenceLine,
+  formatSituationalPreferenceLine,
+} from "@/core/memory/preference-line";
+import { shortenSummary } from "@/core/memory/recall";
+import { rankMemoryEntries } from "@/core/memory/search";
 import {
   MAX_ENTRY_QUOTES,
   MAX_SOURCE_QUOTE_CHARS,
@@ -38,7 +45,7 @@ import {
   type MemoryEntryIdentity,
 } from "@/core/memory/source-trust";
 import type { MemorySource } from "@/core/types/message";
-import type { ToolExecutionResult } from "@/core/types/tools";
+import type { ToolExecutionContext, ToolExecutionResult } from "@/core/types/tools";
 import { generateDiff, generateDiffWithMetadata } from "@/core/utils/diff";
 import { sha256Hex } from "@/core/utils/hash";
 import { formatByteSize } from "@/core/utils/string";
@@ -47,6 +54,7 @@ import {
   MANAGE_MEMORY_TOOL_NAME,
   PROPOSE_LESSON_TOOL_NAME,
   REVISE_MEMORY_TOOL_NAME,
+  VIEW_MEMORY_TOOL_NAME,
 } from "../memory-recall-log";
 import { defineTool, makeZodValidator } from "./base-tool";
 import { caughtToolFailure, toolLogFields } from "./tool-diagnostics";
@@ -92,8 +100,18 @@ function formatFileOutcome(outcome: Extract<MemoryViewOutcome, { kind: "file" }>
   return `Here's the content of ${outcome.displayPath} with line numbers:\n${numbered.join("\n")}${truncationNote}`;
 }
 
+/** Entries one search returns, and their rendered size, which must stay under the tool-result cut. */
+const MAX_SEARCH_RESULTS = 15;
+const MAX_SEARCH_RESULT_CHARS = 5_000;
+
 const viewMemoryParameters = z
   .object({
+    query: z
+      .string()
+      .optional()
+      .describe(
+        'Search every entry for these words, best match first. Name the situation and add synonyms, e.g. "text friend buddy tone".',
+      ),
     path: z
       .string()
       .default("")
@@ -109,18 +127,72 @@ const viewMemoryParameters = z
 
 type ViewMemoryArgs = z.infer<typeof viewMemoryParameters>;
 
+function formatSearchLine(entry: MemoryEntryDocument): string {
+  const shown = { ...entry, summary: shortenSummary(entry.summary) };
+  return entry.topic === undefined
+    ? `${formatPreferenceLine(shown)} [${entry.path}]`
+    : formatSituationalPreferenceLine({ ...shown, topic: entry.topic });
+}
+
+function searchMemory(
+  query: string,
+  context: ToolExecutionContext,
+): Effect.Effect<ToolExecutionResult, Error, MemoryToolDeps> {
+  return Effect.gen(function* () {
+    const memoryService = yield* MemoryServiceTag;
+    const logger = yield* LoggerServiceTag;
+    const documents = yield* memoryService.entryDocuments();
+    const matches = rankMemoryEntries(documents, query);
+    const shown: { readonly entry: MemoryEntryDocument; readonly line: string }[] = [];
+    let usedChars = 0;
+    for (const { entry } of matches.slice(0, MAX_SEARCH_RESULTS)) {
+      const line = formatSearchLine(entry);
+      if (usedChars + line.length > MAX_SEARCH_RESULT_CHARS) {
+        break;
+      }
+      usedChars += line.length;
+      shown.push({ entry, line });
+    }
+    yield* logger.debug("view_memory searched entries", {
+      ...toolLogFields(context),
+      entryCount: documents.length,
+      matchCount: matches.length,
+      shownCount: shown.length,
+    });
+    const heading =
+      shown.length === 0
+        ? "No saved memory matches these words. Other wording may match."
+        : `${shown.length} of ${matches.length} matching entries, best first:`;
+    return {
+      success: true,
+      result: {
+        formatted: [heading, ...shown.map(({ line }) => line)].join("\n"),
+        matchCount: matches.length,
+      },
+      memoryExposures: shown.map(({ entry }) => ({
+        path: entry.path,
+        shownContentHash: sha256Hex(shortenSummary(entry.summary)),
+        complete: false,
+      })),
+    } satisfies ToolExecutionResult;
+  });
+}
+
 export function createViewMemoryTool(): Tool<MemoryToolDeps> {
   return defineTool<MemoryToolDeps, ViewMemoryArgs>({
-    name: "view_memory",
+    name: VIEW_MEMORY_TOOL_NAME,
     disclosure: "private",
     description:
-      "Read the user's saved memory. Call with no path to list every scope and its files, then read only scopes relevant to the conversation. An empty scope means nothing is saved yet.",
+      "Read the user's saved memory: pass query to search it, path to read one entry or folder, or neither to list every scope. An empty scope means nothing is saved yet.",
     parameters: viewMemoryParameters,
     riskLevel: "read-only",
     hidden: false,
     validate: makeZodValidator(viewMemoryParameters),
     handler: (args, context) =>
       Effect.gen(function* () {
+        if (args.query !== undefined && args.query.trim().length > 0) {
+          return yield* searchMemory(args.query, context);
+        }
         const memoryService = yield* MemoryServiceTag;
         const outcome = yield* memoryService.view(args.path, args.view_range);
 
@@ -142,20 +214,25 @@ export function createViewMemoryTool(): Tool<MemoryToolDeps> {
           result: { formatted, outcome },
           ...(outcome.kind === "file"
             ? {
-                memoryExposure: {
-                  path: outcome.virtualPath,
-                  shownContentHash: sha256Hex(outcome.content),
-                  complete: !outcome.truncated && outcome.startLine === 1,
-                },
+                memoryExposures: [
+                  {
+                    path: outcome.virtualPath,
+                    shownContentHash: sha256Hex(outcome.content),
+                    complete: !outcome.truncated && outcome.startLine === 1,
+                  },
+                ],
               }
             : {}),
         } satisfies ToolExecutionResult;
-      }).pipe(Effect.catch((error) => caughtToolFailure("view_memory", context, error))),
+      }).pipe(Effect.catch((error) => caughtToolFailure(VIEW_MEMORY_TOOL_NAME, context, error))),
     createSummary: (result) => {
       if (!result.success) {
         return undefined;
       }
-      const data = result.result as { outcome: MemoryViewOutcome };
+      const data = result.result as { outcome: MemoryViewOutcome } | { matchCount: number };
+      if ("matchCount" in data) {
+        return `Found ${data.matchCount} saved note(s)`;
+      }
       if (data.outcome.kind === "directory") {
         return `Listed memory (${data.outcome.entries.length} item(s))`;
       }
@@ -193,6 +270,44 @@ const entryClaimParameters = {
     ),
 };
 
+/**
+ * When an entry applies, asked as its own question. Only `every_task` entries are always in the
+ * prompt, so a general rule filed under a situation is missed whenever the wording differs.
+ */
+const entryPlacementParameters = {
+  applies_to: z
+    .enum(["every_task", "situation"])
+    .describe(
+      "every_task: how to behave whatever the subject, such as reply length, tone, honesty, evidence, when to ask or act. situation: facts, tastes, projects, tools and habits that matter when their subject comes up.",
+    ),
+  topic: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      'For situation: the situation in words a future request would use, e.g. "writing-to-friends", "food" for favorite fruit. Reuse a listed topic when one fits.',
+    ),
+};
+
+type EntryPlacement =
+  | { readonly ok: true; readonly topic: string | undefined }
+  | { readonly ok: false; readonly error: string };
+
+/** The topic an entry is filed under, `undefined` for every task, or why it cannot be filed. */
+function resolveEntryPlacement(args: {
+  readonly applies_to: "every_task" | "situation";
+  readonly topic?: string | undefined;
+}): EntryPlacement {
+  if (args.applies_to === "every_task") {
+    return { ok: true, topic: undefined };
+  }
+  if (args.topic === undefined) {
+    return { ok: false, error: "Pass topic: the situation this entry applies to." };
+  }
+  const unusable = describeUnusableTopic(args.topic);
+  return unusable === undefined ? { ok: true, topic: args.topic } : { ok: false, error: unusable };
+}
+
 const createMemoryParameters = z.object({
   command: z.literal("create"),
   ...entryClaimParameters,
@@ -202,14 +317,7 @@ const createMemoryParameters = z.object({
     .describe(
       'A few words, e.g. "rendered output opening". Reusing a subject is refused and shows the entry to amend.',
     ),
-  topic: z
-    .string()
-    .min(1)
-    .describe(
-      'The situation this applies to, named in a few words, e.g. "writing-to-friends", "sending-email", "food" for favorite fruit. ' +
-        `"${ALWAYS_SEGMENT}" only for instructions affecting nearly every task, like "prefer concise replies". ` +
-        "The entry resurfaces wherever that situation comes up, so name the situation itself.",
-    ),
+  ...entryPlacementParameters,
   scope: z
     .string()
     .optional()
@@ -390,7 +498,7 @@ export function createManageMemoryTool(): Tool<MemoryToolDeps> {
         };
         const filedUnder =
           args.command === "create"
-            ? [args.fact, args.subject, args.topic]
+            ? [args.fact, args.subject, args.topic ?? ""]
             : args.command === "amend"
               ? [args.fact, args.path]
               : [];
@@ -433,17 +541,15 @@ export function createManageMemoryTool(): Tool<MemoryToolDeps> {
               if (unusable !== undefined) {
                 return yield* rejected(unusable);
               }
-              if (args.topic !== ALWAYS_SEGMENT) {
-                const unusableTopic = describeUnusableTopic(args.topic);
-                if (unusableTopic !== undefined) {
-                  return yield* rejected(unusableTopic);
-                }
+              const placement = resolveEntryPlacement(args);
+              if (!placement.ok) {
+                return yield* rejected(placement.error);
               }
               const scope = args.scope ?? DEFAULT_MEMORY_SCOPE;
               const targetPath = buildMemoryEntryPath({
                 scope,
                 subject: args.subject,
-                ...(args.topic !== ALWAYS_SEGMENT ? { topic: args.topic } : {}),
+                ...(placement.topic !== undefined ? { topic: placement.topic } : {}),
               });
               const claim = formatStoredUserClaim(args.fact, quotes);
               if (queuesForReview) {
@@ -588,13 +694,7 @@ const proposeLessonParameters = z
       .string()
       .min(1)
       .describe("What went wrong in this conversation that the rule prevents, in one sentence."),
-    topic: z
-      .string()
-      .min(1)
-      .describe(
-        'The situation the rule applies to, in a few words, e.g. "planning-a-new-project". ' +
-          `"${ALWAYS_SEGMENT}" only for rules that shape nearly every task.`,
-      ),
+    ...entryPlacementParameters,
     scope: z.string().optional().describe('Defaults to the shared "personal" scope.'),
   })
   .strict();
@@ -629,22 +729,20 @@ export function createProposeLessonTool(): Tool<MemoryToolDeps> {
             error: unusableSubject,
           } satisfies ToolExecutionResult;
         }
-        if (args.topic !== ALWAYS_SEGMENT) {
-          const unusableTopic = describeUnusableTopic(args.topic);
-          if (unusableTopic !== undefined) {
-            return {
-              success: false,
-              result: null,
-              error: unusableTopic,
-            } satisfies ToolExecutionResult;
-          }
+        const placement = resolveEntryPlacement(args);
+        if (!placement.ok) {
+          return {
+            success: false,
+            result: null,
+            error: placement.error,
+          } satisfies ToolExecutionResult;
         }
         const memoryService = yield* MemoryServiceTag;
         const outcome = yield* memoryService.proposeLesson({
           subject: args.subject,
           rule: args.rule,
           mistake: args.mistake,
-          topic: args.topic,
+          topic: placement.topic ?? ALWAYS_SEGMENT,
           scope: args.scope ?? DEFAULT_MEMORY_SCOPE,
           proposedBy: context.agentId,
           ...(context.conversationId !== undefined

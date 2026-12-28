@@ -33,6 +33,12 @@ export interface MemoryEntrySummary {
   readonly summary: string;
 }
 
+/** An entry with its text, for searching. */
+export interface MemoryEntryDocument extends MemoryEntrySummary {
+  /** Everything after the summary line: the user's quoted words. */
+  readonly body: string;
+}
+
 /** A scope-eligible entry captured before a model request, whether or not it is ever shown. */
 export interface MemoryEntrySnapshot extends MemoryEntrySummary {
   readonly entryId: string;
@@ -129,16 +135,9 @@ export interface MemoryService {
     viewRange?: readonly [number, number],
   ) => Effect.Effect<MemoryViewOutcome, Error, FileSystem.FileSystem>;
 
-  /** All files under `always/` in every scope on disk. */
-  readonly standingEntries: () => Effect.Effect<
-    readonly MemoryEntrySummary[],
-    Error,
-    FileSystem.FileSystem
-  >;
-
-  /** All files under `when/<topic>/` in every scope on disk. */
-  readonly conditionalEntries: () => Effect.Effect<
-    readonly MemoryEntrySummary[],
+  /** All files under `always/` and `when/<topic>/` in every scope on disk, with their text. */
+  readonly entryDocuments: () => Effect.Effect<
+    readonly MemoryEntryDocument[],
     Error,
     FileSystem.FileSystem
   >;

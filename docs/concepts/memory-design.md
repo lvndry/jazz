@@ -68,8 +68,8 @@ available to all of them.
 ## Pay for context only where it applies
 
 An entry under `always/` shapes nearly every task, so it is injected on every turn. An entry
-under `when/<topic>/` applies to a kind of task and is read when the agent looks it up. That
-split keeps the standing instructions short without losing the specific ones.
+under `when/<topic>/` applies to a kind of task: past a small store, it is shown when your message matches it or the
+agent searches for it. That split keeps the standing instructions short without losing the specific ones.
 
 ## Memory is files you can read, edit, and delete
 

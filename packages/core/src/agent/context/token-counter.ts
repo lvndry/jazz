@@ -35,6 +35,7 @@
  * nothing.
  */
 
+import { contentWithRecalledMemories } from "@/core/memory/recall";
 import { describeAttachment, inlineAttachmentMessageIndices } from "@/core/types/attachment";
 import type { ChatMessage } from "@/core/types/message";
 import {
@@ -419,8 +420,9 @@ export class TokenCounter {
     }
 
     let tokens = MESSAGE_BASE_OVERHEAD;
-    if (msg.content) {
-      tokens += this.countText(msg.content, hint);
+    const content = contentWithRecalledMemories(msg);
+    if (content) {
+      tokens += this.countText(content, hint);
     }
     if (msg.tool_calls && msg.tool_calls.length > 0) {
       tokens += this.countText(JSON.stringify(msg.tool_calls), hint);

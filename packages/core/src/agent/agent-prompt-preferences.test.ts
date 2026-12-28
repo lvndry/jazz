@@ -78,20 +78,23 @@ describe("situational preferences in the system prompt", () => {
   test("renders each entry with its scope and the situation it applies to", () => {
     const result = build(new AgentPromptBuilder(), {
       ...BASE_OPTIONS,
-      situationalPreferences: [
-        {
-          scope: "personal",
-          topic: "writing-to-friends",
-          summary: "open with a joke",
-          path: "personal/when/writing-to-friends/joke.md",
-        },
-        {
-          scope: "personal",
-          topic: "sending-email",
-          summary: "end with my signature",
-          path: "personal/when/sending-email/signature.md",
-        },
-      ],
+      situationalMemory: {
+        kind: "inline",
+        entries: [
+          {
+            scope: "personal",
+            topic: "writing-to-friends",
+            summary: "open with a joke",
+            path: "personal/when/writing-to-friends/joke.md",
+          },
+          {
+            scope: "personal",
+            topic: "sending-email",
+            summary: "end with my signature",
+            path: "personal/when/sending-email/signature.md",
+          },
+        ],
+      },
     });
 
     expect(result).toContain("## Situational preferences");
@@ -111,11 +114,36 @@ describe("situational preferences in the system prompt", () => {
       path: `personal/when/topic-${index}/rule.md`,
     }));
 
-    const result = build(new AgentPromptBuilder(), { ...BASE_OPTIONS, situationalPreferences });
+    const result = build(new AgentPromptBuilder(), {
+      ...BASE_OPTIONS,
+      situationalMemory: { kind: "inline", entries: situationalPreferences },
+    });
 
     for (const { topic, summary, path } of situationalPreferences) {
       expect(result).toContain(`(${topic.replace("-", " ")}) ${summary} [${path}]`);
     }
+  });
+
+  test("lists topics instead of entries when the store is searched", () => {
+    const situationalMemory = {
+      kind: "search",
+      index: [{ scope: "personal", topics: [{ topic: "sending-email", entryCount: 3 }] }],
+      omittedTopicCount: 0,
+    } as const;
+
+    const searchable = build(new AgentPromptBuilder(), {
+      ...BASE_OPTIONS,
+      toolNames: ["view_memory"],
+      situationalMemory,
+    });
+    const withoutSearch = build(new AgentPromptBuilder(), {
+      ...BASE_OPTIONS,
+      toolNames: [],
+      situationalMemory,
+    });
+
+    expect(searchable).toContain("- [personal] sending email (3)");
+    expect(withoutSearch).not.toContain("sending email");
   });
 
   test("a changed situation invalidates the cached prompt", () => {
@@ -123,25 +151,31 @@ describe("situational preferences in the system prompt", () => {
 
     const before = build(builder, {
       ...BASE_OPTIONS,
-      situationalPreferences: [
-        {
-          scope: "personal",
-          topic: "food",
-          summary: "no cilantro",
-          path: "personal/when/food/a.md",
-        },
-      ],
+      situationalMemory: {
+        kind: "inline",
+        entries: [
+          {
+            scope: "personal",
+            topic: "food",
+            summary: "no cilantro",
+            path: "personal/when/food/a.md",
+          },
+        ],
+      },
     });
     const after = build(builder, {
       ...BASE_OPTIONS,
-      situationalPreferences: [
-        {
-          scope: "personal",
-          topic: "cooking",
-          summary: "no cilantro",
-          path: "personal/when/cooking/a.md",
-        },
-      ],
+      situationalMemory: {
+        kind: "inline",
+        entries: [
+          {
+            scope: "personal",
+            topic: "cooking",
+            summary: "no cilantro",
+            path: "personal/when/cooking/a.md",
+          },
+        ],
+      },
     });
 
     expect(before).toContain("(food)");

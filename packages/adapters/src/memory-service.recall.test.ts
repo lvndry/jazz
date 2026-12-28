@@ -37,24 +37,35 @@ function makeService(): MemoryServiceImpl {
 }
 const writeContext = { agentId: "agent-1" } as const;
 
+async function standingEntries(service: MemoryServiceImpl) {
+  const documents = await runEffect(service.entryDocuments());
+  return documents.filter(({ topic }) => topic === undefined);
+}
+
+async function conditionalEntries(service: MemoryServiceImpl) {
+  const documents = await runEffect(service.entryDocuments());
+  return documents.filter(({ topic }) => topic !== undefined);
+}
+
 function writeByHand(relativePath: string, content: string) {
   const absolute = path.join(tmpDir, "personal", relativePath);
   fs.mkdirSync(path.dirname(absolute), { recursive: true });
   fs.writeFileSync(absolute, content);
 }
 
-describe("standingEntries", () => {
+describe("entryDocuments", () => {
   test("returns always/ entries", async () => {
     const service = makeService();
     await runEffect(
       service.create("personal/always/auto-open.md", "auto-open the render", writeContext),
     );
-    expect(await runEffect(service.standingEntries())).toEqual([
+    expect(await standingEntries(service)).toEqual([
       {
         path: "personal/always/auto-open.md",
         scope: "personal",
         topic: undefined,
         summary: "auto-open the render",
+        body: "",
       },
     ]);
   });
@@ -64,7 +75,7 @@ describe("standingEntries", () => {
     await runEffect(
       service.create("personal/when/moodboard/scale.md", "artboards scale", writeContext),
     );
-    expect(await runEffect(service.standingEntries())).toEqual([]);
+    expect(await standingEntries(service)).toEqual([]);
   });
 
   test("ignores topic entries even when always/ entries also exist", async () => {
@@ -73,19 +84,20 @@ describe("standingEntries", () => {
     for (const topic of ["moodboard", "invoicing", "travel"]) {
       writeByHand(`when/${topic}/x.md`, `${topic} entry`);
     }
-    const entries = await runEffect(service.standingEntries());
+    const entries = await standingEntries(service);
     expect(entries.map((entry) => entry.summary)).toEqual(["always"]);
   });
 
   test("an entry created by hand is returned", async () => {
     const service = makeService();
     writeByHand("always/by-hand.md", "written in an editor\nmore detail\n");
-    expect(await runEffect(service.standingEntries())).toEqual([
+    expect(await standingEntries(service)).toEqual([
       {
         path: "personal/always/by-hand.md",
         scope: "personal",
         topic: undefined,
         summary: "written in an editor",
+        body: "more detail",
       },
     ]);
   });
@@ -94,7 +106,7 @@ describe("standingEntries", () => {
     const service = makeService();
     await runEffect(service.create("personal/always/gone.md", "temporary", writeContext));
     fs.rmSync(path.join(tmpDir, "personal", "always", "gone.md"));
-    expect(await runEffect(service.standingEntries())).toEqual([]);
+    expect(await standingEntries(service)).toEqual([]);
   });
 
   test("does not inject files reached through memory symlinks", async () => {
@@ -104,28 +116,26 @@ describe("standingEntries", () => {
     fs.mkdirSync(path.join(tmpDir, "personal", "always"), { recursive: true });
     fs.symlinkSync(outsideFile, path.join(tmpDir, "personal", "always", "linked.md"));
 
-    expect(await runEffect(service.standingEntries())).toEqual([]);
+    expect(await standingEntries(service)).toEqual([]);
   });
 
   test("survives a corrupt sidecar", async () => {
     const service = makeService();
     await runEffect(service.create("personal/always/a.md", "still here", writeContext));
     fs.writeFileSync(path.join(tmpDir, "personal", ".provenance.json"), "{not json");
-    expect((await runEffect(service.standingEntries())).map((entry) => entry.summary)).toEqual([
-      "still here",
-    ]);
+    expect((await standingEntries(service)).map((entry) => entry.summary)).toEqual(["still here"]);
   });
 
   test("skips an entry with no readable first line", async () => {
     const service = makeService();
     writeByHand("always/blank.md", "   \n\n");
-    expect(await runEffect(service.standingEntries())).toEqual([]);
+    expect(await standingEntries(service)).toEqual([]);
   });
 
   test("takes the first non-empty line as the summary", async () => {
     const service = makeService();
     writeByHand("always/headed.md", "\n# Auto-open renders\n\nlonger explanation\n");
-    expect((await runEffect(service.standingEntries())).map((entry) => entry.summary)).toEqual([
+    expect((await standingEntries(service)).map((entry) => entry.summary)).toEqual([
       "Auto-open renders",
     ]);
   });
@@ -134,7 +144,7 @@ describe("standingEntries", () => {
     const service = makeService();
     writeByHand("always/z-last.md", "last");
     writeByHand("always/a-first.md", "first");
-    const summaries = (await runEffect(service.standingEntries())).map((entry) => entry.summary);
+    const summaries = (await standingEntries(service)).map((entry) => entry.summary);
     expect(summaries).toEqual(["first", "last"]);
   });
 
@@ -143,7 +153,7 @@ describe("standingEntries", () => {
     fs.mkdirSync(path.join(tmpDir, "work", "always"), { recursive: true });
     fs.writeFileSync(path.join(tmpDir, "work", "always", "note.md"), "work note");
     writeByHand("always/home.md", "home note");
-    const entries = await runEffect(service.standingEntries());
+    const entries = await standingEntries(service);
     expect(entries.map((entry) => entry.summary)).toEqual(["home note", "work note"]);
   });
 
@@ -152,12 +162,13 @@ describe("standingEntries", () => {
     await runEffect(
       service.create("personal/when/colleagues/tone.md", "Be professional", writeContext),
     );
-    expect(await runEffect(service.conditionalEntries())).toEqual([
+    expect(await conditionalEntries(service)).toEqual([
       {
         path: "personal/when/colleagues/tone.md",
         scope: "personal",
         topic: "colleagues",
         summary: "Be professional",
+        body: "",
       },
     ]);
   });
@@ -170,7 +181,7 @@ describe("standingEntries", () => {
     fs.mkdirSync(path.join(tmpDir, "personal", "when"), { recursive: true });
     fs.symlinkSync(outsideTopic, path.join(tmpDir, "personal", "when", "food"));
 
-    expect(await runEffect(service.conditionalEntries())).toEqual([]);
+    expect(await conditionalEntries(service)).toEqual([]);
   });
 });
 

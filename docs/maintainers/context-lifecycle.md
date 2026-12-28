@@ -133,6 +133,20 @@ estimate.
 
 ---
 
+### Saved memory reaches a run two ways
+
+`resolveRunMemory` reads every entry at the start of a run. `always/` entries go in the system
+prompt. `planSituationalRecall` lists `when/` entries there too while they fit
+`MAX_INLINE_SITUATIONAL_CHARS`; past that the prompt holds a topic index, and `recallForMessage`
+picks the entries matching the user's message (BM25, `memory/search.ts`). Messages delivered
+mid-run are matched the same way.
+
+Matches are stored on the user message as `recalledMemories`, not in its `content`, so transcripts,
+titles and memory quotes see only typed words. `contentWithRecalledMemories` renders them when the
+request is built and when tokens are counted. An entry already attached to a message in the
+conversation is not attached again unless it was edited; once compaction drops that message, it can be. The debug log
+`Resolved memory for a user message` records the plan, counts and duration.
+
 ### Memory observations at the request boundary
 
 The runner snapshots every file in the agent's allowed memory scopes once per run, reading each
@@ -143,7 +157,8 @@ failing the others. The store assigns an ID on first snapshot and hashes the cur
 
 Pending receipts are written in a fiber forked beside the provider call, so they add no latency to
 the request; the loop joins it once the provider responds and completes the receipts. Exposure
-comes from the rendered standing line, or from the `memoryExposure` a successful `view_memory`
+comes from an entry's rendered line in the system prompt or beside a user message
+(`recalledMemories`), or from the `memoryExposures` a successful `view_memory`
 call declares, keyed by canonical path and counted only while that exact tool message remains in
 the request. Directory listings, cleared or edited results, and merely selected candidates have no
 exposure. A failed provider call leaves receipts pending, so a crash cannot look like a success.

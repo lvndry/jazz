@@ -40,7 +40,13 @@ import {
   type ToolRegistry,
   type ToolRequirements,
 } from "@/core/interfaces/tool-registry";
-import type { ActivePreference, SituationalPreference } from "@/core/memory/preference-line";
+import type { ActivePreference } from "@/core/memory/preference-line";
+import {
+  planSituationalRecall,
+  recalledEntryLines,
+  recallForMessage,
+  type SituationalRecallPlan,
+} from "@/core/memory/recall";
 import { collectMemorySources } from "@/core/memory/source-trust";
 import { resolveDisplayConfig } from "@/core/presentation/display-config";
 import { resolveConfinementMode } from "@/core/sandbox/confine";
@@ -59,7 +65,7 @@ import type { RunOrigin } from "@/core/spend/sources";
 import type { AttachmentKind } from "@/core/types/attachment";
 import type { AppConfig, LLMConfig } from "@/core/types/config";
 import { LLMRateLimitError } from "@/core/types/errors";
-import type { ChatMessage, MemorySource } from "@/core/types/message";
+import type { ChatMessage, MemorySource, RecalledMemory } from "@/core/types/message";
 import type { DisplayConfig } from "@/core/types/output";
 import {
   DEFAULT_PLUGIN_HOOK_TIMEOUT_MS,
@@ -161,64 +167,61 @@ import { normalizeToolConfig } from "./utils/tool-config";
  * text-only. The known cost is locally-served models: ollama and llama.cpp are largely absent
  * from the catalog, so a capable local VLM reads as text-only here.
  */
-/**
- * Whether this agent's model produces media of any kind.
- *
- * Unknown models count as "cannot", matching every other capability check here: the consequence
- * of guessing wrong is an agent that promises an image it cannot make.
- */
-/** The memory entries injected into the system prompt: standing ones and situational ones. */
-interface InjectedPreferences {
+/** The saved memory a run starts with. */
+export interface RunMemory {
+  /** Entries in force on every task (`always/`), always listed in the system prompt. */
   readonly standing: readonly ActivePreference[];
-  readonly situational: readonly SituationalPreference[];
+  /** Entries for particular situations: all of them in a small store, a topic index in a larger one. */
+  readonly situational: SituationalRecallPlan;
+  /** Entries matching the message this run answers; empty when `situational` lists everything. */
+  readonly recalled: readonly RecalledMemory[];
 }
 
-const NO_INJECTED_PREFERENCES: InjectedPreferences = { standing: [], situational: [] };
+const NO_RUN_MEMORY: RunMemory = {
+  standing: [],
+  situational: { kind: "inline", entries: [] },
+  recalled: [],
+};
 
 /**
- * Reads every entry the model should see without asking: the ones that apply to every turn
- * (`always/`) and the ones that apply to a kind of task (`when/<topic>/`).
+ * Reads the memory the model should see without asking. Recall that depends on the model
+ * choosing to spend a tool call is recall it will sometimes skip, so the host matches entries to
+ * the user's message itself; `view_memory` covers needs that appear later in the task.
  *
- * Injected rather than looked up: recall that depends on the model choosing to
- * spend a tool call is recall it will sometimes skip, and a preference the user
- * already stated is not something they should have to restate. Situational entries
- * carry the situation they apply to so the model can combine several for one task.
- * Nothing is truncated; the entries are one thought each and the user wrote them
- * down on purpose.
- *
- * Memory is optional — an agent configured without it still runs — and a failure
- * to read degrades to injecting nothing rather than failing the run.
+ * Memory is optional, and a failure to read degrades to running without it rather than failing
+ * the run.
  */
-export function resolveInjectedPreferences(
+export function resolveRunMemory(
   logger: LoggerService,
-): Effect.Effect<InjectedPreferences, never, FileSystem.FileSystem> {
+  message: { readonly text: string | undefined; readonly alreadyRecalled: ReadonlySet<string> },
+): Effect.Effect<RunMemory, never, FileSystem.FileSystem> {
   return Effect.gen(function* () {
     const memoryServiceOption = yield* Effect.serviceOption(MemoryServiceTag);
     if (Option.isNone(memoryServiceOption)) {
-      yield* logger.debug("No memory service in context; skipping memory injection");
-      return NO_INJECTED_PREFERENCES;
+      yield* logger.debug("No memory service in context; running without memory");
+      return NO_RUN_MEMORY;
     }
-    const memoryService = memoryServiceOption.value;
     return yield* Effect.gen(function* () {
-      const standingEntries = yield* memoryService.standingEntries();
-      const conditionalEntries = yield* memoryService.conditionalEntries();
+      const startedAt = performance.now();
+      const documents = yield* memoryServiceOption.value.entryDocuments();
+      const situational = planSituationalRecall(documents);
+      const recalled =
+        situational.kind === "search" && message.text !== undefined
+          ? recallForMessage(documents, message.text, message.alreadyRecalled)
+          : [];
+      yield* logger.debug("Resolved memory for a user message", {
+        entryCount: documents.length,
+        plan: situational.kind,
+        recalledCount: recalled.length,
+        alreadyRecalledCount: message.alreadyRecalled.size,
+        durationMs: Math.round(performance.now() - startedAt),
+      });
       return {
-        standing: standingEntries.map((entry) => ({
-          scope: entry.scope,
-          summary: entry.summary,
-        })),
-        situational: conditionalEntries.flatMap((entry) =>
-          entry.topic === undefined
-            ? []
-            : [
-                {
-                  scope: entry.scope,
-                  topic: entry.topic,
-                  summary: entry.summary,
-                  path: entry.path,
-                },
-              ],
-        ),
+        standing: documents
+          .filter(({ topic }) => topic === undefined)
+          .map(({ scope, summary }) => ({ scope, summary })),
+        situational,
+        recalled,
       };
     }).pipe(
       Effect.catch((error) =>
@@ -226,12 +229,18 @@ export function resolveInjectedPreferences(
           .warn("Failed to read memory; running without it", {
             errorCategory: telemetryErrorCategory(error),
           })
-          .pipe(Effect.as(NO_INJECTED_PREFERENCES)),
+          .pipe(Effect.as(NO_RUN_MEMORY)),
       ),
     );
   });
 }
 
+/**
+ * Whether this agent's model produces media of any kind.
+ *
+ * Unknown models count as "cannot", matching every other capability check here: the consequence
+ * of guessing wrong is an agent that promises an image it cannot make.
+ */
 function resolveCanGenerateMedia(
   agent: AgentRunnerOptions["agent"],
 ): Effect.Effect<boolean, never> {
@@ -998,9 +1007,12 @@ function initializeAgentRun(
     // text-only agent can point the user at one that can, instead of dead-ending.
     const canGenerateMedia = yield* resolveCanGenerateMedia(agent);
     const attachmentsAreLocal = isLocalServerProvider(agent.config.llm.provider);
-    const injectedPreferences = boundary.injectsPreferences
-      ? yield* resolveInjectedPreferences(logger)
-      : NO_INJECTED_PREFERENCES;
+    const runMemory = boundary.injectsPreferences
+      ? yield* resolveRunMemory(logger, {
+          text: options.isResume === true ? undefined : userInput,
+          alreadyRecalled: recalledEntryLines(history),
+        })
+      : NO_RUN_MEMORY;
     const memoryServiceForReceipts = yield* Effect.serviceOption(MemoryServiceTag);
     const memoryOpportunities = Option.isSome(memoryServiceForReceipts)
       ? createMemoryOpportunityRecorder({
@@ -1046,12 +1058,9 @@ function initializeAgentRun(
         ...(unlistedDeferredToolSummaries.length > 0 && {
           deferredTools: unlistedDeferredToolSummaries,
         }),
-        ...(injectedPreferences.standing.length > 0 && {
-          activePreferences: injectedPreferences.standing,
-        }),
-        ...(injectedPreferences.situational.length > 0 && {
-          situationalPreferences: injectedPreferences.situational,
-        }),
+        ...(runMemory.standing.length > 0 && { activePreferences: runMemory.standing }),
+        situationalMemory: runMemory.situational,
+        recalledMemories: runMemory.recalled,
         ...(attachmentWorkingDirectory !== undefined && {
           workingDirectory: attachmentWorkingDirectory,
         }),
@@ -1217,6 +1226,15 @@ function initializeAgentRun(
       admitMemorySource: (source: MemorySource) => {
         memorySources.push(source);
       },
+      ...(boundary.injectsPreferences
+        ? {
+            recallMemories: (text: string, conversation: readonly ChatMessage[]) =>
+              resolveRunMemory(logger, {
+                text,
+                alreadyRecalled: recalledEntryLines(conversation),
+              }).pipe(Effect.map(({ recalled }) => recalled)),
+          }
+        : {}),
       ...(ingestsAttachments
         ? {
             resolveUserInputAttachments: (userInput: string) =>

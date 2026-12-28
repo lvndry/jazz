@@ -126,7 +126,7 @@ describe("memory opportunity receipts", () => {
         name: "view_memory",
         tool_call_id: "call-1",
         content: toolContent,
-        memoryDelivery: deliveryOf(conditional, toolContent),
+        memoryDeliveries: [deliveryOf(conditional, toolContent)],
       },
     ];
     const tickets = await run(
@@ -179,13 +179,13 @@ describe("memory opportunity receipts", () => {
         name: "view_memory",
         content: "[cleared]",
         cleared: true,
-        memoryDelivery: deliveryOf(entry, "[cleared]"),
+        memoryDeliveries: [deliveryOf(entry, "[cleared]")],
       },
       {
         role: "tool",
         name: "view_memory",
         content: "edited after delivery",
-        memoryDelivery: deliveryOf(entry, "original bytes"),
+        memoryDeliveries: [deliveryOf(entry, "original bytes")],
       },
     ];
     const request: MemoryOpportunityRequest = {

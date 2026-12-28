@@ -37,7 +37,7 @@ import {
 } from "@jazz/core/interfaces/memory-provenance";
 import type {
   MemoryDirectoryEntry,
-  MemoryEntrySummary,
+  MemoryEntryDocument,
   MemoryEntrySnapshot,
   MemoryMutationOutcome,
   MemoryService,
@@ -494,6 +494,13 @@ function readEntrySummary(
   );
 }
 
+/** The text after the summary line. */
+function entryBody(content: string): string {
+  const trimmed = content.trimStart();
+  const firstLineEnd = trimmed.indexOf("\n");
+  return firstLineEnd === -1 ? "" : trimmed.slice(firstLineEnd + 1).trim();
+}
+
 /** An entry file found by walking a scope, before anything is read from it. */
 interface MemoryEntryFile {
   /** Scope-qualified path, as the memory tools address it. */
@@ -570,19 +577,23 @@ function conditionalEntryFiles(
   });
 }
 
-function summarizeEntryFiles(
+/** The readable, non-empty files as documents. */
+function readEntryDocuments(
   fs: FileSystem.FileSystem,
   files: readonly MemoryEntryFile[],
-): Effect.Effect<readonly MemoryEntrySummary[], never> {
+): Effect.Effect<readonly MemoryEntryDocument[], never> {
   return Effect.gen(function* () {
-    const entries: MemoryEntrySummary[] = [];
-    for (const file of files) {
-      const summary = yield* readEntrySummary(fs, file.filePath);
+    const documents: MemoryEntryDocument[] = [];
+    for (const { path: entryPath, scope, topic, filePath } of files) {
+      const content = yield* fs
+        .readFileString(filePath)
+        .pipe(Effect.catch(() => Effect.succeed("")));
+      const summary = entrySummary(content);
       if (summary !== undefined) {
-        entries.push({ path: file.path, scope: file.scope, topic: file.topic, summary });
+        documents.push({ path: entryPath, scope, topic, summary, body: entryBody(content) });
       }
     }
-    return entries;
+    return documents;
   });
 }
 
@@ -1134,27 +1145,24 @@ export class MemoryServiceImpl implements MemoryService {
       }.bind(this),
     );
 
-  readonly conditionalEntries: MemoryService["conditionalEntries"] = () =>
-    this.summarizeAllScopes(conditionalEntryFiles);
-
-  readonly standingEntries: MemoryService["standingEntries"] = () =>
-    this.summarizeAllScopes(standingEntryFiles);
-
-  private summarizeAllScopes(
-    listFiles: typeof standingEntryFiles,
-  ): Effect.Effect<readonly MemoryEntrySummary[], Error, FileSystem.FileSystem> {
+  readonly entryDocuments: MemoryService["entryDocuments"] = () => {
     const baseMemoryDirectory = this.baseMemoryDirectory;
     return Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const scopes = yield* discoverScopes(fs, baseMemoryDirectory);
-      const entries: MemoryEntrySummary[] = [];
+      const documents: MemoryEntryDocument[] = [];
       for (const scope of scopes) {
-        const files = yield* listFiles(fs, scope, path.join(baseMemoryDirectory, scope));
-        entries.push(...(yield* summarizeEntryFiles(fs, files)));
+        const scopeRoot = path.join(baseMemoryDirectory, scope);
+        const files = [
+          ...(yield* standingEntryFiles(fs, scope, scopeRoot)),
+          ...(yield* conditionalEntryFiles(fs, scope, scopeRoot)),
+        ];
+        documents.push(...(yield* readEntryDocuments(fs, files)));
       }
-      return entries;
+      return documents;
     });
-  }
+  };
+
   readonly provenance: MemoryService["provenance"] = (virtualPath) =>
     Effect.gen(
       function* (this: MemoryServiceImpl) {

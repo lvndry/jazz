@@ -686,6 +686,12 @@ describe("executeAgentLoop", () => {
     let queued: { content: string; typed: string } | undefined;
     const seenByModel: ChatMessage[] = [];
     const admitted: MemorySource[] = [];
+    const recalledDiet = {
+      scope: "personal",
+      topic: "food",
+      summary: "Avoids gluten.",
+      path: "personal/when/food/gluten.md",
+    };
     ToolExecutor.executeToolCalls = mock(() => {
       queued = { content: "I'm vegetarian", typed: "I'm vegetarian" };
       return Effect.succeed([
@@ -738,6 +744,8 @@ describe("executeAgentLoop", () => {
             admitMemorySource: (source) => {
               admitted.push(source);
             },
+            recallMemories: (text) =>
+              Effect.succeed(text === "I'm vegetarian" ? [recalledDiet] : []),
           }),
           displayConfig,
           strategy,
@@ -751,6 +759,10 @@ describe("executeAgentLoop", () => {
       expect(admitted[0]?.text).toBe("I'm vegetarian");
       expect(delivered?.memorySource).toEqual(admitted[0]);
       expect(String(delivered?.content)).toBe("I'm vegetarian");
+      expect(delivered?.recalledMemories).toEqual([recalledDiet]);
+      expect(
+        seenByModel.find((message) => message.content === "I'm vegetarian")?.recalledMemories,
+      ).toEqual([recalledDiet]);
     } finally {
       ToolExecutor.executeToolCalls = originalExecute;
     }
