@@ -40,6 +40,7 @@ flowchart TB
         A3["OrcaRouter"]
         A4["Refuseless"]
         A5["TrustedRouter"]
+        A6["Hopscotch"]
     end
 
     subgraph local["Local: no API key"]
