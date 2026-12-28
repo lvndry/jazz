@@ -42,6 +42,7 @@ const PROVIDER_ORIGINS: Partial<Record<ProviderName, string>> = {
   orcarouter: "https://api.orcarouter.ai",
   refuseless: "https://api.refuseless.com",
   togetherai: "https://api.together.xyz",
+  trustedrouter: "https://api.trustedrouter.com",
 };
 
 export interface RemoteHostProbe {

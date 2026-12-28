@@ -77,32 +77,33 @@ A provider key in the environment overrides a stored global key. An agent-specif
 `config.llm.apiKeys` override takes precedence over both. See
 [Model providers](./providers.md#store-credentials) for the order Jazz checks.
 
-| Provider     | Key variable                                        |
-| ------------ | --------------------------------------------------- |
-| `ai_gateway` | `AI_GATEWAY_API_KEY`                                |
-| `alibaba`    | `ALIBABA_API_KEY`                                   |
-| `anthropic`  | `ANTHROPIC_API_KEY` (and `ANTHROPIC_WORKSPACE_ID`)  |
-| `cerebras`   | `CEREBRAS_API_KEY`                                  |
-| `deepseek`   | `DEEPSEEK_API_KEY`                                  |
-| `fireworks`  | `FIREWORKS_API_KEY`                                 |
-| `gemini`     | `GOOGLE_GENERATIVE_AI_API_KEY`, or `GEMINI_API_KEY` |
-| `groq`       | `GROQ_API_KEY`                                      |
-| `llamacpp`   | `LLAMACPP_API_KEY`                                  |
-| `minimax`    | `MINIMAX_API_KEY`                                   |
-| `mistral`    | `MISTRAL_API_KEY`                                   |
-| `moonshotai` | `MOONSHOT_API_KEY`                                  |
-| `nodecode`   | `NODECODE_API_KEY`                                  |
-| `nvidia`     | `NVIDIA_API_KEY`, or `NIM_API_KEY`                  |
-| `ollama`     | `OLLAMA_API_KEY` (Ollama Cloud models)              |
-| `openai`     | `OPENAI_API_KEY`                                    |
-| `openrouter` | `OPENROUTER_API_KEY`                                |
-| `orcarouter` | `ORCAROUTER_API_KEY`                                |
-| `refuseless` | `REFUSELESS_API_KEY`                                |
-| `sglang`     | `SGLANG_API_KEY`                                    |
-| `togetherai` | `TOGETHER_AI_API_KEY`                               |
-| `vllm`       | `VLLM_API_KEY`                                      |
-| `xai`        | `XAI_API_KEY`                                       |
-| `zhipuai`    | `ZHIPU_API_KEY`                                     |
+| Provider        | Key variable                                        |
+| --------------- | --------------------------------------------------- |
+| `ai_gateway`    | `AI_GATEWAY_API_KEY`                                |
+| `alibaba`       | `ALIBABA_API_KEY`                                   |
+| `anthropic`     | `ANTHROPIC_API_KEY` (and `ANTHROPIC_WORKSPACE_ID`)  |
+| `cerebras`      | `CEREBRAS_API_KEY`                                  |
+| `deepseek`      | `DEEPSEEK_API_KEY`                                  |
+| `fireworks`     | `FIREWORKS_API_KEY`                                 |
+| `gemini`        | `GOOGLE_GENERATIVE_AI_API_KEY`, or `GEMINI_API_KEY` |
+| `groq`          | `GROQ_API_KEY`                                      |
+| `llamacpp`      | `LLAMACPP_API_KEY`                                  |
+| `minimax`       | `MINIMAX_API_KEY`                                   |
+| `mistral`       | `MISTRAL_API_KEY`                                   |
+| `moonshotai`    | `MOONSHOT_API_KEY`                                  |
+| `nodecode`      | `NODECODE_API_KEY`                                  |
+| `nvidia`        | `NVIDIA_API_KEY`, or `NIM_API_KEY`                  |
+| `ollama`        | `OLLAMA_API_KEY` (Ollama Cloud models)              |
+| `openai`        | `OPENAI_API_KEY`                                    |
+| `openrouter`    | `OPENROUTER_API_KEY`                                |
+| `orcarouter`    | `ORCAROUTER_API_KEY`                                |
+| `refuseless`    | `REFUSELESS_API_KEY`                                |
+| `sglang`        | `SGLANG_API_KEY`                                    |
+| `togetherai`    | `TOGETHER_AI_API_KEY`                               |
+| `trustedrouter` | `TRUSTEDROUTER_API_KEY`                             |
+| `vllm`          | `VLLM_API_KEY`                                      |
+| `xai`           | `XAI_API_KEY`                                       |
+| `zhipuai`       | `ZHIPU_API_KEY`                                     |
 
 `chatgpt` has no key variable: sign in from `/settings` → **Model providers** in
 the `jazz` home screen. `claude_code` has none either: it uses your own signed-in

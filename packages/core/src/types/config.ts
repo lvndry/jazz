@@ -489,6 +489,7 @@ export interface LLMConfig {
   readonly orcarouter?: LLMProviderConfig;
   readonly refuseless?: LLMProviderConfig;
   readonly togetherai?: LLMProviderConfig;
+  readonly trustedrouter?: LLMProviderConfig;
   readonly sglang?: SglangProviderConfig;
   readonly vllm?: VllmProviderConfig;
   readonly xai?: LLMProviderConfig;

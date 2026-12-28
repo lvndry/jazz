@@ -222,6 +222,63 @@ describe("ModelFetcher", () => {
     });
   });
 
+  it("lists TrustedRouter text models with their capabilities", async () => {
+    global.fetch = fakeFetch(
+      mock(() =>
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              data: [
+                {
+                  id: "example/future-model",
+                  name: "Future",
+                  context_length: 1_000_000,
+                  architecture: {
+                    input_modalities: ["text", "image"],
+                    output_modalities: ["text"],
+                  },
+                  supported_parameters: ["tools", "max_tokens", "reasoning"],
+                },
+                {
+                  id: "example/speech",
+                  context_length: null,
+                  architecture: { input_modalities: ["text"], output_modalities: ["audio"] },
+                },
+                {
+                  id: "example/embed",
+                  context_length: 8192,
+                  architecture: {
+                    modality: "text->embedding",
+                    input_modalities: ["text"],
+                    output_modalities: ["text"],
+                  },
+                },
+                {
+                  id: "example/transcribe",
+                  context_length: null,
+                  architecture: { input_modalities: ["audio"], output_modalities: ["text"] },
+                },
+              ],
+            }),
+        }),
+      ),
+    );
+
+    const models = await Effect.runPromise(
+      fetcher.fetchModels("trustedrouter", "https://api.trustedrouter.com", "/v1/models", "key"),
+    );
+
+    expect(models.map((model) => model.id)).toEqual(["example/future-model"]);
+    expect(models[0]).toMatchObject({
+      displayName: "Future",
+      contextWindow: 1_000_000,
+      supportsTools: true,
+      isReasoningModel: true,
+      ingestImage: true,
+    });
+  });
+
   it("reads Refuseless context and reasoning from the listing and reports no price", async () => {
     global.fetch = fakeFetch(
       mock(() =>

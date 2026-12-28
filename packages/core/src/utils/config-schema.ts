@@ -363,6 +363,7 @@ const llmShape = {
     } satisfies SchemaShape<SglangProviderConfig>)
     .exactOptional(),
   togetherai: apiKeyOnly,
+  trustedrouter: apiKeyOnly,
   vllm: z
     .strictObject({
       api_key: text.exactOptional(),

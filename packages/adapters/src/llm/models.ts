@@ -109,6 +109,11 @@ export const PROVIDER_MODELS: Record<ProviderName, ModelSource> = {
     endpointPath: "/v1/models",
     defaultBaseUrl: "https://api.together.xyz",
   },
+  trustedrouter: {
+    type: "dynamic",
+    endpointPath: "/v1/models",
+    defaultBaseUrl: "https://api.trustedrouter.com",
+  },
   zhipuai: { type: "models-dev" },
 } as const;
 

@@ -761,6 +761,32 @@ const NIM_NON_CHAT_MODEL_ID =
  */
 const NODECODE_NON_CONVERSATIONAL_MODEL_ID = /^nodecode-decide-/;
 
+interface TrustedRouterModel {
+  readonly id: string;
+  readonly name?: string;
+  readonly context_length?: number | null;
+  readonly supported_parameters?: readonly string[];
+  readonly architecture?: {
+    readonly modality?: string;
+    readonly input_modalities?: readonly string[];
+    readonly output_modalities?: readonly string[];
+  };
+}
+
+/**
+ * TrustedRouter's `/v1/models` also lists embedding, image, speech and transcription models.
+ * A conversation needs text in and text out. Some embedding models name `text` as their output
+ * modality too, and only the `modality` string (`text->embedding`) tells those apart.
+ */
+function isTrustedRouterChatModel(model: TrustedRouterModel): boolean {
+  const { modality, input_modalities: input, output_modalities: output } = model.architecture ?? {};
+  return (
+    (input?.includes("text") ?? true) &&
+    (output?.includes("text") ?? true) &&
+    !(modality?.endsWith("->embedding") ?? false)
+  );
+}
+
 const LIST_EXTRACTORS: Partial<Record<ProviderName, (data: unknown) => RawModelEntry[]>> = {
   openrouter: (data: unknown) => {
     const response = data as { data?: OpenRouterModel[] };
@@ -914,6 +940,23 @@ const LIST_EXTRACTORS: Partial<Record<ProviderName, (data: unknown) => RawModelE
           contextWindow: model.context_length ?? DEFAULT_CONTEXT_WINDOW,
         },
       }));
+  },
+  trustedrouter: (data: unknown) => {
+    const response = data as { data?: TrustedRouterModel[] };
+    return (response.data ?? []).filter(isTrustedRouterChatModel).map((model) => {
+      const supportedParameters = model.supported_parameters ?? [];
+      return {
+        id: model.id,
+        displayName: model.name ?? model.id,
+        fallback: {
+          contextWindow: model.context_length ?? DEFAULT_CONTEXT_WINDOW,
+          supportsTools: supportedParameters.some((param) => TOOL_PARAMS.has(param)),
+          isReasoningModel: supportedParameters.includes("reasoning"),
+          supportsTemperature: supportedParameters.includes("temperature"),
+          ingestImage: model.architecture?.input_modalities?.includes("image") ?? false,
+        },
+      };
+    });
   },
 };
 

@@ -14,34 +14,35 @@ Where a provider is known by two names, Jazz accepts both. `GEMINI_API_KEY` is w
 
 The provider identifiers below come from `AVAILABLE_PROVIDERS` in [`packages/core/src/constants/models.ts`](../../packages/core/src/constants/models.ts). Model names are not maintained in this page: hosted catalogs change frequently, so Jazz resolves them at runtime.
 
-| Provider ID   | API-key environment variable                                      |
-| ------------- | ----------------------------------------------------------------- |
-| `ai_gateway`  | `AI_GATEWAY_API_KEY`                                              |
-| `alibaba`     | `ALIBABA_API_KEY`                                                 |
-| `anthropic`   | `ANTHROPIC_API_KEY`                                               |
-| `cerebras`    | `CEREBRAS_API_KEY`                                                |
-| `chatgpt`     | None: sign in with a ChatGPT plan (see below)                     |
-| `claude_code` | None: uses your own signed-in Claude Code (see below)             |
-| `deepseek`    | `DEEPSEEK_API_KEY`                                                |
-| `fireworks`   | `FIREWORKS_API_KEY`                                               |
-| `gemini`      | `GOOGLE_GENERATIVE_AI_API_KEY`, or `GEMINI_API_KEY`               |
-| `groq`        | `GROQ_API_KEY`                                                    |
-| `llamacpp`    | `LLAMACPP_API_KEY` when the server requires bearer authentication |
-| `minimax`     | `MINIMAX_API_KEY`                                                 |
-| `mistral`     | `MISTRAL_API_KEY`                                                 |
-| `moonshotai`  | `MOONSHOT_API_KEY`                                                |
-| `nodecode`    | `NODECODE_API_KEY`                                                |
-| `nvidia`      | `NVIDIA_API_KEY`, or `NIM_API_KEY`                                |
-| `ollama`      | `OLLAMA_API_KEY` for Ollama Cloud or protected servers            |
-| `openai`      | `OPENAI_API_KEY`                                                  |
-| `openrouter`  | `OPENROUTER_API_KEY`                                              |
-| `orcarouter`  | `ORCAROUTER_API_KEY`                                              |
-| `refuseless`  | `REFUSELESS_API_KEY`                                              |
-| `sglang`      | `SGLANG_API_KEY` when the server requires bearer authentication   |
-| `togetherai`  | `TOGETHER_AI_API_KEY`                                             |
-| `vllm`        | `VLLM_API_KEY` when the server requires bearer authentication     |
-| `xai`         | `XAI_API_KEY`                                                     |
-| `zhipuai`     | `ZHIPU_API_KEY`                                                   |
+| Provider ID     | API-key environment variable                                      |
+| --------------- | ----------------------------------------------------------------- |
+| `ai_gateway`    | `AI_GATEWAY_API_KEY`                                              |
+| `alibaba`       | `ALIBABA_API_KEY`                                                 |
+| `anthropic`     | `ANTHROPIC_API_KEY`                                               |
+| `cerebras`      | `CEREBRAS_API_KEY`                                                |
+| `chatgpt`       | None: sign in with a ChatGPT plan (see below)                     |
+| `claude_code`   | None: uses your own signed-in Claude Code (see below)             |
+| `deepseek`      | `DEEPSEEK_API_KEY`                                                |
+| `fireworks`     | `FIREWORKS_API_KEY`                                               |
+| `gemini`        | `GOOGLE_GENERATIVE_AI_API_KEY`, or `GEMINI_API_KEY`               |
+| `groq`          | `GROQ_API_KEY`                                                    |
+| `llamacpp`      | `LLAMACPP_API_KEY` when the server requires bearer authentication |
+| `minimax`       | `MINIMAX_API_KEY`                                                 |
+| `mistral`       | `MISTRAL_API_KEY`                                                 |
+| `moonshotai`    | `MOONSHOT_API_KEY`                                                |
+| `nodecode`      | `NODECODE_API_KEY`                                                |
+| `nvidia`        | `NVIDIA_API_KEY`, or `NIM_API_KEY`                                |
+| `ollama`        | `OLLAMA_API_KEY` for Ollama Cloud or protected servers            |
+| `openai`        | `OPENAI_API_KEY`                                                  |
+| `openrouter`    | `OPENROUTER_API_KEY`                                              |
+| `orcarouter`    | `ORCAROUTER_API_KEY`                                              |
+| `refuseless`    | `REFUSELESS_API_KEY`                                              |
+| `sglang`        | `SGLANG_API_KEY` when the server requires bearer authentication   |
+| `togetherai`    | `TOGETHER_AI_API_KEY`                                             |
+| `trustedrouter` | `TRUSTEDROUTER_API_KEY`                                           |
+| `vllm`          | `VLLM_API_KEY` when the server requires bearer authentication     |
+| `xai`           | `XAI_API_KEY`                                                     |
+| `zhipuai`       | `ZHIPU_API_KEY`                                                   |
 
 ## Store credentials
 
@@ -165,6 +166,17 @@ jazz agent create
 ```
 
 Jazz sends no reasoning control to Refuseless by default, because the provider does not document which effort names it accepts. To control reasoning for a model you have tested, declare it under [`llm.capabilityOverrides`](#model-capability-overrides).
+
+## TrustedRouter
+
+The `trustedrouter` provider talks to [TrustedRouter](https://trustedrouter.com/docs?utm_source=jazz) at `https://api.trustedrouter.com/v1`, an OpenAI-compatible gateway to models from many vendors. Get a key from [TrustedRouter API keys](https://trustedrouter.com/console/api-keys?utm_source=jazz). Jazz lists the text models from `/v1/models` and reads each model's context window, tool and image support from that listing. That endpoint is public, so it cannot tell a wrong key from a right one, and Jazz saves the key without checking it. Requests carry `HTTP-Referer` and `X-Title: Jazz`, as they do for OpenRouter.
+
+```bash
+export TRUSTEDROUTER_API_KEY="..."
+jazz agent create
+```
+
+Jazz sends no reasoning control to TrustedRouter by default. To control reasoning for a model you have tested, declare it under [`llm.capabilityOverrides`](#model-capability-overrides).
 
 ## NVIDIA NIM
 
@@ -339,7 +351,7 @@ Models.dev supplies broad metadata such as context length, tool support, and whe
 
 Keys are exact server-facing model IDs. To set one field from the command line, quote a model ID that contains dots: `jazz config set 'llm.capabilityOverrides.nvidia."deepseek-ai/deepseek-v4.1-flash".supportsTools' true`. An override also corrects the model lists `jazz agent create` and `jazz agent edit` show, so their tool and reasoning steps match what requests do. Resolution is operator override, live local-server metadata, Jazz's exact-model profile, provider default, then Models.dev. When none of them says whether a cloud model takes tools (a model released after the catalog, a custom id, or the catalog unreachable), Jazz assumes it does. A local server's model gets tools only once the server reports them. Whenever a run sends no tools to an agent that has some, every surface warns: stderr for `jazz run`, the chat transcript, `toolsDisabled: true` in the JSON envelope, and a notice under the bot's answer. A template budget (`openai-compatible.chat.template-thinking-budget`) is never assumed from a model family: declare it only when the active template reads `thinking_budget`.
 
-Transports name the request field Jazz sends. OpenAI-compatible providers (`llamacpp`, `vllm`, `sglang`, `nodecode`, `nvidia`, `orcarouter`, `refuseless`) accept all three `openai-compatible.chat.*` transports; the two engine budgets belong to the server that defines the field:
+Transports name the request field Jazz sends. OpenAI-compatible providers (`llamacpp`, `vllm`, `sglang`, `nodecode`, `nvidia`, `orcarouter`, `refuseless`, `trustedrouter`) accept all three `openai-compatible.chat.*` transports; the two engine budgets belong to the server that defines the field:
 
 | Transport                                         | Kind     | Request field                                                                              |
 | ------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------ |
