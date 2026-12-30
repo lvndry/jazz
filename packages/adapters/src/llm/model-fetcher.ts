@@ -787,6 +787,29 @@ function isTrustedRouterChatModel(model: TrustedRouterModel): boolean {
   );
 }
 
+interface MartLLMModel {
+  readonly id: string;
+  readonly display_name?: string;
+  readonly context_length?: number | null;
+  readonly supported_parameters?: readonly string[];
+  readonly endpoints?: readonly string[];
+  readonly architecture?: {
+    readonly input_modalities?: readonly string[];
+    readonly output_modalities?: readonly string[];
+  };
+}
+
+/**
+ * MartLLM's `/v1/models` lists the chat models it sells; each one names the routes it answers on.
+ * A model Jazz can talk to answers `/v1/chat/completions` and writes text.
+ */
+function isMartLLMChatModel(model: MartLLMModel): boolean {
+  return (
+    (model.endpoints?.includes("/v1/chat/completions") ?? true) &&
+    (model.architecture?.output_modalities?.includes("text") ?? true)
+  );
+}
+
 const LIST_EXTRACTORS: Partial<Record<ProviderName, (data: unknown) => RawModelEntry[]>> = {
   openrouter: (data: unknown) => {
     const response = data as { data?: OpenRouterModel[] };
@@ -896,6 +919,25 @@ const LIST_EXTRACTORS: Partial<Record<ProviderName, (data: unknown) => RawModelE
     return (response.data ?? [])
       .filter((model) => !NIM_NON_CHAT_MODEL_ID.test(model.id))
       .map((model) => ({ id: model.id, displayName: model.id }));
+  },
+  martllm: (data: unknown) => {
+    const response = data as { data?: MartLLMModel[] };
+    return (response.data ?? []).filter(isMartLLMChatModel).map((model) => {
+      const supportedParameters = model.supported_parameters ?? [];
+      return {
+        id: model.id,
+        displayName: model.display_name ?? model.id,
+        fallback: {
+          contextWindow: model.context_length ?? DEFAULT_CONTEXT_WINDOW,
+          supportsTools: supportedParameters.some((param) => TOOL_PARAMS.has(param)),
+          isReasoningModel:
+            supportedParameters.includes("reasoning") ||
+            supportedParameters.includes("include_reasoning"),
+          supportsTemperature: supportedParameters.includes("temperature"),
+          ingestImage: model.architecture?.input_modalities?.includes("image") ?? false,
+        },
+      };
+    });
   },
   orcarouter: (data: unknown) => {
     const response = data as {

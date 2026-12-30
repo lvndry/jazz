@@ -27,6 +27,7 @@ The provider identifiers below come from `AVAILABLE_PROVIDERS` in [`packages/cor
 | `gemini`        | `GOOGLE_GENERATIVE_AI_API_KEY`, or `GEMINI_API_KEY`               |
 | `groq`          | `GROQ_API_KEY`                                                    |
 | `llamacpp`      | `LLAMACPP_API_KEY` when the server requires bearer authentication |
+| `martllm`       | `MARTLLM_API_KEY`                                                 |
 | `minimax`       | `MINIMAX_API_KEY`                                                 |
 | `mistral`       | `MISTRAL_API_KEY`                                                 |
 | `moonshotai`    | `MOONSHOT_API_KEY`                                                |
@@ -166,6 +167,17 @@ jazz agent create
 ```
 
 Jazz sends no reasoning control to Refuseless by default, because the provider does not document which effort names it accepts. To control reasoning for a model you have tested, declare it under [`llm.capabilityOverrides`](#model-capability-overrides).
+
+## MartLLM
+
+The `martllm` provider talks to [MartLLM](https://martllm.com/docs?ref=agent:jazz) at `https://api.martllm.com/v1`, an OpenAI-compatible gateway to chat models from many vendors. Get a key from [MartLLM API keys](https://martllm.com/signup?ref=agent:jazz&next=/dashboard/keys). Jazz lists the models from `/v1/models` that answer `/v1/chat/completions`, and reads each model's context window, tool, reasoning and image support from that listing. The listing is public, but it answers 401 to a wrong key, so Jazz checks a pasted key there. Every MartLLM reply reports what the call was billed in `usage.cost_usd` (on the last chunk of a stream), and Jazz uses that charge in the footer instead of the catalog-based estimate.
+
+```bash
+export MARTLLM_API_KEY="..."
+jazz agent create
+```
+
+Jazz sends no reasoning control to MartLLM by default. To control reasoning for a model you have tested, declare it under [`llm.capabilityOverrides`](#model-capability-overrides).
 
 ## TrustedRouter
 
@@ -351,7 +363,7 @@ Models.dev supplies broad metadata such as context length, tool support, and whe
 
 Keys are exact server-facing model IDs. To set one field from the command line, quote a model ID that contains dots: `jazz config set 'llm.capabilityOverrides.nvidia."deepseek-ai/deepseek-v4.1-flash".supportsTools' true`. An override also corrects the model lists `jazz agent create` and `jazz agent edit` show, so their tool and reasoning steps match what requests do. Resolution is operator override, live local-server metadata, Jazz's exact-model profile, provider default, then Models.dev. When none of them says whether a cloud model takes tools (a model released after the catalog, a custom id, or the catalog unreachable), Jazz assumes it does. A local server's model gets tools only once the server reports them. Whenever a run sends no tools to an agent that has some, every surface warns: stderr for `jazz run`, the chat transcript, `toolsDisabled: true` in the JSON envelope, and a notice under the bot's answer. A template budget (`openai-compatible.chat.template-thinking-budget`) is never assumed from a model family: declare it only when the active template reads `thinking_budget`.
 
-Transports name the request field Jazz sends. OpenAI-compatible providers (`llamacpp`, `vllm`, `sglang`, `nodecode`, `nvidia`, `orcarouter`, `refuseless`, `trustedrouter`) accept all three `openai-compatible.chat.*` transports; the two engine budgets belong to the server that defines the field:
+Transports name the request field Jazz sends. OpenAI-compatible providers (`llamacpp`, `vllm`, `sglang`, `martllm`, `nodecode`, `nvidia`, `orcarouter`, `refuseless`, `trustedrouter`) accept all three `openai-compatible.chat.*` transports; the two engine budgets belong to the server that defines the field:
 
 | Transport                                         | Kind     | Request field                                                                              |
 | ------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------ |

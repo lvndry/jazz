@@ -334,6 +334,7 @@ const llmShape = {
       base_url: text.exactOptional(),
     } satisfies SchemaShape<LlamaCppProviderConfig>)
     .exactOptional(),
+  martllm: apiKeyOnly,
   minimax: apiKeyOnly,
   mistral: apiKeyOnly,
   moonshotai: apiKeyOnly,
