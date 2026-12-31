@@ -468,6 +468,7 @@ export interface LLMConfig {
     Record<ProviderName, Readonly<Record<string, ModelCapabilityOverride>>>
   >;
   readonly ai_gateway?: LLMProviderConfig;
+  readonly aiapi_network?: LLMProviderConfig;
   readonly alibaba?: LLMProviderConfig;
   readonly anthropic?: AnthropicProviderConfig;
   readonly cerebras?: LLMProviderConfig;

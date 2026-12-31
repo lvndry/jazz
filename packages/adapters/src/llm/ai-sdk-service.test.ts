@@ -771,6 +771,53 @@ describe("AI SDK Service - Unit Tests", () => {
       }
     });
 
+    it("sends AI API chat requests with Bearer auth and reports the cost AI API billed", async () => {
+      const requests: { url: string; headers: Headers }[] = [];
+      const original = globalThis.fetch;
+      globalThis.fetch = fakeFetch(async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        requests.push({ url, headers: new Headers(init?.headers) });
+        return new Response(
+          JSON.stringify({
+            id: "chatcmpl-aiapi-1",
+            object: "chat.completion",
+            created: 0,
+            model: "deepseek-v4.1-flash",
+            choices: [
+              {
+                index: 0,
+                message: { role: "assistant", content: "ok" },
+                finish_reason: "stop",
+              },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2, cost_usd: 0.000123 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      });
+      try {
+        const testEffect = Effect.gen(function* () {
+          const llmService = yield* LLMServiceTag;
+          return yield* llmService.createChatCompletion("aiapi_network", {
+            model: "deepseek-v4.1-flash",
+            messages: [{ role: "user", content: "hello" }],
+          });
+        });
+        const response = await runWithTestLayers(
+          testEffect,
+          createTestConfigLayer({ aiapi_network: { api_key: "aiapi_test" } }),
+        );
+        expect(response.content).toBe("ok");
+        expect(response.usage?.billedCostUSD).toBe(0.000123);
+        const chatRequest = requests.find((request) => request.url.includes("/chat/completions"));
+        expect(chatRequest?.url).toBe("https://api.aiapi.network/v1/chat/completions");
+        expect(chatRequest?.headers.get("authorization")).toBe("Bearer aiapi_test");
+      } finally {
+        globalThis.fetch = original;
+      }
+    });
+
     it("sends MartLLM chat requests with Bearer auth and reports the cost MartLLM billed", async () => {
       const requests: { url: string; headers: Headers }[] = [];
       const original = globalThis.fetch;

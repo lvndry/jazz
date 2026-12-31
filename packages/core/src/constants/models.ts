@@ -32,6 +32,7 @@ export const AVAILABLE_PROVIDERS = [
   "openrouter",
   "xai",
   "ai_gateway",
+  "aiapi_network",
   "alibaba",
   "cerebras",
   "deepseek",

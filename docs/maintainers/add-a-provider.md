@@ -1,5 +1,5 @@
 ---
-description: "How Jazz stays provider-agnostic across 28 LLM providers, and what it does about the places providers genuinely differ."
+description: "How Jazz stays provider-agnostic across 29 LLM providers, and what it does about the places providers genuinely differ."
 ---
 
 # Providers & models
@@ -14,7 +14,7 @@ Source:
 
 ---
 
-## One port, 28 providers
+## One port, 29 providers
 
 `core/` defines an `LLMService` interface. `adapters/src/llm/ai-sdk-service.ts` is the only
 implementation, and it delegates to the Vercel AI SDK.
@@ -41,6 +41,7 @@ flowchart TB
         A4["Refuseless"]
         A5["TrustedRouter"]
         A6["MartLLM"]
+        A7["AI API (aiapi.network)"]
     end
 
     subgraph local["Local: no API key"]

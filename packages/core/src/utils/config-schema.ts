@@ -304,6 +304,7 @@ const llmShape = {
   streamIdleTimeoutMs: positiveWholeNumber.exactOptional(),
   capabilityOverrides: capabilityOverridesSchema.exactOptional(),
   ai_gateway: apiKeyOnly,
+  aiapi_network: apiKeyOnly,
   alibaba: apiKeyOnly,
   anthropic: z
     .strictObject({

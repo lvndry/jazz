@@ -8,6 +8,7 @@ import { closestMatch } from "@/core/utils/string";
 
 const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   ai_gateway: "Vercel AI Gateway",
+  aiapi_network: "AI API (aiapi.network)",
   alibaba: "Alibaba",
   anthropic: "Anthropic",
   cerebras: "Cerebras",

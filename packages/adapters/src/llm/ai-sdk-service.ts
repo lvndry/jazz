@@ -1014,6 +1014,10 @@ function getConfiguredProviders(
       });
       addedProviders.add("ai_gateway");
     }
+    if (llmConfig.aiapi_network?.api_key) {
+      providers.push({ name: "aiapi_network", apiKey: llmConfig.aiapi_network.api_key });
+      addedProviders.add("aiapi_network");
+    }
     if (llmConfig.alibaba?.api_key) {
       providers.push({ name: "alibaba", apiKey: llmConfig.alibaba.api_key });
       addedProviders.add("alibaba");
@@ -1459,6 +1463,39 @@ function selectModel(
         fetch: llmFetch,
       });
       model = orcarouter(modelId);
+      break;
+    }
+    case "aiapi_network": {
+      const apiKey = resolveApiKey("aiapi_network");
+      const aiApi = createOpenAICompatible({
+        name: "aiapi_network",
+        baseURL: "https://api.aiapi.network/v1",
+        includeUsage: true,
+        ...(apiKey ? { headers: { Authorization: `Bearer ${apiKey}` } } : {}),
+        metadataExtractor: {
+          extractMetadata: ({ parsedBody }) => {
+            const cost = usageCostUSD(parsedBody);
+            return Promise.resolve(
+              cost === undefined ? undefined : { aiapi_network: { billedCostUSD: cost } },
+            );
+          },
+          createStreamExtractor: () => {
+            let billedCostUSD: number | undefined;
+            return {
+              processChunk: (parsedChunk: unknown) => {
+                const cost = usageCostUSD(parsedChunk);
+                if (cost !== undefined) {
+                  billedCostUSD = cost;
+                }
+              },
+              buildMetadata: () =>
+                billedCostUSD === undefined ? undefined : { aiapi_network: { billedCostUSD } },
+            };
+          },
+        },
+        fetch: llmFetch,
+      });
+      model = aiApi(modelId);
       break;
     }
     case "martllm": {
