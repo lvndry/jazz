@@ -810,6 +810,15 @@ function isMartLLMChatModel(model: MartLLMModel): boolean {
   );
 }
 
+/** AI API's `/v1/models` also lists image, video, audio and embedding models; `type` tells them apart. */
+interface AiApiModel {
+  readonly id: string;
+  readonly name?: string;
+  readonly type?: string;
+  readonly context_length?: number | null;
+  readonly features?: readonly string[];
+}
+
 const LIST_EXTRACTORS: Partial<Record<ProviderName, (data: unknown) => RawModelEntry[]>> = {
   openrouter: (data: unknown) => {
     const response = data as { data?: OpenRouterModel[] };
@@ -919,6 +928,21 @@ const LIST_EXTRACTORS: Partial<Record<ProviderName, (data: unknown) => RawModelE
     return (response.data ?? [])
       .filter((model) => !NIM_NON_CHAT_MODEL_ID.test(model.id))
       .map((model) => ({ id: model.id, displayName: model.id }));
+  },
+  aiapi_network: (data: unknown) => {
+    const response = data as { data?: AiApiModel[] };
+    return (response.data ?? [])
+      .filter((model) => (model.type ?? "text") === "text")
+      .map((model) => ({
+        id: model.id,
+        displayName: model.name ?? model.id,
+        fallback: {
+          contextWindow: model.context_length ?? DEFAULT_CONTEXT_WINDOW,
+          supportsTools: model.features?.includes("tools") ?? true,
+          isReasoningModel: model.features?.includes("reasoning") ?? false,
+          ingestImage: model.features?.includes("vision") ?? false,
+        },
+      }));
   },
   martllm: (data: unknown) => {
     const response = data as { data?: MartLLMModel[] };

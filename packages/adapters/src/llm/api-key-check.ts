@@ -46,6 +46,7 @@ const KEY_CHECKS: Readonly<Record<string, KeyCheckRequest>> = {
   deepseek: { url: "https://api.deepseek.com/models", headers: bearer },
   fireworks: { url: "https://api.fireworks.ai/inference/v1/models", headers: bearer },
   groq: { url: "https://api.groq.com/openai/v1/models", headers: bearer },
+  aiapi_network: { url: "https://api.aiapi.network/v1/models", headers: bearer },
   martllm: { url: "https://api.martllm.com/v1/models", headers: bearer },
   mistral: { url: "https://api.mistral.ai/v1/models", headers: bearer },
   nodecode: { url: "https://api.nodecode.ai/v1/models", headers: bearer },

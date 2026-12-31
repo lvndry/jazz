@@ -28,6 +28,7 @@ const SSH_OPTIONS = [
 const MAX_OUTPUT_BYTES = 32 * 1024;
 const TIMEOUT_MS = 30_000;
 const PROVIDER_ORIGINS: Partial<Record<ProviderName, string>> = {
+  aiapi_network: "https://api.aiapi.network",
   openai: "https://api.openai.com",
   anthropic: "https://api.anthropic.com",
   gemini: "https://generativelanguage.googleapis.com",

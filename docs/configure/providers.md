@@ -17,6 +17,7 @@ The provider identifiers below come from `AVAILABLE_PROVIDERS` in [`packages/cor
 | Provider ID     | API-key environment variable                                      |
 | --------------- | ----------------------------------------------------------------- |
 | `ai_gateway`    | `AI_GATEWAY_API_KEY`                                              |
+| `aiapi_network` | `AIAPI_NETWORK_API_KEY`                                           |
 | `alibaba`       | `ALIBABA_API_KEY`                                                 |
 | `anthropic`     | `ANTHROPIC_API_KEY`                                               |
 | `cerebras`      | `CEREBRAS_API_KEY`                                                |
@@ -178,6 +179,17 @@ jazz agent create
 ```
 
 Jazz sends no reasoning control to MartLLM by default. To control reasoning for a model you have tested, declare it under [`llm.capabilityOverrides`](#model-capability-overrides).
+
+## AI API
+
+The `aiapi_network` provider talks to [AI API (aiapi.network)](https://docs.aiapi.network/quickstart) at `https://api.aiapi.network/v1`, an OpenAI-compatible API to models from several labs. Get a key from [AI API keys](https://aiapi.network/keys). Jazz lists the text models from `/v1/models` and reads each model's context window, tool, reasoning and image support from that listing. The listing needs a valid key, so Jazz checks a pasted key there. Every reply reports what the call was billed in `usage.cost_usd` (on the last chunk of a stream), and Jazz uses that charge in the footer instead of the catalog-based estimate.
+
+```bash
+export AIAPI_NETWORK_API_KEY="..."
+jazz agent create
+```
+
+Jazz sends no reasoning control to AI API by default. To control reasoning for a model you have tested, declare it under [`llm.capabilityOverrides`](#model-capability-overrides).
 
 ## TrustedRouter
 
@@ -363,7 +375,7 @@ Models.dev supplies broad metadata such as context length, tool support, and whe
 
 Keys are exact server-facing model IDs. To set one field from the command line, quote a model ID that contains dots: `jazz config set 'llm.capabilityOverrides.nvidia."deepseek-ai/deepseek-v4.1-flash".supportsTools' true`. An override also corrects the model lists `jazz agent create` and `jazz agent edit` show, so their tool and reasoning steps match what requests do. Resolution is operator override, live local-server metadata, Jazz's exact-model profile, provider default, then Models.dev. When none of them says whether a cloud model takes tools (a model released after the catalog, a custom id, or the catalog unreachable), Jazz assumes it does. A local server's model gets tools only once the server reports them. Whenever a run sends no tools to an agent that has some, every surface warns: stderr for `jazz run`, the chat transcript, `toolsDisabled: true` in the JSON envelope, and a notice under the bot's answer. A template budget (`openai-compatible.chat.template-thinking-budget`) is never assumed from a model family: declare it only when the active template reads `thinking_budget`.
 
-Transports name the request field Jazz sends. OpenAI-compatible providers (`llamacpp`, `vllm`, `sglang`, `martllm`, `nodecode`, `nvidia`, `orcarouter`, `refuseless`, `trustedrouter`) accept all three `openai-compatible.chat.*` transports; the two engine budgets belong to the server that defines the field:
+Transports name the request field Jazz sends. OpenAI-compatible providers (`llamacpp`, `vllm`, `sglang`, `aiapi_network`, `martllm`, `nodecode`, `nvidia`, `orcarouter`, `refuseless`, `trustedrouter`) accept all three `openai-compatible.chat.*` transports; the two engine budgets belong to the server that defines the field:
 
 | Transport                                         | Kind     | Request field                                                                              |
 | ------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------ |

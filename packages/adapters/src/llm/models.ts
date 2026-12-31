@@ -73,6 +73,11 @@ export const PROVIDER_MODELS: Record<ProviderName, ModelSource> = {
     endpointPath: "/models",
     defaultBaseUrl: "https://api.groq.com/openai/v1",
   },
+  aiapi_network: {
+    type: "dynamic",
+    endpointPath: "/v1/models",
+    defaultBaseUrl: "https://api.aiapi.network",
+  },
   martllm: {
     type: "dynamic",
     endpointPath: "/v1/models",

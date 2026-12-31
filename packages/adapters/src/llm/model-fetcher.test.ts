@@ -222,6 +222,50 @@ describe("ModelFetcher", () => {
     });
   });
 
+  it("lists AI API text models with their capabilities", async () => {
+    global.fetch = fakeFetch(
+      mock(() =>
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              data: [
+                {
+                  id: "future-model",
+                  name: "Future",
+                  type: "text",
+                  context_length: 1_000_000,
+                  features: ["tools", "reasoning", "vision"],
+                },
+                { id: "future-no-tools", type: "text", features: ["json_mode"] },
+                { id: "future-image", name: "Image", type: "image" },
+                { id: "future-embedding", name: "Embedding", type: "embeddings" },
+              ],
+            }),
+        }),
+      ),
+    );
+
+    const models = await Effect.runPromise(
+      fetcher.fetchModels("aiapi_network", "https://api.aiapi.network", "/v1/models", "key"),
+    );
+
+    expect(models.map((model) => model.id)).toEqual(["future-model", "future-no-tools"]);
+    expect(models[0]).toMatchObject({
+      displayName: "Future",
+      contextWindow: 1_000_000,
+      supportsTools: true,
+      isReasoningModel: true,
+      ingestImage: true,
+    });
+    expect(models[1]).toMatchObject({
+      displayName: "future-no-tools",
+      supportsTools: false,
+      isReasoningModel: false,
+      ingestImage: false,
+    });
+  });
+
   it("lists MartLLM chat models with their capabilities", async () => {
     global.fetch = fakeFetch(
       mock(() =>
