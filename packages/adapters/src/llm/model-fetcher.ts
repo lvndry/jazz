@@ -14,6 +14,7 @@ import type { ModelInfo } from "@jazz/core/types";
 import type { LLMConfig } from "@jazz/core/types/config";
 import { LLMConfigurationError } from "@jazz/core/types/errors";
 import { toError } from "@jazz/core/utils/errors";
+import { isRecord } from "@jazz/core/utils/is-record";
 import { isConnectionError, localServerUnreachableMessage } from "@jazz/core/utils/llm-error";
 import {
   getMetadataFromMap,
@@ -920,6 +921,56 @@ const LIST_EXTRACTORS: Partial<Record<ProviderName, (data: unknown) => RawModelE
       .filter((model) => !NIM_NON_CHAT_MODEL_ID.test(model.id))
       .map((model) => ({ id: model.id, displayName: model.id }));
   },
+  infron: (data: unknown) => {
+    if (!isRecord(data) || !Array.isArray(data["data"])) {
+      return [];
+    }
+    // Some routes use "Text" and some use "text" in the same catalog.
+    const includesText = (modalities: unknown): boolean =>
+      Array.isArray(modalities) &&
+      modalities.some(
+        (value: unknown) => typeof value === "string" && value.toLowerCase() === "text",
+      );
+    return data["data"].flatMap((model: unknown) => {
+      if (!isRecord(model)) {
+        return [];
+      }
+      const id = model["id"];
+      const endpoints = model["supported_endpoint_types"];
+      if (
+        typeof id !== "string" ||
+        !id.trim() ||
+        // These image generators also advertise text output.
+        (id.startsWith("google/gemini-") && id.includes("-image")) ||
+        model["category_type"] !== "LLM" ||
+        model["deprecated"] !== false ||
+        model["is_display_only"] !== false ||
+        model["supports_streaming"] !== true ||
+        !Array.isArray(endpoints) ||
+        !endpoints.includes("openai") ||
+        !includesText(model["input_modalities"]) ||
+        !includesText(model["output_modalities"])
+      ) {
+        return [];
+      }
+      const name = model["display_name"];
+      const context = model["context_length"];
+      return [
+        {
+          id,
+          displayName: typeof name === "string" && name.trim() ? name : id,
+          fallback: {
+            contextWindow:
+              typeof context === "number" && Number.isSafeInteger(context) && context > 0
+                ? context
+                : DEFAULT_CONTEXT_WINDOW,
+            supportsTools: model["supports_function_calling"] === true,
+            ingestImage: model["supports_vision"] === true,
+          },
+        },
+      ];
+    });
+  },
   martllm: (data: unknown) => {
     const response = data as { data?: MartLLMModel[] };
     return (response.data ?? []).filter(isMartLLMChatModel).map((model) => {
@@ -1169,7 +1220,7 @@ export function createModelFetcher(): ModelFetcherService {
             "Content-Type": "application/json",
           };
 
-          if (apiKey) {
+          if (apiKey && providerName !== "infron") {
             headers["Authorization"] = `Bearer ${apiKey}`;
           }
 

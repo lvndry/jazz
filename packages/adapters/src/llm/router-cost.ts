@@ -1,5 +1,5 @@
 /**
- * Normalize provider-reported per-call costs from router response metadata. OpenRouter, OrcaRouter,
+ * Normalize provider-reported per-call costs from router response metadata. Infron, OpenRouter, OrcaRouter,
  * MartLLM and Vercel AI Gateway each expose the charge under a different response shape; this module keeps
  * that provider-specific parsing out of both the streaming and non-streaming LLM paths.
  */
@@ -24,6 +24,7 @@ export function routerBilledCostUSD(provider: string, metadata: unknown): number
       }
       return finiteCostUSD(openRouterMetadata["usage"]["cost"]);
     }
+    case "infron":
     case "martllm":
     case "orcarouter": {
       const usageCostMetadata = metadata[provider];
@@ -45,6 +46,11 @@ export function usageCostUSD(response: unknown): number | undefined {
     return undefined;
   }
   return finiteCostUSD(response["usage"]["cost_usd"]);
+}
+
+/** Infron can report a top-level charge on a reply or on a final, choice-less stream chunk. */
+export function infronCostUSD(response: unknown): number | undefined {
+  return isRecord(response) ? finiteCostUSD(response["cost"]) : undefined;
 }
 
 function finiteCostUSD(value: unknown): number | undefined {

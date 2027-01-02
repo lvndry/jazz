@@ -771,6 +771,82 @@ describe("AI SDK Service - Unit Tests", () => {
       }
     });
 
+    it.each(["batch", "stream"] as const)(
+      "routes Infron %s chat with the full model ID and reads the top-level charge",
+      async (mode) => {
+        const requests: { url: string; headers: Headers; body: unknown }[] = [];
+        const original = globalThis.fetch;
+        const model = "qwen/qwen3.6-plus";
+        const usage = { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 };
+        globalThis.fetch = fakeFetch(async (input: string | URL | Request, init?: RequestInit) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+          if (!url.endsWith("/chat/completions")) {
+            return Response.json({ data: [] });
+          }
+          requests.push({
+            url,
+            headers: new Headers(init?.headers),
+            body: JSON.parse(String(init?.body)),
+          });
+          const base = { id: "chatcmpl-test", created: 1, model };
+          const message = { role: "assistant", content: "ok" };
+          if (mode === "batch") {
+            return Response.json({
+              ...base,
+              object: "chat.completion",
+              choices: [{ index: 0, message, finish_reason: "stop" }],
+              usage,
+              cost: 0.000012,
+            });
+          }
+          const chunk = { ...base, object: "chat.completion.chunk" };
+          const events = [
+            { ...chunk, choices: [{ index: 0, delta: message, finish_reason: null }] },
+            { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+            { ...chunk, choices: [], usage, cost: 0 },
+          ];
+          return new Response(
+            events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("") +
+              "data: [DONE]\n\n",
+            {
+              headers: { "Content-Type": "text/event-stream" },
+            },
+          );
+        });
+        try {
+          const response = await runWithTestLayers(
+            Effect.gen(function* () {
+              const llm = yield* LLMServiceTag;
+              const options = { model, messages: [{ role: "user" as const, content: "hello" }] };
+              if (mode === "batch") {
+                return yield* llm.createChatCompletion("infron", options);
+              }
+              const completion = yield* llm.createStreamingChatCompletion("infron", options);
+              yield* Stream.runDrain(completion.stream);
+              return yield* completion.response;
+            }),
+            createTestConfigLayer({ infron: { api_key: "test-key" } }),
+          );
+          expect(response.content).toBe("ok");
+          expect(response.usage?.totalTokens).toBe(3);
+          expect(response.usage?.billedCostUSD).toBe(mode === "batch" ? 0.000012 : 0);
+          expect(requests).toHaveLength(1);
+          expect(requests[0]?.url).toBe("https://llm.onerouter.pro/v1/chat/completions");
+          expect(requests[0]?.headers.get("authorization")).toBe("Bearer test-key");
+          expect(requests[0]?.body).toMatchObject({ model, usage: { include: true } });
+          if (mode === "stream") {
+            expect(requests[0]?.body).toMatchObject({
+              stream: true,
+              stream_options: { include_usage: true },
+            });
+          }
+        } finally {
+          globalThis.fetch = original;
+        }
+      },
+    );
+
     it("sends MartLLM chat requests with Bearer auth and reports the cost MartLLM billed", async () => {
       const requests: { url: string; headers: Headers }[] = [];
       const original = globalThis.fetch;

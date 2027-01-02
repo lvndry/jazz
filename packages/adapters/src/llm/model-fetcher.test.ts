@@ -222,6 +222,59 @@ describe("ModelFetcher", () => {
     });
   });
 
+  it("lists only streaming chat models from Infron's public catalog without sending a key", async () => {
+    const chat = {
+      id: "vendor/chat",
+      category_type: "LLM",
+      input_modalities: ["text"],
+      deprecated: false,
+      is_display_only: false,
+      supported_endpoint_types: ["openai"],
+      output_modalities: ["text"],
+      supports_streaming: true,
+    };
+    const probes: { url: string; auth: string | null }[] = [];
+    global.fetch = fakeFetch(async (url: string, init?: RequestInit) => {
+      probes.push({ url, auth: new Headers(init?.headers).get("authorization") });
+      return Response.json({
+        data: [
+          {
+            ...chat,
+            display_name: "Chat",
+            context_length: 64_000,
+            supports_function_calling: true,
+            supports_vision: true,
+          },
+          { ...chat, id: "vendor/plain", input_modalities: ["Text"], output_modalities: ["Text"] },
+          { ...chat, id: "google/gemini-2.5-flash-image" },
+          { ...chat, id: "vendor/asr", input_modalities: ["audio"] },
+          { ...chat, id: "vendor/old", deprecated: true },
+          { ...chat, id: "vendor/future", is_display_only: true },
+          { ...chat, id: "vendor/messages", supported_endpoint_types: ["anthropic"] },
+          { ...chat, id: "vendor/voice", output_modalities: ["audio"] },
+          { ...chat, id: "vendor/embedding", category_type: "EMBEDDING" },
+          { ...chat, id: "vendor/batch", supports_streaming: false },
+          { ...chat, id: " " },
+          null,
+        ],
+      });
+    });
+
+    const models = await Effect.runPromise(
+      fetcher.fetchModels("infron", "https://llm.onerouter.pro", "/v1/models", "test-key"),
+    );
+
+    expect(probes).toContainEqual({ url: "https://llm.onerouter.pro/v1/models", auth: null });
+    expect(models.map((model) => model.id)).toEqual(["vendor/chat", "vendor/plain"]);
+    expect(models[0]).toMatchObject({
+      displayName: "Chat",
+      contextWindow: 64_000,
+      supportsTools: true,
+      ingestImage: true,
+    });
+    expect(models[1]).toMatchObject({ displayName: "vendor/plain", supportsTools: false });
+  });
+
   it("lists MartLLM chat models with their capabilities", async () => {
     global.fetch = fakeFetch(
       mock(() =>

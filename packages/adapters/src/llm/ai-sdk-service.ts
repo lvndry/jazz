@@ -167,7 +167,7 @@ import {
 } from "./models";
 import { selectParser } from "./reasoning";
 import { extractReasoningParts } from "./reasoning-parts";
-import { usageCostUSD, routerBilledCostUSD } from "./router-cost";
+import { infronCostUSD, usageCostUSD, routerBilledCostUSD } from "./router-cost";
 import {
   FIRST_CONTENT_TIMEOUT_MS,
   resolveStreamIdleTimeoutMs,
@@ -1050,6 +1050,10 @@ function getConfiguredProviders(
       providers.push({ name: "groq", apiKey: llmConfig.groq.api_key });
       addedProviders.add("groq");
     }
+    if (llmConfig.infron?.api_key) {
+      providers.push({ name: "infron", apiKey: llmConfig.infron.api_key });
+      addedProviders.add("infron");
+    }
     if (llmConfig.martllm?.api_key) {
       providers.push({ name: "martllm", apiKey: llmConfig.martllm.api_key });
       addedProviders.add("martllm");
@@ -1459,6 +1463,37 @@ function selectModel(
         fetch: llmFetch,
       });
       model = orcarouter(modelId);
+      break;
+    }
+    case "infron": {
+      const apiKey = resolveApiKey("infron");
+      const infron = createOpenAICompatible({
+        name: "infron",
+        baseURL: "https://llm.onerouter.pro/v1",
+        ...(apiKey ? { apiKey } : {}),
+        includeUsage: true,
+        transformRequestBody: (body) => ({ ...body, usage: { include: true } }),
+        metadataExtractor: {
+          extractMetadata: ({ parsedBody }) => {
+            const billedCostUSD = infronCostUSD(parsedBody);
+            return Promise.resolve(
+              billedCostUSD === undefined ? undefined : { infron: { billedCostUSD } },
+            );
+          },
+          createStreamExtractor: () => {
+            let billedCostUSD: number | undefined;
+            return {
+              processChunk: (parsedChunk: unknown) => {
+                billedCostUSD = infronCostUSD(parsedChunk) ?? billedCostUSD;
+              },
+              buildMetadata: () =>
+                billedCostUSD === undefined ? undefined : { infron: { billedCostUSD } },
+            };
+          },
+        },
+        fetch: llmFetch,
+      });
+      model = infron(modelId);
       break;
     }
     case "martllm": {

@@ -26,6 +26,7 @@ The provider identifiers below come from `AVAILABLE_PROVIDERS` in [`packages/cor
 | `fireworks`     | `FIREWORKS_API_KEY`                                               |
 | `gemini`        | `GOOGLE_GENERATIVE_AI_API_KEY`, or `GEMINI_API_KEY`               |
 | `groq`          | `GROQ_API_KEY`                                                    |
+| `infron`        | `INFRON_API_KEY`                                                  |
 | `llamacpp`      | `LLAMACPP_API_KEY` when the server requires bearer authentication |
 | `martllm`       | `MARTLLM_API_KEY`                                                 |
 | `minimax`       | `MINIMAX_API_KEY`                                                 |
@@ -167,6 +168,17 @@ jazz agent create
 ```
 
 Jazz sends no reasoning control to Refuseless by default, because the provider does not document which effort names it accepts. To control reasoning for a model you have tested, declare it under [`llm.capabilityOverrides`](#model-capability-overrides).
+
+## Infron
+
+Choose `infron` in `jazz agent create` and keep the whole model ID, including the vendor prefix (for example, `qwen/qwen3.6-plus`). Jazz uses [Infron's OpenAI-compatible endpoint](https://infron.ai/docs/frameworks-and-integrations/openai-sdk) at `https://llm.onerouter.pro/v1`.
+
+```bash
+export INFRON_API_KEY="..."
+jazz agent create
+```
+
+Jazz lists streaming text chat models from the public `/v1/models` catalog without sending your key. It checks a pasted key against the authenticated `/v1/balance` endpoint on `api.onerouter.pro`. Jazz requests usage details and uses the reported charge when the response includes one.
 
 ## MartLLM
 
@@ -363,7 +375,7 @@ Models.dev supplies broad metadata such as context length, tool support, and whe
 
 Keys are exact server-facing model IDs. To set one field from the command line, quote a model ID that contains dots: `jazz config set 'llm.capabilityOverrides.nvidia."deepseek-ai/deepseek-v4.1-flash".supportsTools' true`. An override also corrects the model lists `jazz agent create` and `jazz agent edit` show, so their tool and reasoning steps match what requests do. Resolution is operator override, live local-server metadata, Jazz's exact-model profile, provider default, then Models.dev. When none of them says whether a cloud model takes tools (a model released after the catalog, a custom id, or the catalog unreachable), Jazz assumes it does. A local server's model gets tools only once the server reports them. Whenever a run sends no tools to an agent that has some, every surface warns: stderr for `jazz run`, the chat transcript, `toolsDisabled: true` in the JSON envelope, and a notice under the bot's answer. A template budget (`openai-compatible.chat.template-thinking-budget`) is never assumed from a model family: declare it only when the active template reads `thinking_budget`.
 
-Transports name the request field Jazz sends. OpenAI-compatible providers (`llamacpp`, `vllm`, `sglang`, `martllm`, `nodecode`, `nvidia`, `orcarouter`, `refuseless`, `trustedrouter`) accept all three `openai-compatible.chat.*` transports; the two engine budgets belong to the server that defines the field:
+Transports name the request field Jazz sends. OpenAI-compatible providers (`llamacpp`, `vllm`, `sglang`, `infron`, `martllm`, `nodecode`, `nvidia`, `orcarouter`, `refuseless`, `trustedrouter`) accept all three `openai-compatible.chat.*` transports; the two engine budgets belong to the server that defines the field:
 
 | Transport                                         | Kind     | Request field                                                                              |
 | ------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------ |
