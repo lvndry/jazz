@@ -328,6 +328,7 @@ const llmShape = {
   fireworks: apiKeyOnly,
   gemini: apiKeyOnly,
   groq: apiKeyOnly,
+  infron: apiKeyOnly,
   llamacpp: z
     .strictObject({
       api_key: text.exactOptional(),

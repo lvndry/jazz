@@ -41,6 +41,20 @@ describe("checkApiKey", () => {
     expect(seen[2]?.["Authorization"]).toBe("Bearer sk-nc-3");
   });
 
+  it("checks Infron keys against the authenticated balance endpoint", async () => {
+    const probes: { url: string; auth: string | null }[] = [];
+    const recording = fakeFetch(async (url: string, init?: RequestInit) => {
+      probes.push({ url, auth: new Headers(init?.headers).get("authorization") });
+      return new Response("{}", { status: probes.length === 1 ? 200 : 401 });
+    });
+    expect(await checkApiKey("infron", "test-ok", recording)).toBe("accepted");
+    expect(await checkApiKey("infron", "test-bad", recording)).toBe("rejected");
+    expect(probes).toEqual([
+      { url: "https://api.onerouter.pro/v1/balance", auth: "Bearer test-ok" },
+      { url: "https://api.onerouter.pro/v1/balance", auth: "Bearer test-bad" },
+    ]);
+  });
+
   it("checks MartLLM keys against /v1/models", async () => {
     const urls: string[] = [];
     const recording = fakeFetch(async (url: string) => {
@@ -49,7 +63,10 @@ describe("checkApiKey", () => {
     });
     expect(await checkApiKey("martllm", "mart_good", recording)).toBe("accepted");
     expect(await checkApiKey("martllm", "mart_bad", recording)).toBe("rejected");
-    expect(urls).toEqual(["https://api.martllm.com/v1/models", "https://api.martllm.com/v1/models"]);
+    expect(urls).toEqual([
+      "https://api.martllm.com/v1/models",
+      "https://api.martllm.com/v1/models",
+    ]);
   });
 
   it("checks Nodecode keys against /v1/models", async () => {
